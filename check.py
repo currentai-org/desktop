@@ -4,6 +4,7 @@
 """
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -29,7 +30,12 @@ signal.alarm(180)  # an app that dies at its start leaves the driver waiting for
 driver = subprocess.Popen(["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1400x1000x24",
                            str(Path.home() / ".cargo/bin/tauri-driver")],
                           env={**os.environ, "WEBKIT_DISABLE_COMPOSITING_MODE": "1"})
-time.sleep(4)
+while True:  # the alarm above ends it
+    try:
+        socket.create_connection(("127.0.0.1", 4444), 1).close()
+        break
+    except OSError:
+        time.sleep(0.5)
 options = ArgOptions()
 options.set_capability("browserName", "wry")
 options.set_capability("tauri:options", {"application": app})
@@ -49,7 +55,7 @@ if name not in text:
     wrong.append("the first screen doesn't show the name")
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
-if "github.com" not in asked:
+if " A? github.com. " not in asked:  # exactly: a machine at GitHub asks for other names under github.com by itself
     wrong.append("the capture shows no question for the update address, so it proves nothing")
 if "thunderbolt.io" in asked or "thunderbird.net" in asked:
     wrong.append("the app asked for one of Thunderbolt's own servers")
