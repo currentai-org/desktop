@@ -28,6 +28,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
   still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
+- When no web search worked, a line under the answer says that nothing in it was checked on the web.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A check for a new version that can't get through shows only under Settings.
 
