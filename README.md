@@ -20,6 +20,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - Before a connected tool server runs a tool that changes something, the app shows what it would send and asks you. It
   believes a server that marks its own tool as read-only, and leaves the question to a server your organisation says asks
   you itself.
+- Before the assistant saves, changes or removes something it remembers about you, the app shows the exact words and asks you.
 - It reads only web pages whose address you typed or a search in that chat returned.
 - A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
   lists for that tool. Otherwise the app shows the address first.
