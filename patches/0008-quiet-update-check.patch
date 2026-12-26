@@ -1,0 +1,55 @@
+A check for a new version that can't get through, as on a laptop offline, no longer puts "Update failed" over the window.
+Settings still shows it, and a download that fails still says so. Drop this when upstream's notice leaves out a failed check.
+
+diff --git a/src/components/update-notification.test.tsx b/src/components/update-notification.test.tsx
+index 2dcff75..9bf705d 100644
+--- a/src/components/update-notification.test.tsx
++++ b/src/components/update-notification.test.tsx
+@@ -18,7 +18,7 @@ const createUpdateState = (status: UpdateStatus, error: string | null = null): D
+   enabled: true,
+   update: null,
+   error,
+-  errorPhase: error ? 'check' : null,
++  errorPhase: error ? 'download' : null,
+   downloadProgress: 0,
+   downloadAndInstall,
+   restartApp,
+@@ -53,4 +53,14 @@ describe('UpdateNotification', () => {
+     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+     expect(screen.queryByRole('button', { name: 'Later' })).toBeNull()
+   })
++
++  it('says nothing when the check for a new version cannot get through', () => {
++    render(
++      <UpdateNotificationContent
++        updateState={{ ...createUpdateState('error', 'Network unavailable'), errorPhase: 'check' }}
++      />,
++    )
++
++    expect(screen.queryByText('Update failed')).toBeNull()
++  })
+ })
+diff --git a/src/components/update-notification.tsx b/src/components/update-notification.tsx
+index 2c0743e..06ed2ce 100644
+--- a/src/components/update-notification.tsx
++++ b/src/components/update-notification.tsx
+@@ -28,7 +28,7 @@ type UpdateNotificationContentProps = {
+ 
+ export const UpdateNotificationContent = ({ updateState }: UpdateNotificationContentProps) => {
+   const { i18n, t } = useLingui()
+-  const { status, update, error, primaryAction } = updateState
++  const { status, update, error, errorPhase, primaryAction } = updateState
+   const updateVersion = update?.version ?? ''
+   const [dismissed, setDismissed] = useState(false)
+ 
+@@ -36,7 +36,9 @@ export const UpdateNotificationContent = ({ updateState }: UpdateNotificationCon
+     return null
+   }
+ 
+-  const isVisible = !dismissed && status !== 'initial' && status !== 'idle' && status !== 'checking'
++  // A check nobody asked for that can't get through, as on a laptop offline, says nothing here. Settings shows it.
++  const isVisible =
++    !dismissed && status !== 'initial' && status !== 'idle' && status !== 'checking' && errorPhase !== 'check'
+   const config = statusConfig[status]
+   const Icon = config.icon
+ 

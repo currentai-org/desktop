@@ -134,7 +134,7 @@ index 0000000..855b365
 +      setStatus({
 +        error: found
 +          ? 'The sign-in did not finish. Press Sign in to try again.'
-+          : 'No organisation answers at that address. Check it, or ask whoever gave it to you.',
++          : 'No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.',
 +      })
 +    }
 +  }

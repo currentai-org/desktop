@@ -22,6 +22,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   you itself.
 - It opens only web pages whose address you typed or a search in that chat returned.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
+- A check for a new version that can't get through shows only under Settings.
 
 Each file in `patches/` starts with why it is there and when it can go. The aim is to own as little as possible.
 
@@ -113,7 +114,7 @@ gh release edit v0.1.182-1 --prerelease=false --latest
 ```
 
 Do this about once a week, and at once for a security fix. There must always be a release marked Latest: without one,
-the app shows "Update failed" at every start.
+no app hears of a new version, and only Settings says that the check failed.
 
 **Renaming.** The name people see is `brand/name`, and the icon is `brand/icon.svg`. Changing them is an ordinary
 update. Never change `currentai-desktop` or `org.currentai.desktop` in `build.sh`: installed apps and people's chats
