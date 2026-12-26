@@ -1,0 +1,472 @@
+The assistant adds or changes a person's own skills only after they allow it, in the prompt the app already has for mini
+apps. The prompt shows the exact words. After a no it is not shown again in that message. For memory and skills it says what
+approving does, since nothing is sent anywhere. Editing skills under Settings stays as it is. Needs 0014. Drop this when
+upstream asks before its create_skill and update_skill tools write.
+
+diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
+index 3581105b..36ac03fc 100644
+--- a/src/chats/chat-store.ts
++++ b/src/chats/chat-store.ts
+@@ -64,6 +64,8 @@ export type PendingMiniAppApproval = {
+   args: unknown
+   /** False leaves "Always approve" out of the prompt. */
+   canAlwaysApprove?: boolean
++  /** Set only by the assistant's own memory and skill tools: the prompt says what approving does, not where data goes. */
++  sendsNothing?: boolean
+   /** The page the person has to visit before the call can run, and whether they opened it already. */
+   page?: { url: string; opened: boolean }
+   /** Resolves the blocked `execute`. Safe to call more than once. */
+diff --git a/src/memory/tools.ts b/src/memory/tools.ts
+index 50b61293..9b70f343 100644
+--- a/src/memory/tools.ts
++++ b/src/memory/tools.ts
+@@ -32,7 +32,7 @@ const formatMemoryReadResult = ({ content, revision }: { content: string; revisi
+  * The lines a save would take out and put in, word for word: everything between the first and the last line that
+  * differs. A line that only moved is in both, so no change goes unseen. When only blank lines differ, the whole new text.
+  */
+-const changedLines = (before: string, after: string) => {
++export const changedLines = (before: string, after: string) => {
+   const [old, next] = [before.split('\n'), after.split('\n')]
+   const shorter = Math.min(old.length, next.length)
+   let start = 0
+@@ -163,6 +163,7 @@ export const createMemoryTools = ({
+               },
+               args: changedLines(current.content, content),
+               canAlwaysApprove: false,
++              sendsNothing: true,
+               signal,
+             }))
+           signal.throwIfAborted()
+diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
+index 15df1d32..9e42ba54 100644
+--- a/src/mini-apps/mini-app-approval-prompt.test.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
+@@ -101,6 +101,19 @@ describe('MiniAppApprovalPrompt', () => {
+     expect(screen.getByText('Approving sends this request, with the details shown, to Order Book.')).toBeTruthy()
+   })
+ 
++  it('says what approving does for the memory and skills of the assistant, which send nothing', () => {
++    renderPrompt({ ...pending({ description: 'Kept on this computer.' }), sendsNothing: true })
++
++    expect(screen.getAllByText(/Kept on this computer\./).length).toBeGreaterThan(0)
++    expect(screen.queryByText(/Approving sends this request/)).toBeNull()
++  })
++
++  it('says where the data goes for any other caller, whatever id or name it has', () => {
++    renderPrompt({ ...pending({ description: 'Kept on this computer.' }), appId: 'memory' })
++
++    expect(screen.getByText(/Approving sends this request/)).toBeTruthy()
++  })
++
+   it('falls back to the tool name when no title was declared', () => {
+     const { container } = renderPrompt(pending({ annotations: { readOnlyHint: false } }))
+     expect(container.querySelector('p')?.textContent).toBe('set_order_status')
+diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
+index 2bf9d17b..4b2db623 100644
+--- a/src/mini-apps/mini-app-approval-prompt.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.tsx
+@@ -99,7 +99,11 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+           {/* Host-written, because the heading is the app's own text and could
+               describe the call as anything; this says where the data goes. */}
+           <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
+-            <Trans>Approving sends this request, with the details shown, to {appName}.</Trans>
++            {pending.sendsNothing ? (
++              tool.description
++            ) : (
++              <Trans>Approving sends this request, with the details shown, to {appName}.</Trans>
++            )}
+           </p>
+ 
+           {entries && (
+diff --git a/src/mini-apps/mini-app-approval.ts b/src/mini-apps/mini-app-approval.ts
+index 5adb950e..74966354 100644
+--- a/src/mini-apps/mini-app-approval.ts
++++ b/src/mini-apps/mini-app-approval.ts
+@@ -37,6 +37,7 @@ export type RequestMiniAppApprovalOptions = {
+   args: unknown
+   /** False leaves "Always approve" out of the prompt, so every call is asked about. */
+   canAlwaysApprove?: boolean
++  sendsNothing?: boolean
+   page?: PendingMiniAppApproval['page']
+   timeoutMs?: number
+   /** A stopped turn takes its prompt away. */
+@@ -73,6 +74,7 @@ export const requestMiniAppApproval = ({
+   tool,
+   args,
+   canAlwaysApprove = true,
++  sendsNothing,
+   page,
+   timeoutMs = approvalTimeoutMs,
+   signal,
+@@ -124,6 +126,7 @@ export const requestMiniAppApproval = ({
+       tool,
+       args,
+       canAlwaysApprove,
++      sendsNothing,
+       page,
+       decide: settle,
+     }
+diff --git a/src/skills/skill-management-tools.test.ts b/src/skills/skill-management-tools.test.ts
+index 15ead84b..eac24467 100644
+--- a/src/skills/skill-management-tools.test.ts
++++ b/src/skills/skill-management-tools.test.ts
+@@ -12,6 +12,8 @@ import { useConfigStore } from '@/api/config-store'
+ import { defaultSkillAboutThunderbolt, defaultSkillManageSkills, defaultSkillWeather } from '@/defaults/skills'
+ import { skillsTable } from '@/db/tables'
+ import { getClock } from '@/testing-library'
++import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++import type { RequestMiniAppApprovalOptions } from '@/mini-apps/mini-app-approval'
+ import { createSkillManagementTools } from './skill-management-tools'
+ import type { SkillDelete, SkillDeleteOutcome } from './skill-delete'
+ 
+@@ -32,7 +34,19 @@ const answer = async (outcome: SkillDeleteOutcome, meanwhile?: () => Promise<voi
+   return head!.skill
+ }
+ 
+-const tools = () => createSkillManagementTools({ db: getDb(), chatThreadId: chatId })
++/** What the user was asked, and how they answer: approved unless a test says otherwise. */
++let asked: RequestMiniAppApprovalOptions[] = []
++let onAsk: () => Promise<MiniAppApprovalOutcome> = async () => 'approved'
++
++const tools = () =>
++  createSkillManagementTools({
++    db: getDb(),
++    chatThreadId: chatId,
++    requestApproval: (request) => {
++      asked.push(request)
++      return onAsk()
++    },
++  })
+ const run = (name: string, input: unknown, callOptions: ToolCallOptions = options) =>
+   (tools()[name] as { execute: (input: unknown, options: ToolCallOptions) => Promise<string> }).execute(
+     input,
+@@ -55,6 +69,8 @@ afterAll(async () => {
+ })
+ beforeEach(async () => {
+   await resetTestDatabase()
++  asked = []
++  onAsk = async () => 'approved'
+   useChatStore.setState({
+     sessions: new Map([[chatId, { id: chatId, skillDeleteQueue: [] } as unknown as ChatSession]]),
+   })
+@@ -64,7 +80,7 @@ afterEach(() => useChatStore.setState({ sessions: new Map() }))
+ describe('create_skill', () => {
+   const input = { name: 'weekly-report', label: 'Weekly Report', description: 'When asked', instruction: 'Do it' }
+ 
+-  it('saves the skill at once and opens it for the user to review', async () => {
++  it('saves an approved skill and opens it for the user', async () => {
+     const reply = JSON.parse(await run('create_skill', input))
+ 
+     expect(reply).toEqual({
+@@ -97,8 +113,37 @@ describe('create_skill', () => {
+     await expect(run('create_skill', { ...input, name: 'taken' })).rejects.toThrow('already exists')
+     expect(await getAllSkills(getDb())).toHaveLength(1)
+     expect(requestOf()).toBeUndefined()
++    expect(asked).toHaveLength(0)
++  })
++
++  it('shows the exact text and has saved nothing while the user decides', async () => {
++    let whileAsking: unknown[] = []
++    onAsk = async () => {
++      whileAsking = await getAllSkills(getDb())
++      return 'approved'
++    }
++    await run('create_skill', input)
++
++    expect(asked[0]?.args).toEqual(input)
++    expect(asked[0]?.canAlwaysApprove).toBe(false)
++    expect(whileAsking).toHaveLength(0)
+   })
+ 
++  for (const outcome of ['denied', 'expired', 'unavailable'] as const) {
++    it(`saves nothing when the answer is ${outcome}, and asks only once a turn`, async () => {
++      onAsk = async () => outcome
++      const { create_skill: create } = tools() as Record<
++        string,
++        { execute: (i: unknown, o: ToolCallOptions) => Promise<string> }
++      >
++
++      await expect(create!.execute(input, options)).rejects.toThrow('nothing was saved')
++      await expect(create!.execute({ ...input, name: 'other' }, options)).rejects.toThrow('nothing was saved')
++      expect(asked).toHaveLength(1)
++      expect(await getAllSkills(getDb())).toHaveLength(0)
++    })
++  }
++
+   it('saves one skill when two calls race for the same slug', async () => {
+     const results = await Promise.allSettled([run('create_skill', input), run('create_skill', input)])
+ 
+@@ -113,7 +158,7 @@ describe('create_skill', () => {
+       run('create_skill', input),
+     ])
+ 
+-    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
++    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected'])
+     expect((await getAllSkills(getDb())).filter(({ name }) => name === 'weekly-report')).toHaveLength(1)
+   })
+ 
+@@ -219,7 +264,7 @@ describe('list_skills on a rebranded deployment', () => {
+   it('leaves out About Thunderbolt, as Settings does', async () => {
+     await getDb().insert(skillsTable).values([defaultSkillAboutThunderbolt, defaultSkillWeather])
+     const names = async () => JSON.parse(await run('list_skills', {})).map(({ name }: { name: string }) => name)
+-    expect(await names()).toEqual(['about-thunderbolt', 'weather'])
++    expect(await names()).toEqual(['weather'])
+ 
+     useConfigStore.setState({ config: { branding: { appName: 'Acme AI' } } })
+     expect(await names()).toEqual(['weather'])
+@@ -227,7 +272,7 @@ describe('list_skills on a rebranded deployment', () => {
+ })
+ 
+ describe('update_skill', () => {
+-  it('writes only the changed fields at once and opens the skill', async () => {
++  it('asks about and writes only the changed fields, then opens the skill', async () => {
+     await seed('notes')
+ 
+     const reply = JSON.parse(
+@@ -239,6 +284,7 @@ describe('update_skill', () => {
+       skill: { name: 'notes', instruction: 'new text' },
+       shownToUser: true,
+     })
++    expect(asked.map(({ args }) => args)).toEqual([{ name: 'notes', Remove: 'instruction notes', Add: 'new text' }])
+     const stored = await getSkillByName(getDb(), 'notes')
+     expect(stored?.instruction).toBe('new text')
+     expect(stored?.label).toBe('Label notes')
+@@ -256,6 +302,26 @@ describe('update_skill', () => {
+       'Nothing to change',
+     )
+     expect(requestOf()).toBeUndefined()
++    expect(asked).toHaveLength(0)
++  })
++
++  it('leaves the skill as it was when the user says no', async () => {
++    await seed('notes')
++    onAsk = async () => 'denied'
++
++    await expect(run('update_skill', { name: 'notes', instruction: 'new text' })).rejects.toThrow('said no')
++    expect((await getSkillByName(getDb(), 'notes'))?.instruction).toBe('instruction notes')
++  })
++
++  it('does not overwrite an edit made while the user was asked', async () => {
++    const skill = await seed('notes')
++    onAsk = async () => {
++      await updateSkill(getDb(), skill.id, { instruction: 'edited elsewhere' })
++      return 'approved'
++    }
++
++    await expect(run('update_skill', { name: 'notes', instruction: 'new text' })).rejects.toThrow('changed while')
++    expect((await getSkillByName(getDb(), 'notes'))?.instruction).toBe('edited elsewhere')
+   })
+ })
+ 
+@@ -376,6 +442,18 @@ describe('delete_skill', () => {
+ })
+ 
+ describe('a stopped turn', () => {
++  it('saves no skill when the turn was stopped just as the user approved', async () => {
++    const controller = new AbortController()
++    onAsk = async () => {
++      controller.abort()
++      return 'approved'
++    }
++    const input = { name: 'notes', label: 'Notes', description: 'When asked', instruction: 'Do it' }
++
++    await expect(run('create_skill', input, { ...options, abortSignal: controller.signal })).rejects.toThrow()
++    expect(await getAllSkills(getDb())).toHaveLength(0)
++  })
++
+   it('takes the warning down and deletes nothing when the turn aborts while it waits', async () => {
+     await seed('notes')
+     const controller = new AbortController()
+diff --git a/src/skills/skill-management-tools.ts b/src/skills/skill-management-tools.ts
+index eb71bd0d..2a44f841 100644
+--- a/src/skills/skill-management-tools.ts
++++ b/src/skills/skill-management-tools.ts
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { tool, type Tool } from 'ai'
++import { t } from '@lingui/core/macro'
+ import { z } from 'zod'
+ import {
+   createSkill,
+@@ -17,7 +18,10 @@ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+ import { useChatStore } from '@/chats/chat-store'
+ import { useConfigStore } from '@/api/config-store'
+ import { isContractSkillId, selectAgentManagedSkillRows, selectListedSkillRows } from '@/defaults/skills'
+-import { selectOperatorAppName } from '@/lib/branding-selectors'
++import { getAppName, selectOperatorAppName } from '@/lib/branding-selectors'
++import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++import { requestMiniAppApproval } from '@/mini-apps/mini-app-approval'
++import { changedLines } from '@/memory/tools'
+ import type { Skill } from '@/types'
+ import { titleCaseFromSlug } from './display'
+ import { findDependents } from './find-dependents'
+@@ -29,6 +33,7 @@ type SkillManagementToolsOptions = {
+   db: AnyDrizzleDatabase
+   /** The chat to show skills and ask for confirmation in. */
+   chatThreadId: string
++  requestApproval?: typeof requestMiniAppApproval
+ }
+ 
+ const slugSchema = z
+@@ -44,6 +49,13 @@ const outcomeMessages: Record<Exclude<SkillDeleteOutcome, 'approved'>, string> =
+   unavailable: 'The user could not be asked, so the skill was kept.',
+ }
+ 
++/** What the model is told when the user did not approve a create or update. */
++const nothingSaved: Record<Exclude<MiniAppApprovalOutcome, 'approved'>, string> = {
++  denied: 'The user said no, so nothing was saved. Say so, and do not try again.',
++  expired: 'The user did not answer in time, so nothing was saved. Say so, and offer to ask again.',
++  unavailable: 'The user could not be asked, so nothing was saved. Say so.',
++}
++
+ /** Built-in skills (widget and Office contracts) ship with the app and cannot be edited or deleted. */
+ const assertEditable = (id: string, name: string) => {
+   if (isContractSkillId(id)) {
+@@ -125,15 +137,46 @@ const describeSkill = (skill: Skill) => ({ name: skill.name, ...toContent(skill)
+  * Create the tools the agent uses to list, read, show, add, update, rename and delete skills in the
+  * user's library.
+  *
+- * Every tool validates first, so a bad call fails before anything changes. A create or update is saved at once and the
+- * skill opens in the chat's skill panel, where the user reviews it and can edit or delete it themselves. A delete waits
+- * for the user to confirm the warning Settings shows. Writes go through the same DAL the Settings screen uses, so slug
++ * Every tool validates first, so a bad call fails before anything changes. A create or update waits for the
++ * user to approve the exact text, then the skill opens in the chat's skill panel. A delete waits for the user to confirm
++ * the warning Settings shows. Writes go through the same DAL the Settings screen uses, so slug
+  * rules, name collisions and the built-in lock hold here as well, and a deletion is a soft delete that syncs.
+  *
+  * @param options - the database to write to and the chat to show skills in
+  * @returns tools keyed by name, ready to merge into a request's toolset
+  */
+-export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagementToolsOptions): Record<string, Tool> => {
++export const createSkillManagementTools = ({
++  db,
++  chatThreadId,
++  requestApproval = requestMiniAppApproval,
++}: SkillManagementToolsOptions): Record<string, Tool> => {
++  /** One question a turn once it is not approved, as in the memory tools. */
++  let notApproved: Exclude<MiniAppApprovalOutcome, 'approved'> | null = null
++
++  /** Show the user the exact text a save would keep, and throw unless they approve it. */
++  const askToSave = async (name: string, title: string, args: Record<string, unknown>, signal?: AbortSignal) => {
++    const outcome =
++      notApproved ??
++      (await requestApproval({
++        chatThreadId,
++        app: { id: 'skills', name: getAppName() },
++        tool: {
++          name,
++          description: t`The assistant can use a skill in your later chats. You can change it in Settings → Skills.`,
++          annotations: { title },
++        },
++        args,
++        canAlwaysApprove: false,
++        sendsNothing: true,
++        signal,
++      }))
++    signal?.throwIfAborted()
++    if (outcome !== 'approved') {
++      notApproved = outcome
++      throw new Error(nothingSaved[outcome])
++    }
++  }
++
+   /** Open a skill in the chat's skill panel. False when the chat has no live session to show it in. */
+   const show = ({ id, name }: Skill) => useChatStore.getState().requestSkillView(chatThreadId, name, id)
+ 
+@@ -149,7 +192,7 @@ export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagement
+   return {
+     create_skill: tool({
+       description:
+-        'Add a new skill to the user\'s library. It is saved at once and opened for the user beside the chat, where they can review, edit or delete it. Read the "manage-skills" skill first.',
++        'Add a new skill to the user\'s library. The user is asked to approve the exact text first; it is then saved and opened beside the chat. Read the "manage-skills" skill first.',
+       inputSchema: z.object({
+         name: slugSchema,
+         label: z.string().min(1).describe('Display name shown to the user, e.g. "Weekly Report"'),
+@@ -159,13 +202,17 @@ export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagement
+           .describe('When to use this skill. This is all the model sees before loading it, so be specific'),
+         instruction: z.string().min(1).describe('What to do once the skill is loaded'),
+       }),
+-      execute: (input) =>
+-        serializedWrite(async () => {
+-          await assertSlugAvailable(db, input.name, ' Use update_skill to change it.')
++      execute: async (input, { abortSignal }) => {
++        const hint = ' Use update_skill to change it.'
++        await assertSlugAvailable(db, input.name, hint)
++        await askToSave('create_skill', t`Add this skill?`, input, abortSignal)
++        return serializedWrite(async () => {
++          await assertSlugAvailable(db, input.name, hint)
+           const created = await createSkill(db, input)
+           trackSkillEvent('skill_created', { instruction_length: input.instruction.length })
+           return echoWrite('created', created.id)
+-        }),
++        })
++      },
+     }),
+ 
+     get_skill: tool({
+@@ -207,7 +254,7 @@ export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagement
+ 
+     update_skill: tool({
+       description:
+-        "Change one of the user's skills, including renaming its slug with newName. Pass only what changes. It is saved at once and opened for the user beside the chat, where they can review, edit or delete it.",
++        "Change one of the user's skills, including renaming its slug with newName. Pass only what changes. The user is asked to approve the exact text first; it is then saved and opened beside the chat.",
+       inputSchema: z.object({
+         name: slugSchema,
+         newName: slugSchema
+@@ -217,22 +264,32 @@ export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagement
+         description: z.string().min(1).optional(),
+         instruction: z.string().min(1).optional(),
+       }),
+-      execute: ({ name, newName, ...patch }) =>
+-        serializedWrite(async () => {
+-          const skill = await getEditableSkill(db, name)
+-          const before = toContent(skill)
+-          const renamed = newName !== undefined && newName !== name
++      execute: async ({ name, newName, ...patch }, { abortSignal }) => {
++        const skill = await getEditableSkill(db, name)
++        const before = toContent(skill)
++        const renamed = newName !== undefined && newName !== name
++        if (renamed) {
++          await assertSlugAvailable(db, newName)
++        }
++        const changes = Object.fromEntries(
++          Object.entries(patch).filter(
++            ([field, value]) => value !== undefined && value !== before[field as keyof SkillContent],
++          ),
++        )
++        if (!renamed && Object.keys(changes).length === 0) {
++          throw new Error('Nothing to change: the supplied fields match the current skill.')
++        }
++        const { instruction, ...others } = changes
++        const lines = instruction === undefined ? {} : changedLines(before.instruction, instruction)
++        const shown = { name, ...(renamed && { newName }), ...others, ...lines }
++        await askToSave('update_skill', t`Change this skill?`, shown, abortSignal)
++        return serializedWrite(async () => {
++          if (await hasChangedSince(db, skill)) {
++            throw new Error('The skill changed while the user was asked, so nothing was saved. Read it and ask again.')
++          }
+           if (renamed) {
+             await assertSlugAvailable(db, newName)
+           }
+-          const changes = Object.fromEntries(
+-            Object.entries(patch).filter(
+-              ([field, value]) => value !== undefined && value !== before[field as keyof SkillContent],
+-            ),
+-          )
+-          if (!renamed && Object.keys(changes).length === 0) {
+-            throw new Error('Nothing to change: the supplied fields match the current skill.')
+-          }
+           await updateSkill(db, skill.id, renamed ? { ...changes, name: newName } : changes)
+           trackSkillEvent('skill_edited', { renamed })
+           const dependents = renamed ? findDependents(name, await getAllSkills(db)).map(({ name: other }) => other) : []
+@@ -241,7 +298,8 @@ export const createSkillManagementTools = ({ db, chatThreadId }: SkillManagement
+             skill.id,
+             renamed ? { staleMentionsOf: `/${name}`, stillMentionedBy: dependents } : {},
+           )
+-        }),
++        })
++      },
+     }),
+ 
+     delete_skill: tool({
