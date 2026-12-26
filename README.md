@@ -26,7 +26,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
   lists for that tool. Otherwise the app shows the address first.
 - When one of your organisation's tools needs you to sign in or allow something on a page, the app offers to open it, and the answer
-  goes on once you are back.
+  goes on once you are back. If several tools wait for the same sign-in, it asks you once.
 - Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
   still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
