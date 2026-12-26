@@ -25,6 +25,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   lists for that tool. Otherwise the app shows the address first.
 - When one of your organisation's tools needs you to sign in or allow something on a page, the app offers to open it, and the answer
   goes on once you are back.
+- Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
+  still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A check for a new version that can't get through shows only under Settings.

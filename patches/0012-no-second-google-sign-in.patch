@@ -1,0 +1,58 @@
+The app has a skill that offers its own Google and Microsoft sign-in whenever it finds no mail or calendar tool. For someone
+an organisation set the app up for, that sign-in can't help: the organisation's tool servers have their own. So the model
+doesn't get that skill there. The person can still connect their own account under Settings. Drop this when upstream lets
+an organisation turn a built-in skill off.
+
+diff --git a/src/org-setup/no-second-sign-in.test.ts b/src/org-setup/no-second-sign-in.test.ts
+new file mode 100644
+index 0000000..38a3d70
+--- /dev/null
++++ b/src/org-setup/no-second-sign-in.test.ts
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterEach, expect, it } from 'bun:test'
++import { defaultSkillConnectIntegration } from '@/defaults/skills'
++import { selectEnabledSkillDefinitions } from '@/skills/skill-tool'
++
++afterEach(() => localStorage.removeItem('org-setup'))
++
++it("the model can offer the app's own Google and Microsoft sign-in only to someone no organisation set up", () => {
++  const offered = () => selectEnabledSkillDefinitions([defaultSkillConnectIntegration]).map(({ name }) => name)
++  expect(offered()).toEqual(['connect-integration'])
++  localStorage.setItem('org-setup', '{}')
++  expect(offered()).toEqual([])
++})
+diff --git a/src/skills/skill-tool.ts b/src/skills/skill-tool.ts
+index 1c985e9..fba0a87 100644
+--- a/src/skills/skill-tool.ts
++++ b/src/skills/skill-tool.ts
+@@ -5,7 +5,13 @@
+ import { resolveSkill, type SkillDefinition } from '@shared/agent-core/skills'
+ import { selectMinimalMode, useConfigStore } from '@/api/config-store'
+ import { selectOperatorAppName } from '@/lib/branding-selectors'
+-import { isWidgetSkillId, selectOfferedSkillRows, skillInstruction } from '@/defaults/skills'
++import {
++  defaultSkillConnectIntegration,
++  isWidgetSkillId,
++  selectOfferedSkillRows,
++  skillInstruction,
++} from '@/defaults/skills'
++import { getJoined } from '@/org-setup/org-setup'
+ import { tool, type Tool } from 'ai'
+ import { z } from 'zod'
+ 
+@@ -39,8 +45,10 @@ export const selectEnabledSkillDefinitions = (
+   offersOfficeSkills = false,
+ ): RequestSkillDefinition[] => {
+   const config = useConfigStore.getState().config
++  // One skill offers the app's own Google and Microsoft sign-in, which can't help with an organisation's tool servers.
++  const unwanted = getJoined() ? defaultSkillConnectIntegration.id : undefined
+   return selectOfferedSkillRows(skills, offersOfficeSkills, selectOperatorAppName(config) === undefined)
+-    .filter((skill) => skill.enabled === 1)
++    .filter((skill) => skill.enabled === 1 && skill.id !== unwanted)
+     .filter((skill) => !selectMinimalMode(config) || isWidgetSkillId(skill.id))
+     .map(({ id, name, description, instruction }) => ({ id, name, description, instruction }))
+ }
