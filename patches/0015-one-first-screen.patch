@@ -1,0 +1,337 @@
+Setting up took two screens: type the address, press Continue, then press Sign in. Now the app looks the address up when the
+typing pauses and shows the organisation, and the company that gets what people type, under the field. Sign in stays off until
+that answer is there for the very address in the field. Only a whole address is looked up, so that half-typed names don't go
+to name servers.
+When the sign-in in the browser ends, the app also asks the desktop to bring its window to the front.
+Drop this with 0004, when upstream's app sets itself up from an organisation's address.
+
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+index 59de104..f73d21e 100644
+--- a/src/org-setup/org-setup-dialog.tsx
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { useQuery, useQueryClient } from '@tanstack/react-query'
++import { invoke } from '@tauri-apps/api/core'
+ import { type FormEvent, useEffect, useRef, useState } from 'react'
+ import { useChatStore } from '@/chats/chat-store'
+ import { AppLogo } from '@/components/app-logo'
+@@ -20,7 +21,8 @@ import { useAppName } from '@/lib/branding-selectors'
+ import { fetch } from '@/lib/fetch'
+ import { createIdentityController } from '@/lib/identity-lifetime'
+ import { useMCP } from '@/lib/mcp-provider'
+-import { fetchOrg, getJoined, type Org, refreshOrg, signInToModels, signInToTools } from './org-setup'
++import { isTauriDesktop } from '@/lib/platform'
++import { getJoined, type Org, refreshOrg, signInToModels, signInToTools, useOrgLookup } from './org-setup'
+ 
+ /** First start: one address, one sign-in, then the chat. Upstream's own steps stay for an app without an organisation. */
+ export const OrgSetupDialog = () => {
+@@ -51,7 +53,7 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+   const queryClient = useQueryClient()
+   const { reconnectServer } = useMCP()
+   const [address, setAddress] = useState(() => getJoined()?.origin ?? '')
+-  const [found, setFound] = useState<Org | null>(null)
++  const { found, looking, failed, unfinished, again } = useOrgLookup(address)
+   const [status, setStatus] = useState<{ busy?: string; error?: string }>({})
+   const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
+   useEffect(() => () => attempt.current?.abort(), [])
+@@ -77,35 +79,41 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+     await queryClient.invalidateQueries({ queryKey: ['models'] })
+     await updateSettings(db, { memory_default_notice_seen: true, user_has_completed_onboarding: true }, { signal })
+     await queryClient.invalidateQueries({ queryKey: ['settings'] })
++    if (isTauriDesktop()) {
++      void invoke('show_main_window').catch(console.error) // the browser is still in front
++    }
+   }
+ 
+   const submit = async (event: FormEvent) => {
+     event.preventDefault()
++    if (!found) {
++      void again()
++      return
++    }
+     const controller = createIdentityController()
+     const { signal } = controller
+     attempt.current = controller
+     try {
+-      if (found) {
+-        await signIn(found, signal)
+-        return
+-      }
+-      setStatus({ busy: 'Looking up your organisation…' })
+-      setFound(await fetchOrg(address, fetch, signal))
+-      setStatus({})
++      await signIn(found, signal)
+     } catch (error) {
+       if (signal.aborted) {
+         setStatus({})
+         return
+       }
+       console.error('Setup stopped', error)
+-      setStatus({
+-        error: found
+-          ? 'The sign-in did not finish. Press Sign in to try again.'
+-          : 'No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.',
+-      })
++      setStatus({ error: 'The sign-in did not finish. Press Sign in to try again.' })
+     }
+   }
+ 
++  const error = failed
++    ? 'No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.'
++    : status.error
++  const hint = found
++    ? `${found.name}. What you type in a chat goes to ${found.company}, whose model answers.`
++    : looking
++      ? 'Looking up your organisation…'
++      : unfinished && 'Type the whole address, such as ai.example.org.'
++
+   return (
+     <Dialog open>
+       <ResponsiveModalContentComposable showCloseButton={false}>
+@@ -114,28 +122,28 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+         <form onSubmit={submit} className="flex flex-col gap-5 p-4">
+           <OnboardingStepHeader
+             icon={<AppLogo size={64} />}
+-            title={found ? found.name : `Welcome to ${appName}`}
+-            description={
+-              found
+-                ? `Sign in with your work account. What you type in a chat goes to ${found.company}, whose model answers.`
+-                : 'It works with the models and tools of your organisation.'
+-            }
++            title={`Welcome to ${appName}`}
++            description="It works with the models and tools of your organisation. Sign in with your work account."
+           />
+-          {!found && (
+-            <div className="flex flex-col gap-2">
+-              <Label htmlFor="org-address">Your organisation's address</Label>
+-              <Input
+-                id="org-address"
+-                autoFocus
+-                autoCapitalize="none"
+-                spellCheck={false}
+-                placeholder="ai.example.org"
+-                value={address}
+-                disabled={Boolean(status.busy)}
+-                onChange={(event) => setAddress(event.target.value)}
+-              />
+-            </div>
+-          )}
++          <div className="flex flex-col gap-2">
++            <Label htmlFor="org-address">Your organisation's address</Label>
++            <Input
++              id="org-address"
++              autoFocus
++              autoCapitalize="none"
++              spellCheck={false}
++              placeholder="ai.example.org"
++              value={address}
++              disabled={Boolean(status.busy)}
++              onChange={(event) => {
++                setAddress(event.target.value)
++                setStatus({})
++              }}
++            />
++            <p id="org-found" role="status" className="min-h-10 text-sm">
++              {hint}
++            </p>
++          </div>
+           {status.busy ? (
+             <>
+               <p role="status" className="text-center text-sm">
+@@ -146,23 +154,17 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+               </Button>
+             </>
+           ) : (
+-            <Button type="submit" disabled={!address.trim()}>
+-              {found ? 'Sign in' : 'Continue'}
++            <Button type="submit" disabled={!found && !failed}>
++              {failed ? 'Try again' : 'Sign in'}
+             </Button>
+           )}
+-          {status.error && (
++          {error && (
+             <p role="alert" className="text-sm text-destructive">
+-              {status.error}
++              {error}
+             </p>
+           )}
+-          <Button
+-            type="button"
+-            variant="link"
+-            size="sm"
+-            disabled={Boolean(status.busy)}
+-            onClick={found ? () => setFound(null) : onByHand}
+-          >
+-            {found ? 'Use another address' : 'Set up without an organisation'}
++          <Button type="button" variant="link" size="sm" disabled={Boolean(status.busy)} onClick={onByHand}>
++            Set up without an organisation
+           </Button>
+         </form>
+       </ResponsiveModalContentComposable>
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 37fbf27..bc30df9 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { useQuery } from '@tanstack/react-query'
+ import { and, inArray, isNull, like } from 'drizzle-orm'
+ import { z } from 'zod'
+ import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
+@@ -11,6 +12,8 @@ import { updateSettings } from '@/dal/settings'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+ import { mcpServersTable, orgSkillsTable } from '@/db/tables'
+ import { loadOtariSearchStatus } from '@/integrations/otari-search/capabilities'
++import { useDebounce } from '@/hooks/use-debounce'
++import { fetch } from '@/lib/fetch'
+ import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { connectOtari, getOtariEndpoints, normalizeOtariOrigin } from '@/lib/otari-auth'
+ import { getProviderConnectionAttempt } from '@/lib/provider-connection-attempt'
+@@ -96,13 +99,49 @@ const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?
+   return response.json()
+ }
+ 
++/** The server a typed address names. Null until the address is whole, so that a half-typed name is never looked up. */
++export const orgOrigin = (address: string): string | null => {
++  const typed = address.trim()
++  try {
++    const url = new URL(typed.includes('://') ? typed : `https://${typed}`)
++    const origin = normalizeOtariOrigin(url.origin) // plain http only on this computer
++    return !url.username && (url.protocol === 'http:' || /\.[a-z][a-z\d-]+$/.test(url.hostname)) ? origin : null
++  } catch {
++    return null
++  }
++}
++
+ /** Look up the organisation at an address. A bad address, answer or document throws. */
+ export const fetchOrg = async (address: string, fetchFn: FetchFn, signal: AbortSignal): Promise<Org> => {
+-  const typed = address.trim()
+-  const origin = normalizeOtariOrigin(new URL(typed.includes('://') ? typed : `https://${typed}`).origin)
++  const origin = orgOrigin(address)
++  if (!origin) {
++    throw new Error('Not the whole address of a server')
++  }
+   return { ...orgSchema.parse(await read(`${origin}/.well-known/ai-organisation`, fetchFn, signal)), origin }
+ }
+ 
++/** Looks up the typed address once the typing pauses. Only an answer about the very address in the field counts. */
++export const useOrgLookup = (address: string, fetchFn: FetchFn = fetch) => {
++  const settled = useDebounce(address, 500)
++  const origin = orgOrigin(settled)
++  const lookup = useQuery({
++    queryKey: ['org-lookup', origin],
++    queryFn: ({ signal }) => fetchOrg(settled, fetchFn, signal),
++    enabled: Boolean(origin),
++    networkMode: 'always',
++    retry: false,
++    staleTime: Infinity,
++  })
++  const current = settled === address
++  return {
++    found: current ? lookup.data : undefined,
++    looking: lookup.isFetching,
++    failed: current && lookup.isError && !lookup.isFetching,
++    unfinished: current && Boolean(settled.trim()) && !origin,
++    again: lookup.refetch,
++  }
++}
++
+ /** Make the app match what the organisation gives its members. When it can't be read, everything stays as it was. */
+ export const refreshOrg = async (
+   db: AnyDrizzleDatabase,
+diff --git a/src/org-setup/use-org-lookup.test.tsx b/src/org-setup/use-org-lookup.test.tsx
+new file mode 100644
+index 0000000..bae5d2c
+--- /dev/null
++++ b/src/org-setup/use-org-lookup.test.tsx
+@@ -0,0 +1,86 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import type { FetchFn } from '@/lib/proxy-fetch'
++import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
++import { act, cleanup, renderHook } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
++import type { PropsWithChildren } from 'react'
++import { getClock } from '@/testing-library'
++import { useOrgLookup } from './org-setup'
++
++const pause = 500
++const waiting = new Map<string, (response: Response) => void>()
++const asked: string[] = []
++/** A server that answers when the test says so, even after the app stopped waiting for it. */
++const slow = ((url: string) => {
++  asked.push(new URL(url).host)
++  return new Promise<Response>((resolve) => waiting.set(new URL(url).host, resolve))
++}) as unknown as FetchFn
++
++const tick = (ms = 1) => act(async () => void (await getClock().tickAsync(ms)))
++const answer = async (host: string, status = 200) => {
++  const org = { schemaVersion: 1, name: host, model: 'example-large', company: 'Example Models' }
++  waiting.get(host)!(new Response(JSON.stringify(org), { status }))
++  await tick(5)
++}
++const typing = (first: string) => {
++  const client = new QueryClient()
++  const wrapper = ({ children }: PropsWithChildren) => (
++    <QueryClientProvider client={client}>{children}</QueryClientProvider>
++  )
++  return renderHook(({ address }) => useOrgLookup(address, slow), { initialProps: { address: first }, wrapper })
++}
++
++describe('looking up an organisation as its address is typed', () => {
++  beforeEach(() => {
++    asked.length = 0
++    waiting.clear()
++  })
++  afterEach(cleanup)
++
++  it('asks once, after a pause, and never for part of an address', async () => {
++    const { result, rerender } = typing('')
++    for (const address of ['ai', 'ai.', 'ai.e', 'http://ai.example.org', 'ana@ai.example.org']) {
++      rerender({ address })
++      await tick(pause * 2)
++      expect(result.current.unfinished).toBe(true)
++    }
++    for (const address of ['ai.ex', 'ai.exam', 'ai.example.or', 'ai.example.org']) {
++      rerender({ address })
++    }
++    expect(asked).toEqual([])
++    await tick(pause * 2)
++    expect(asked).toEqual(['ai.example.org'])
++    expect(result.current).toMatchObject({ looking: true, found: undefined })
++    await answer('ai.example.org')
++    expect(result.current.found?.name).toBe('ai.example.org')
++  })
++
++  it('never takes a late answer for an address that was changed', async () => {
++    const { result, rerender } = typing('one.example.org')
++    await tick()
++    rerender({ address: 'two.example.org' })
++    await answer('one.example.org')
++    expect(result.current.found).toBeUndefined()
++    await tick(pause * 2)
++    expect(result.current.found).toBeUndefined()
++    await answer('two.example.org')
++    expect(result.current.found?.origin).toBe('https://two.example.org')
++    rerender({ address: 'two.example.org.evil.example' })
++    expect(result.current.found).toBeUndefined()
++  })
++
++  it('says when nothing is there, and asks again when told to', async () => {
++    const { result } = typing('ai.example.org')
++    await tick()
++    await answer('ai.example.org', 404)
++    expect(result.current).toMatchObject({ failed: true, found: undefined })
++    act(() => void result.current.again())
++    await tick()
++    expect(result.current).toMatchObject({ failed: false, looking: true })
++    await answer('ai.example.org')
++    expect(result.current.found?.name).toBe('ai.example.org')
++  })
++})
