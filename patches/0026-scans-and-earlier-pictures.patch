@@ -1,0 +1,388 @@
+A PDF without text, such as a scan, reached the model as its name alone, so it answered that it couldn't read the file. Its
+first ten pages now go as pictures, made by Thunderbolt's own page drawing, and the model is told when there are more. A chat that
+was closed and opened again lost its pictures; the newest ten now go with it. Drop it when upstream shows the model a
+scanned PDF (its note calls that THU-630) and keeps a chat's pictures after a restart.
+
+diff --git a/shared/agent-core/seed-history.ts b/shared/agent-core/seed-history.ts
+index 3c1f5127..996c9ff0 100644
+--- a/shared/agent-core/seed-history.ts
++++ b/shared/agent-core/seed-history.ts
+@@ -9,8 +9,8 @@
+  * latest user turn and the agent forgets everything said before — every turn
+  * would start from a blank transcript.
+  *
+- * Only the *text* of each prior turn is carried across: tool calls/results and
+- * images from earlier turns are intentionally dropped. Faithfully rebuilding
++ * Only the *text* of each prior turn is carried across, and the pictures its caller
++ * kept: tool calls/results are intentionally dropped. Faithfully rebuilding
+  * Pi's `tool_use`/`tool_result` pairing (matched ids, schemas) from the AI-SDK UI
+  * message shape is fragile and unnecessary for conversational context — the agent
+  * re-runs any tool it still needs. Prior assistant turns are rebuilt via Pi's
+@@ -20,7 +20,7 @@
+  */
+ 
+ import type { AgentMessage } from '@earendil-works/pi-agent-core'
+-import { fauxAssistantMessage } from '@earendil-works/pi-ai'
++import { fauxAssistantMessage, type ImageContent } from '@earendil-works/pi-ai'
+ 
+ /** A prior conversation turn reduced to its role and concatenated text. The app
+  *  derives these from its `ThunderboltUIMessage[]` using app types only, so it can
+@@ -28,6 +28,8 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai'
+ export type SeedTurn = {
+   readonly role: 'user' | 'assistant'
+   readonly text: string
++  /** Pictures that go with a user turn. */
++  readonly images?: readonly ImageContent[]
+ }
+ 
+ /**
+@@ -44,6 +46,10 @@ export const buildSeedMessages = (turns: readonly SeedTurn[] = []): AgentMessage
+     .map(
+       (turn): AgentMessage =>
+         turn.role === 'user'
+-          ? { role: 'user', content: turn.text, timestamp: Date.now() }
++          ? {
++              role: 'user',
++              content: turn.images?.length ? [{ type: 'text', text: turn.text }, ...turn.images] : turn.text,
++              timestamp: Date.now(),
++            }
+           : fauxAssistantMessage(turn.text),
+     )
+diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
+index d2f0745e..116a70d9 100644
+--- a/src/acp/built-in-adapter.ts
++++ b/src/acp/built-in-adapter.ts
+@@ -90,7 +90,7 @@ import {
+   getTinfoilClient,
+   isTinfoilAttestationFailure,
+ } from '@/ai/tinfoil-client'
+-import { prepareBuiltInConversation, prepareBuiltInHistory } from './built-in-conversation'
++import { prepareBuiltInConversation, prepareBuiltInHistory, withEarlierImages } from './built-in-conversation'
+ import { isOrgAnthropicModel, isPiModelCandidate } from './built-in-model-support'
+ import { managedAnthropicCatalog } from '@/ai/managed-model-id'
+ 
+@@ -848,9 +848,10 @@ const fetchViaHarness = async (
+     context.threadId,
+     signature,
+     previousUserId,
+-    () => {
++    async () => {
+       init.signal?.throwIfAborted()
+-      return buildHarnessRecord(agentCore, context, resolved, history, config, notes, compaction)
++      const seeded = await withEarlierImages(history, messages, { workspace: config.supportsTools })
++      return buildHarnessRecord(agentCore, context, resolved, seeded, config, notes, compaction)
+     },
+     () => agentCore.removeAgentWorkspace(context.threadId),
+   )
+diff --git a/src/acp/built-in-conversation.ts b/src/acp/built-in-conversation.ts
+index 20791175..611481e9 100644
+--- a/src/acp/built-in-conversation.ts
++++ b/src/acp/built-in-conversation.ts
+@@ -109,6 +109,11 @@ type AttachmentData = Extract<ThunderboltUIMessage['parts'][number], { type: 'da
+ const previewMaxLines = 200
+ const previewMaxChars = 16_000
+ 
++/** The most pictures from earlier turns that a chat rebuilt from its saved text shows the model again. */
++const maxEarlierImages = 10
++
++const pdfMime = 'application/pdf'
++
+ /** Convert transformer data URL to Pi's raw-base64 image shape. */
+ const imageFromDataUrl = (mimeType: string, dataUrl: string): ImageContent => ({
+   type: 'image',
+@@ -224,6 +229,10 @@ const textAttachment = async (
+   if (text === null) {
+     return null
+   }
++  // A scan has no text: its pages go as pictures instead.
++  if (text === '' && mimeType === pdfMime) {
++    return null
++  }
+   // An Office file with no text, such as a document of only images, still needs the label that points at its original.
+   if (!options.workspace || (text === '' && !officeMimeTypes.has(mimeType))) {
+     return { text: attachmentText(filename, text), images: [], files: [] }
+@@ -237,6 +246,30 @@ const textAttachment = async (
+   return workspaceAttachment(data, [{ path, content: text }], text)
+ }
+ 
++/** Send a file's pages as pictures, saying so when only the first ones are there. Null when it can't be drawn. */
++const pagesAsImages = async (
++  { filename, mimeType }: AttachmentData,
++  file: StoredFile,
++  deps: BuiltInConversationDeps,
++): Promise<PreparedPart | null> => {
++  const transformer = await deps.getTransformer(mimeType, 'images')
++  const output = transformer ? await transformer(file) : null
++  if (!output || !('images' in output)) {
++    return null
++  }
++  const shown = output.images.length
++  const total = output.pageCount ?? shown
++  const note =
++    total > shown
++      ? `\n\n[The pictures show pages 1-${shown} of ${total}. Say so if the answer may be in the rest.]`
++      : ''
++  return {
++    text: `${attachmentText(filename)}${note}`,
++    images: output.images.map((image) => imageFromDataUrl(image.mimeType, image.dataUrl)),
++    files: [],
++  }
++}
++
+ /** Map one attachment reference to Pi-supported prompt text, image blocks, and workspace files. */
+ const prepareAttachment = async (
+   part: Extract<ThunderboltUIMessage['parts'][number], { type: 'data-attachment' }>,
+@@ -263,14 +296,9 @@ const prepareAttachment = async (
+ 
+   const mode = deliverAs ?? defaultDeliveryMode(mimeType)
+   if (mode === 'images') {
+-    const transformer = await deps.getTransformer(mimeType, 'images')
+-    const output = transformer ? await transformer(file) : null
+-    if (output && 'images' in output) {
+-      return {
+-        text: attachmentText(filename),
+-        images: output.images.map((image) => imageFromDataUrl(image.mimeType, image.dataUrl)),
+-        files: [],
+-      }
++    const pages = await pagesAsImages(part.data, file, deps)
++    if (pages) {
++      return pages
+     }
+   }
+ 
+@@ -292,8 +320,9 @@ const prepareAttachment = async (
+   // Pi has no native document/file content block. Prefer local text extraction
+   // for PDF/docx even when legacy delivery would send raw bytes.
+   const prepared = mode === 'text' ? null : await textAttachment(part.data, file, options, deps)
+-  if (prepared) {
+-    return prepared
++  const readable = prepared ?? (mimeType === pdfMime ? await pagesAsImages(part.data, file, deps) : null)
++  if (readable) {
++    return readable
+   }
+   return { text: `${attachmentText(filename)} (file type unsupported by built-in agent)`, images: [], files: [] }
+ }
+@@ -335,6 +364,42 @@ const prepareMessage = async (
+   }
+ }
+ 
++/**
++ * Put the newest pictures of earlier turns back into a chat that starts again from its saved text, as after the app was
++ * closed: a chat that is still open holds them itself. They go on the first of the user's turns, with their names.
++ */
++export const withEarlierImages = async (
++  history: SeedTurn[],
++  messages: ThunderboltUIMessage[],
++  options: BuiltInConversationOptions,
++  deps: BuiltInConversationDeps = defaultDeps,
++): Promise<SeedTurn[]> => {
++  const lastUserIndex = messages.findLastIndex((message) => message.role === 'user')
++  const parts = splitCompactedHistory(messages.slice(0, lastUserIndex))
++    .messages.flatMap((message) => message.parts)
++    .filter(isAttachmentPart)
++    .filter(({ data }) => data.mimeType.startsWith('image/') || data.mimeType === pdfMime)
++  const found: { labels: string[]; images: ImageContent[] } = { labels: [], images: [] }
++  for (const part of parts.reverse()) {
++    const { text: label, images } = await prepareAttachment(part, true, options, deps).catch(() => ({
++      text: '',
++      images: [],
++    }))
++    if (images.length > 0 && found.images.length + images.length <= maxEarlierImages) {
++      found.labels.unshift(label)
++      found.images.unshift(...images)
++    }
++  }
++  if (found.images.length === 0) {
++    return history
++  }
++  const text = `[The pictures here were attached in this chat, in this order:]\n${found.labels.join('\n')}`
++  const [first, ...rest] = history
++  return first?.role === 'user'
++    ? [{ ...first, text: `${text}\n\n${first.text}`, images: found.images }, ...rest]
++    : [{ role: 'user', text, images: found.images }, ...history]
++}
++
+ /** Collapse consecutive same-role seed turns to satisfy provider alternation. */
+ const coalesceTurns = (turns: readonly SeedTurn[]): SeedTurn[] =>
+   turns.reduce<SeedTurn[]>((acc, turn) => {
+diff --git a/src/acp/scans-and-earlier-pictures.test.ts b/src/acp/scans-and-earlier-pictures.test.ts
+new file mode 100644
+index 00000000..d9c3271d
+--- /dev/null
++++ b/src/acp/scans-and-earlier-pictures.test.ts
+@@ -0,0 +1,108 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import '@/testing-library'
++
++import { describe, expect, it } from 'bun:test'
++import type { StoredFile } from '@/lib/file-blob-storage'
++import type { ThunderboltUIMessage } from '@/types'
++import { buildSeedMessages } from '../../shared/agent-core/seed-history'
++import { prepareBuiltInConversation, withEarlierImages, type BuiltInConversationDeps } from './built-in-conversation'
++
++const inline = { workspace: false }
++const pdf = 'application/pdf'
++
++const attach = (filename: string, mimeType: string): ThunderboltUIMessage['parts'][number] => ({
++  type: 'data-attachment',
++  data: { localFileId: filename, filename, mimeType },
++})
++const says = (role: 'user' | 'assistant', ...parts: ThunderboltUIMessage['parts']): ThunderboltUIMessage => ({
++  id: crypto.randomUUID(),
++  role,
++  parts,
++})
++const words = (text: string): ThunderboltUIMessage['parts'][number] => ({ type: 'text', text })
++
++/** Files by name: `text` is a PDF's text, `pages` the pages it has, of which ten are drawn. */
++const deps = (files: Record<string, { text?: string; pages?: number }>): BuiltInConversationDeps => ({
++  getAttachment: async (id) =>
++    files[id]
++      ? ({ id, filename: id, mimeType: '', size: 1, createdAt: 0, blob: new Blob([id]) } satisfies StoredFile)
++      : null,
++  getTransformer: async (mimeType, target) =>
++    mimeType !== pdf
++      ? null
++      : async ({ id }) =>
++          target === 'text'
++            ? { text: files[id].text ?? '' }
++            : {
++                images: Array.from({ length: Math.min(files[id].pages ?? 0, 10) }, (_, n) => ({
++                  mimeType: 'image/jpeg',
++                  dataUrl: `data:image/jpeg;base64,${id}-${n + 1}`,
++                })),
++                pageCount: files[id].pages ?? 0,
++              },
++  blobToBase64: async (blob) => await blob.text(),
++  readXlsxSheets: async () => [],
++})
++const data = (images: readonly { data: string }[] | undefined) => images?.map((image) => image.data)
++
++describe('a scanned PDF', () => {
++  const ask = (files: Parameters<typeof deps>[0]) =>
++    prepareBuiltInConversation([says('user', words('Total?'), attach('bill.pdf', pdf))], undefined, inline, deps(files))
++
++  it('goes to the model as pictures of its pages', async () => {
++    const { prompt } = await ask({ 'bill.pdf': { pages: 2 } })
++    expect(data(prompt.images)).toEqual(['bill.pdf-1', 'bill.pdf-2'])
++    expect(prompt.text).toBe('Total?\n[Attachment: "bill.pdf"]')
++  })
++
++  it('says which pages are there when it has more than are drawn', async () => {
++    const { prompt } = await ask({ 'bill.pdf': { pages: 12 } })
++    expect(prompt.images).toHaveLength(10)
++    expect(prompt.text).toContain('The pictures show pages 1-10 of 12.')
++  })
++
++  it('stays text alone when it has text', async () => {
++    const { prompt } = await ask({ 'bill.pdf': { text: 'Total 40', pages: 2 } })
++    expect(prompt.images).toEqual([])
++    expect(prompt.text).toContain('Total 40')
++  })
++})
++
++describe('a chat that starts again from its saved text', () => {
++  const rebuilt = async (messages: ThunderboltUIMessage[], files: Parameters<typeof deps>[0]) => {
++    const { history } = await prepareBuiltInConversation(messages, undefined, inline, deps(files))
++    return withEarlierImages(history, messages, inline, deps(files))
++  }
++  const later = [says('assistant', words('Soup.')), says('user', words('And the total?'))]
++
++  it('shows the model the pictures and scans of earlier turns again', async () => {
++    const turns = await rebuilt(
++      [says('user', words('What is this?'), attach('a.png', 'image/png'), attach('bill.pdf', pdf)), ...later],
++      { 'a.png': {}, 'bill.pdf': { pages: 2 } },
++    )
++    expect(data(turns[0].images)).toEqual(['a.png', 'bill.pdf-1', 'bill.pdf-2'])
++    expect(turns[0].text).toContain('What is this?')
++    expect(turns).toHaveLength(2)
++    const [first, second] = buildSeedMessages(turns)
++    expect(first).toMatchObject({ role: 'user', content: [{ type: 'text' }, ...turns[0].images!] })
++    expect(second.role).toBe('assistant')
++  })
++
++  it('keeps the newest ten pictures', async () => {
++    const names = Array.from({ length: 12 }, (_, n) => `p${n}.png`)
++    const turns = await rebuilt(
++      [...names.map((name) => says('user', words(name), attach(name, 'image/png'))), ...later],
++      Object.fromEntries(names.map((name) => [name, {}])),
++    )
++    expect(data(turns[0].images)).toEqual(names.slice(2))
++  })
++
++  it('leaves a chat without pictures, or with ones no longer on the computer, as it was', async () => {
++    const messages = [says('user', words('Hello'), attach('gone.png', 'image/png')), ...later]
++    const { history } = await prepareBuiltInConversation(messages, undefined, inline, deps({}))
++    expect(await rebuilt(messages, {})).toEqual(history)
++  })
++})
+diff --git a/src/files/transformers/index.ts b/src/files/transformers/index.ts
+index de4a296a..8e0738b8 100644
+--- a/src/files/transformers/index.ts
++++ b/src/files/transformers/index.ts
+@@ -19,8 +19,8 @@ import { importWhenReachable } from '@/lib/import-when-reachable'
+ /** A rendered image (page) produced by an image transformer, as a data URL. */
+ export type TransformImage = { mimeType: string; dataUrl: string }
+ 
+-/** What a transformer produces — extracted text, or rendered page images. */
+-export type TransformOutput = { text: string } | { images: TransformImage[] }
++/** What a transformer produces — extracted text, or rendered page images and how many pages the file has. */
++export type TransformOutput = { text: string } | { images: TransformImage[]; pageCount?: number }
+ 
+ export type Transformer = (file: StoredFile) => Promise<TransformOutput>
+ 
+diff --git a/src/files/transformers/pdf-to-images.test.ts b/src/files/transformers/pdf-to-images.test.ts
+index 23fdd54c..e54be720 100644
+--- a/src/files/transformers/pdf-to-images.test.ts
++++ b/src/files/transformers/pdf-to-images.test.ts
+@@ -73,7 +73,7 @@ describe('pdfToImages', () => {
+     const result = await pdfToImages(file, open)
+ 
+     expect(result.images).toEqual(
+-      Array.from({ length: 10 }, () => ({ mimeType: 'image/png', dataUrl: 'data:image/png;base64,png' })),
++      Array.from({ length: 10 }, () => ({ mimeType: 'image/jpeg', dataUrl: 'data:image/png;base64,png' })),
+     )
+     expect(getPage).toHaveBeenCalledTimes(10)
+     expect(close).toHaveBeenCalledTimes(1)
+diff --git a/src/files/transformers/pdf-to-images.ts b/src/files/transformers/pdf-to-images.ts
+index 1c7ee9b8..7e41bc46 100644
+--- a/src/files/transformers/pdf-to-images.ts
++++ b/src/files/transformers/pdf-to-images.ts
+@@ -59,7 +59,7 @@ const drawnOffMainThread = (task: ImageRenderTask) =>
+   })
+ 
+ /**
+- * Rasterizes a PDF's pages to PNG data URLs via pdfjs (lazy-imported — heavy).
++ * Rasterizes a PDF's pages to JPEG data URLs via pdfjs (lazy-imported — heavy).
+  * Used by the "convert to images" remediation when a model can't read the
+  * native PDF and text extraction is empty (a scan): the rendered pages go to a
+  * vision model as image parts. Capped at {@link maxPages} pages of at most {@link maxPagePixels} pixels each.
+@@ -67,7 +67,7 @@ const drawnOffMainThread = (task: ImageRenderTask) =>
+ export const pdfToImages = (
+   file: StoredFile,
+   open: OpenPdf<ImagePdf> = (data) => openPdf(data, { drawsPages: true }),
+-): Promise<{ images: TransformImage[] }> =>
++): Promise<{ images: TransformImage[]; pageCount: number }> =>
+   readPdf(file, open, async (doc) => {
+     const images: TransformImage[] = []
+     const pageCount = Math.min(doc.numPages, maxPages)
+@@ -84,7 +84,8 @@ export const pdfToImages = (
+           `Page ${pageNum} of this PDF could not be drawn off the main thread, so its pages were not turned into images.`,
+         )
+       }
+-      images.push({ mimeType: 'image/png', dataUrl: canvas.toDataURL('image/png') })
++      // A photographed page is several megabytes as PNG, and every page goes in one request.
++      images.push({ mimeType: 'image/jpeg', dataUrl: canvas.toDataURL('image/jpeg', 0.85) })
+       // pdfjs keeps a page's decoded contents until asked to free them.
+       page.cleanup()
+       // Safari keeps a canvas's memory until it is collected, and caps what all canvases may hold together.
+@@ -92,5 +93,5 @@ export const pdfToImages = (
+       canvas.height = 0
+     }
+ 
+-    return { images }
++    return { images, pageCount: doc.numPages }
+   })

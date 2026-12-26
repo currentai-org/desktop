@@ -1,0 +1,129 @@
+The first time someone adds a picture, Thunderbolt asks the model the colour of a small green square and keeps the verdict on that
+computer. Mistral Large 4 reads pictures well and still often names another colour, and the app then says it can't read images.
+For the model the organisation names, the app now takes the organisation's word: it reads pictures, unless the organisation's file
+says `"readsPictures": false`. A wrong verdict kept by an older version no longer counts. This builds on 0004: drop it with that, or
+when upstream's test is right about the organisation's model.
+
+diff --git a/src/ai/image-support.ts b/src/ai/image-support.ts
+index 3fb7d4f..a35f94d 100644
+--- a/src/ai/image-support.ts
++++ b/src/ai/image-support.ts
+@@ -14,6 +14,7 @@
+  */
+ 
+ import { type AppConfig, useConfigStore } from '@/api/config-store'
++import { orgImageSupport } from '@/org-setup/org-setup'
+ import { pickModelsDefaults } from '@/lib/pick-defaults'
+ import { type ImageSupport, type ImageSupportLineup, type ImageSupportModel, staticImageSupport } from '@shared/models'
+ import { z } from 'zod'
+@@ -75,11 +76,11 @@ export const pickImageSupportLineup = (
+   server: ServerModelsDefaults | undefined = useConfigStore.getState().config.defaults?.models,
+ ): ImageSupportLineup => pickModelsDefaults(server) ?? emptyLineup
+ 
+-/** Image support fixed by rule, judged against the picked lineup. */
++/** Image support fixed by rule: the organisation's word for its own model, else judged against the picked lineup. */
+ export const getStaticImageSupport = (
+   model: ImageSupportModel,
+   lineup: ImageSupportLineup = pickImageSupportLineup(),
+-): ImageSupport | undefined => staticImageSupport(model, lineup)
++): ImageSupport | undefined => orgImageSupport(model) ?? staticImageSupport(model, lineup)
+ 
+ /** Image support known right now without a network call, or undefined when it still needs detecting. */
+ export const getKnownImageSupport = (model: ImageSupportModel): ImageSupport | undefined =>
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index b9fe05d..052f4b6 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -3,11 +3,13 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { getKnownImageSupport, setCachedImageSupport } from '@/ai/image-support'
+ import { getAllMcpServers, getAvailableModels, getSettings, updateSettings } from '@/dal'
+ import { getOrgSkills } from '@/dal/org-skills'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import type { FetchFn } from '@/lib/proxy-fetch'
++import type { ImageSupportModel } from '@shared/models'
+ import { fetchOrg, getJoined, isPersonalEmail, orgServer, refreshOrg, signInToModels } from './org-setup'
+ 
+ const signal = new AbortController().signal
+@@ -158,6 +160,18 @@ describe('organisation setup', () => {
+     expect(orgServer(tools.url)?.asksItself).toBe(false)
+   })
+ 
++  it("takes the organisation's word on pictures over a verdict this computer kept, for its own model only", async () => {
++    await join()
++    const model: ImageSupportModel = { provider: 'otari', model: org.model, url: null, vendor: null }
++    setCachedImageSupport(model, 'unsupported')
++    expect(getKnownImageSupport(model)).toBe('supported')
++    const other = { ...model, model: 'another' }
++    setCachedImageSupport(other, 'unsupported')
++    expect(getKnownImageSupport(other)).toBe('unsupported')
++    await refresh({ ...members, readsPictures: false })
++    expect(getKnownImageSupport(model)).toBe('unsupported')
++  })
++
+   it("keeps a person's own choice until the organisation changes that setting", async () => {
+     await join()
+     await updateSettings(getDb(), { memory_enabled: true })
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index c93be8f..c441d06 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -5,6 +5,7 @@
+ import { useQuery } from '@tanstack/react-query'
+ import { and, inArray, isNull, like } from 'drizzle-orm'
+ import { z } from 'zod'
++import type { ImageSupport, ImageSupportModel } from '@shared/models'
+ import { redirectStatuses } from '@shared/proxy-protocol'
+ import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
+ import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
+@@ -68,6 +69,8 @@ const membersSchema = z.object({
+       }),
+     )
+     .default([]),
++  /** Whether the organisation's model reads pictures. Only an organisation whose model doesn't has to say so. */
++  readsPictures: z.boolean().default(true),
+   settings: z
+     .object({ memory_enabled: z.boolean(), session_history_enabled: z.boolean(), data_collection: z.boolean() })
+     .partial()
+@@ -78,7 +81,7 @@ export type { Members, Org }
+ 
+ const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+-type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers'] }
++type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers']; readsPictures?: boolean }
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+@@ -87,6 +90,15 @@ const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stri
+ /** What the organisation says about the tool server at this address. Nothing for a server a person added. */
+ export const orgServer = (url: string) => getJoined()?.servers?.find((server) => server.url === url)
+ 
++/** Whether this model reads pictures, on the organisation's word. Undefined for a model the organisation didn't name. */
++export const orgImageSupport = ({ provider, model }: ImageSupportModel): ImageSupport | undefined => {
++  const joined = provider === 'otari' ? getJoined() : null
++  if (!joined || joined.model !== model) {
++    return undefined
++  }
++  return joined.readsPictures === false ? 'unsupported' : 'supported'
++}
++
+ const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
+   const response = await fetchFn(url, {
+     headers,
+@@ -232,7 +244,12 @@ export const refreshOrg = async (
+         .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
+     }
+   })
+-  setJoined({ ...joined, settings: members.settings, servers: members.mcpServers })
++  setJoined({
++    ...joined,
++    settings: members.settings,
++    servers: members.mcpServers,
++    readsPictures: members.readsPictures,
++  })
+   return members
+ }
+ 
