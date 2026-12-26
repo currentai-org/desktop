@@ -1,8 +1,29 @@
 When the organisation's server no longer takes the app's key for the models, the chat said "Something went wrong" with a Retry
-that sends the same key. It now says that the sign-in has ended; one press signs in and asks the question again. A new key
-takes the place of the old one, so the person's models, chosen model and settings stay. This builds on 0004 and 0020: drop it with
-those, or when upstream offers a sign-in there.
+that sends the same key. In place of that box it now says that the sign-in has ended; one press signs in and asks the
+question again. A new key takes the place of the old one, so the person's models, chosen model and settings stay. This builds
+on 0004 and 0020: drop it with those, or when upstream offers a sign-in there.
 
+diff --git a/src/components/chat/chat-messages.tsx b/src/components/chat/chat-messages.tsx
+index 20b4406..11418e0 100644
+--- a/src/components/chat/chat-messages.tsx
++++ b/src/components/chat/chat-messages.tsx
+@@ -26,6 +26,7 @@ import type { ThunderboltUIMessage } from '@/types'
+ import { useShowCompactionSummary } from '@/content-view/context'
+ import { CompactionNotice } from '../context-usage'
+ import { isAskAnswersMessage } from '@/widgets/ask/lib'
++import { modelsKeyEnded } from '@/org-setup/sign-in-again'
+ 
+ const ShareDebugTranscriptAction = lazy(async () => {
+   const module = await import('@/components/share-debug-transcript')
+@@ -237,7 +238,7 @@ export const ChatMessages = memo(({ useChat = useChat_default }: ChatMessagesPro
+       )}
+ 
+       {/* Show error message if there's an error and remediation isn't taking over */}
+-      {hasError && !suppressError && (
++      {hasError && !suppressError && !modelsKeyEnded(chatError, selectedModel) && (
+         <ErrorMessage
+           retryCount={retryCount}
+           retriesExhausted={retriesExhausted}
 diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
 index c035131..fa5e29e 100644
 --- a/src/components/chat/chat-ui.tsx
@@ -70,10 +91,10 @@ index d1ac80b..c93be8f 100644
  }
  
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index 693da01..b6ce216 100644
+index 693da01..0425101 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
-@@ -2,6 +2,7 @@
+@@ -2,15 +2,28 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
  
@@ -81,16 +102,29 @@ index 693da01..b6ce216 100644
  import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
  import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
  import type { ReactNode } from 'react'
-@@ -10,7 +11,7 @@ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
++import { useChatStore } from '@/chats/chat-store'
++import { ChatMessages } from '@/components/chat/chat-messages'
++import { ExternalLinkDialogProvider } from '@/components/chat/markdown-utils'
++import { ContentViewProvider } from '@/content-view/context'
+ import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
  import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
  import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
++import {
++  createMockChatInstance,
++  createMockChatThread,
++  createMockModel,
++  createMockUseChat,
++  hydrateStore,
++  resetStore,
++} from '@/test-utils/chat-store-mocks'
  import { createTestProvider } from '@/test-utils/test-provider'
 -import { SignInAgain } from './sign-in-again'
 +import { ModelsSignInAgain, SignInAgain } from './sign-in-again'
  
  const server = {
    id: 's1',
-@@ -91,3 +92,63 @@ describe('a server whose sign-in has ended', () => {
+@@ -91,3 +104,91 @@ describe('a server whose sign-in has ended', () => {
      expect(screen.queryByRole('status')).toBeNull()
    })
  })
@@ -153,9 +187,37 @@ index 693da01..b6ce216 100644
 +    await show(ended, undefined, 'openai')
 +    expect(screen.queryByRole('status')).toBeNull()
 +  })
++
++  it.each([
++    [ended, 'otari', false],
++    [ended, 'openai', true],
++    ['502 status code (no body)', 'otari', true],
++  ])('take the place of the general error, and only of that one: %s, %s', (message, provider, box) => {
++    join()
++    const chatInstance = createMockChatInstance([])
++    hydrateStore({
++      chatInstance,
++      chatThread: createMockChatThread(),
++      id: 'thread-1',
++      selectedModel: createMockModel({ provider: provider as 'otari' }),
++      triggerData: null,
++    })
++    useChatStore.getState().updateSession('thread-1', { retriesExhausted: true })
++    render(
++      <ContentViewProvider>
++        <ExternalLinkDialogProvider>
++          <ChatMessages useChat={createMockUseChat(chatInstance, new Error(message))} />
++        </ExternalLinkDialogProvider>
++      </ContentViewProvider>,
++      { wrapper: createTestProvider() },
++    )
++    expect(Boolean(screen.queryByText('Retry'))).toBe(box)
++    cleanup()
++    resetStore()
++  })
 +})
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index 1fc39f4..95c197d 100644
+index 1fc39f4..3a41588 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
 @@ -2,15 +2,21 @@
@@ -180,7 +242,7 @@ index 1fc39f4..95c197d 100644
  
  type SignInAgainProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'>
  
-@@ -35,19 +41,69 @@ export const SignInAgain = ({ startMcpOAuthFlow }: SignInAgainProps) => {
+@@ -35,19 +41,73 @@ export const SignInAgain = ({ startMcpOAuthFlow }: SignInAgainProps) => {
    const isWaiting = card?.phase === 'authorizing'
  
    return (
@@ -211,6 +273,12 @@ index 1fc39f4..95c197d 100644
 +
 +type ModelsSignInAgainProps = { useSession?: typeof useCurrentChatSession; renew?: typeof renewModelsKey }
 +
++/** The organisation's own models are the only ones from Otari, whose refusal has no body the app can read. */
++export const modelsKeyEnded = (error?: Error, model?: { provider: string } | null) =>
++  Boolean(getJoined()) &&
++  model?.provider === 'otari' &&
++  (getErrorStatusCode(error) === 401 || /^401 /.test(error?.message ?? ''))
++
 +/** The organisation's models refused the app's key, so no question gets an answer: says so, signs in and asks again. */
 +export const ModelsSignInAgain = ({
 +  useSession = useCurrentChatSession,
@@ -223,9 +291,7 @@ index 1fc39f4..95c197d 100644
 +  const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
 +  useEffect(() => () => attempt.current?.abort(), [])
 +  const org = getJoined()
-+  // The organisation's own models are the only ones from Otari, whose refusal has no body the app can read.
-+  const refused = getErrorStatusCode(error) === 401 || /^401 /.test(error?.message ?? '')
-+  if (!org || !refused || selectedModel.provider !== 'otari') {
++  if (!org || !modelsKeyEnded(error, selectedModel)) {
 +    return null
 +  }
 +
