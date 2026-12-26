@@ -127,6 +127,9 @@ UPDATE_URL="https://github.com/$APP_REPO/releases/latest/download/latest.json" .
 the result, and publishes it as a prerelease. If a patch no longer applies, or its tests fail, the run is red, says which,
 and opens an issue. It also tries the patches and their tests on Thunderbolt's main, so a clash shows before the release.
 
+**Windows and macOS.** Each pull request also builds the app for these two and opens it. The builds are unsigned, kept with
+the run for a week, and only for trying: no release holds them.
+
 **Offering a build.** Installed apps are offered only the release marked **Latest**. After trying a prerelease, mark it:
 
 ```bash
