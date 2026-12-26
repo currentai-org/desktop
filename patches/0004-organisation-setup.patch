@@ -1,5 +1,6 @@
-First start asks for the organisation's address, reads its public setup document there, and signs the person in: models,
-tools, skills and settings come from it, and a changed document is read again at each start. src/org-setup/ is ours.
+First start asks for the organisation's address, says which company's model answers, and signs the person in. The models,
+tools, skills and settings come from that address, and are read again at each start. src/org-setup/ is ours. A tool server
+nobody has signed in to yet reads "Not connected", with a Connect button, where upstream shows it as broken.
 Drop this when upstream's desktop app can be set up from an organisation's address without upstream's own server.
 
 diff --git a/src/app.tsx b/src/app.tsx
@@ -26,10 +27,10 @@ index f3e739b..deb25fa 100644
  }
 diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
 new file mode 100644
-index 0000000..56b8e15
+index 0000000..855b365
 --- /dev/null
 +++ b/src/org-setup/org-setup-dialog.tsx
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,171 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -52,15 +53,7 @@ index 0000000..56b8e15
 +import { fetch } from '@/lib/fetch'
 +import { createIdentityController } from '@/lib/identity-lifetime'
 +import { useMCP } from '@/lib/mcp-provider'
-+import {
-+  applyOrgSetup,
-+  fetchOrgSetup,
-+  getJoined,
-+  type Joined,
-+  refreshOrgSetup,
-+  signInToModels,
-+  signInToTools,
-+} from './org-setup'
++import { fetchOrg, getJoined, type Org, refreshOrg, signInToModels, signInToTools } from './org-setup'
 +
 +/** First start: one address, one sign-in, then the chat. Upstream's own steps stay for an app without an organisation. */
 +export const OrgSetupDialog = () => {
@@ -71,7 +64,7 @@ index 0000000..56b8e15
 +  useQuery({
 +    queryKey: ['org-setup'],
 +    queryFn: async ({ signal }) => {
-+      await refreshOrgSetup(db, fetch, signal)
++      await refreshOrg(db, fetch, signal)
 +      return null
 +    },
 +    enabled: done.value,
@@ -91,25 +84,27 @@ index 0000000..56b8e15
 +  const queryClient = useQueryClient()
 +  const { reconnectServer } = useMCP()
 +  const [address, setAddress] = useState(() => getJoined()?.origin ?? '')
-+  const [found, setFound] = useState<Joined | null>(null)
++  const [found, setFound] = useState<Org | null>(null)
 +  const [status, setStatus] = useState<{ busy?: string; error?: string }>({})
 +  const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
 +  useEffect(() => () => attempt.current?.abort(), [])
 +
-+  const signIn = async (joined: Joined, signal: AbortSignal) => {
++  const signIn = async (org: Org, signal: AbortSignal) => {
 +    setStatus({ busy: 'Sign in in your browser, then come back here.' })
-+    await applyOrgSetup(db, joined, signal)
-+    await signInToModels(db, joined.setup, signal)
-+    setStatus({ busy: `One more in your browser: allow ${joined.setup.name}'s tools.` })
++    await signInToModels(db, org, signal)
 +    try {
-+      const serverId = await signInToTools(db, joined.setup, fetch, signal)
-+      if (serverId) {
-+        void reconnectServer(serverId)
++      const members = await refreshOrg(db, fetch, signal)
++      if (members) {
++        setStatus({ busy: `One more in your browser: allow ${org.name}'s tools.` })
++        const serverId = await signInToTools(db, members, fetch, signal)
++        if (serverId) {
++          void reconnectServer(serverId)
++        }
 +      }
 +    } catch (error) {
-+      // The chat works without tools, and Settings, Connections offers the same sign-in later.
++      // The chat works without them. The app asks again in a while, and Connections offers the same sign-in later.
 +      signal.throwIfAborted()
-+      console.error('The tools sign-in did not finish', error)
++      console.error('The skills or the tools did not arrive', error)
 +    }
 +    useChatStore.getState().setModels(await getAvailableModels(db))
 +    await queryClient.invalidateQueries({ queryKey: ['models'] })
@@ -128,7 +123,7 @@ index 0000000..56b8e15
 +        return
 +      }
 +      setStatus({ busy: 'Looking up your organisation…' })
-+      setFound(await fetchOrgSetup(address, fetch, signal))
++      setFound(await fetchOrg(address, fetch, signal))
 +      setStatus({})
 +    } catch (error) {
 +      if (signal.aborted) {
@@ -152,10 +147,10 @@ index 0000000..56b8e15
 +        <form onSubmit={submit} className="flex flex-col gap-5 p-4">
 +          <OnboardingStepHeader
 +            icon={<AppLogo size={64} />}
-+            title={found ? found.setup.name : `Welcome to ${appName}`}
++            title={found ? found.name : `Welcome to ${appName}`}
 +            description={
 +              found
-+                ? `Sign in with your work account. What you type in a chat goes to ${found.setup.models.company}, whose model answers.`
++                ? `Sign in with your work account. What you type in a chat goes to ${found.company}, whose model answers.`
 +                : 'It works with the models and tools of your organisation.'
 +            }
 +          />
@@ -209,10 +204,10 @@ index 0000000..56b8e15
 +}
 diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
 new file mode 100644
-index 0000000..9c63e9c
+index 0000000..207db9e
 --- /dev/null
 +++ b/src/org-setup/org-setup.test.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,103 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -223,28 +218,38 @@ index 0000000..9c63e9c
 +import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
 +import { getDb } from '@/db/database'
 +import type { FetchFn } from '@/lib/proxy-fetch'
-+import { applyOrgSetup, fetchOrgSetup, getJoined, refreshOrgSetup, signInToModels } from './org-setup'
++import { fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
 +
 +const signal = new AbortController().signal
++const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
 +const tools = { name: 'tools', url: 'https://tools.example.org/mcp' }
-+const document = {
++const members = {
 +  schemaVersion: 1,
-+  name: 'Example',
-+  models: { url: 'https://models.example.org', start: 'example-large', company: 'Example Models' },
 +  mcpServers: [tools],
 +  signInTo: 'tools',
 +  skills: [{ name: 'meeting-notes', instruction: 'Write the notes.' }],
 +  settings: { memory_enabled: false },
 +}
++const asked: [string, string | null][] = []
 +const answering = (body: unknown, status = 200) =>
-+  Object.assign(async () => new Response(JSON.stringify(body), { status }), {
-+    preconnect: () => {},
-+  }) as unknown as FetchFn
-+const join = async (body: unknown = document) =>
-+  applyOrgSetup(getDb(), await fetchOrgSetup('ai.example.org', answering(body), signal), signal)
-+const refresh = (body: unknown, status?: number) => refreshOrgSetup(getDb(), answering(body, status), signal)
++  Object.assign(
++    async (url: string, init?: RequestInit) => {
++      asked.push([url, new Headers(init?.headers).get('Otari-Key')])
++      return new Response(JSON.stringify(body), { status })
++    },
++    { preconnect: () => {} },
++  ) as unknown as FetchFn
++const lookUp = (address: string, body: unknown = org, status?: number) =>
++  fetchOrg(address, answering(body, status), signal)
++const refresh = (body: unknown = members, status?: number) => refreshOrg(getDb(), answering(body, status), signal)
++const join = async () => {
++  const deps = { connect: async () => 'key', searchStatus: async () => 'available' as const }
++  await signInToModels(getDb(), await lookUp('ai.example.org'), signal, deps)
++  await refresh()
++}
 +const memory = async () => (await getSettings(getDb(), { memory_enabled: true })).memoryEnabled
 +const servers = async () => (await getAllMcpServers(getDb())).map(({ id, url }) => [id, url])
++const skills = async () => (await getOrgSkills(getDb())).map(({ name }) => name)
 +
 +describe('organisation setup', () => {
 +  beforeAll(setupTestDatabase)
@@ -252,72 +257,66 @@ index 0000000..9c63e9c
 +  beforeEach(async () => {
 +    await resetTestDatabase()
 +    localStorage.clear()
++    asked.length = 0
 +  })
 +
-+  it('fills in tools, skills and settings from one typed address', async () => {
++  it('sets everything up from one typed address, and shows the key to that address only', async () => {
 +    await join()
-+    expect(getJoined()?.origin).toBe('https://ai.example.org')
++    const [model] = await getAvailableModels(getDb())
++    expect([model.model, model.toolUsage]).toEqual(['example-large', 1])
++    expect((await getSettings(getDb(), { selected_model: '' })).selectedModel).toBe(model.id)
 +    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
-+    expect((await getOrgSkills(getDb())).map(({ name }) => name)).toEqual(['meeting-notes'])
++    expect(await skills()).toEqual(['meeting-notes'])
 +    expect(await memory()).toBe(false)
++    expect(asked).toEqual([
++      ['https://ai.example.org/.well-known/ai-organisation', null],
++      ['https://ai.example.org/.well-known/ai-organisation-members', 'key'],
++    ])
 +  })
 +
 +  it('refuses a plain http address, a failed answer and a document it cannot read', async () => {
-+    const read = (address: string, body: unknown, status?: number) =>
-+      fetchOrgSetup(address, answering(body, status), signal)
-+    await expect(read('http://ai.example.org', document)).rejects.toThrow()
-+    await expect(read('ai.example.org', document, 404)).rejects.toThrow('404')
-+    await expect(read('ai.example.org', { ...document, schemaVersion: 2 })).rejects.toThrow()
-+    await expect(
-+      read('ai.example.org', { ...document, mcpServers: [{ ...tools, url: 'http://tools.example.org/mcp' }] }),
-+    ).rejects.toThrow()
++    await expect(lookUp('http://ai.example.org')).rejects.toThrow()
++    await expect(lookUp('ai.example.org', org, 404)).rejects.toThrow('404')
++    await expect(lookUp('ai.example.org', { ...org, schemaVersion: 2 })).rejects.toThrow()
 +  })
 +
-+  it('follows a changed document at the next start', async () => {
++  it('asks for nothing before anyone has signed in', async () => {
++    expect(await refresh()).toBeNull()
++    expect(asked).toEqual([])
++  })
++
++  it('follows what the organisation changes', async () => {
 +    await join()
-+    await refresh({ ...document, mcpServers: [{ ...tools, name: 'files' }], skills: [] })
++    await refresh({ ...members, mcpServers: [{ ...tools, name: 'files' }], skills: [] })
 +    expect(await servers()).toEqual([['org-setup-files', tools.url]])
-+    expect(await getOrgSkills(getDb())).toEqual([])
-+    await refresh(document)
++    expect(await skills()).toEqual([])
++    await refresh()
 +    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
 +  })
 +
-+  it('keeps the last good document when the new one is broken or missing', async () => {
++  it('keeps everything when the answer is broken, refused or names a plain http server', async () => {
 +    await join()
-+    await expect(refresh({ name: 'Broken' })).rejects.toThrow()
-+    await expect(refresh({}, 503)).rejects.toThrow('503')
++    await expect(refresh({ mcpServers: 'Broken' })).rejects.toThrow()
++    await expect(refresh({}, 401)).rejects.toThrow('401')
++    await expect(refresh({ ...members, mcpServers: [{ ...tools, url: 'http://a.example/mcp' }] })).rejects.toThrow()
 +    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
-+    expect(getJoined()?.setup.name).toBe('Example')
++    expect(await skills()).toEqual(['meeting-notes'])
++    expect(getJoined()?.name).toBe('Example')
 +  })
 +
 +  it("keeps a person's own choice until the organisation changes that setting", async () => {
 +    await join()
 +    await updateSettings(getDb(), { memory_enabled: true })
-+    await refresh(document)
++    await refresh()
 +    expect(await memory()).toBe(true)
-+  })
-+
-+  it('does not move the model sign-in to another server', async () => {
-+    await join()
-+    await refresh({ ...document, models: { ...document.models, url: 'https://elsewhere.example.net' } })
-+    expect(getJoined()?.setup.models.url).toBe('https://models.example.org')
-+  })
-+
-+  it('starts with the named model, with its tools on', async () => {
-+    const { setup } = await fetchOrgSetup('ai.example.org', answering(document), signal)
-+    await signInToModels(getDb(), setup, signal, { connect: async () => 'key', searchStatus: async () => 'available' })
-+    const [model] = await getAvailableModels(getDb())
-+    expect([model.model, model.toolUsage]).toEqual(['example-large', 1])
-+    const { selectedModel } = await getSettings(getDb(), { selected_model: '' })
-+    expect(selectedModel).toBe(model.id)
 +  })
 +})
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
 new file mode 100644
-index 0000000..552ecc1
+index 0000000..6f40e8c
 --- /dev/null
 +++ b/src/org-setup/org-setup.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,193 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -326,7 +325,7 @@ index 0000000..552ecc1
 +import { z } from 'zod'
 +import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
 +import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
-+import { saveProviderConnection } from '@/dal/provider-connections'
++import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
 +import { updateSettings } from '@/dal/settings'
 +import type { AnyDrizzleDatabase } from '@/db/database-interface'
 +import { mcpServersTable, orgSkillsTable } from '@/db/tables'
@@ -347,12 +346,19 @@ index 0000000..552ecc1
 +
 +const httpsUrl = z.url().refine((url) => normalizeOtariOrigin(new URL(url).origin))
 +
-+/** What an organisation's address tells the app. It is public, so it holds no key. */
-+const orgSetupSchema = z.object({
++/** What an organisation's address, which is its Otari server's, tells anyone who asks. */
++const orgSchema = z.object({
 +  schemaVersion: z.literal(1),
 +  name: z.string().min(1).max(100),
-+  /** An Otari server, the model a new person starts with, and the company that runs it and so gets what people type. */
-+  models: z.object({ url: httpsUrl, start: z.string().min(1), company: z.string().min(1).max(100) }),
++  /** The model a new person starts with, and the company that runs it and so gets what people type. */
++  model: z.string().min(1),
++  company: z.string().min(1).max(100),
++})
++type Org = z.infer<typeof orgSchema> & { origin: string }
++
++/** What it tells only someone with a key, because a tool's address or a skill can be private. */
++const membersSchema = z.object({
++  schemaVersion: z.literal(1),
 +  mcpServers: z.array(z.object({ name: z.string().min(1).max(100), url: httpsUrl })).default([]),
 +  /** The name of the one tool server a person signs in to during setup; the others wait until they are wanted. */
 +  signInTo: z.string().optional(),
@@ -371,34 +377,56 @@ index 0000000..552ecc1
 +    .partial()
 +    .default({}),
 +})
-+export type OrgSetup = z.infer<typeof orgSetupSchema>
++type Members = z.infer<typeof membersSchema>
++export type { Members, Org }
 +
 +const serverIdPrefix = 'org-setup-'
 +const storageKey = 'org-setup'
-+export type Joined = { origin: string; setup: OrgSetup }
++type Joined = Org & { settings: Members['settings'] }
 +
-+/** The organisation this app was set up for, with the last good document. */
++/** The organisation this app was set up for, and the settings it last asked for. */
 +export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
++const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stringify(joined))
 +
-+/** Read the document at an organisation's address. A bad address, answer or document throws. */
-+export const fetchOrgSetup = async (address: string, fetchFn: FetchFn, signal: AbortSignal): Promise<Joined> => {
-+  const typed = address.trim()
-+  const origin = normalizeOtariOrigin(new URL(typed.includes('://') ? typed : `https://${typed}`).origin)
-+  const response = await fetchFn(`${origin}/.well-known/ai-organisation`, {
++const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
++  const response = await fetchFn(url, {
++    headers,
 +    credentials: 'omit',
++    redirect: 'error',
 +    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
 +  })
 +  if (!response.ok) {
-+    throw new Error(`${origin} answered ${response.status}`)
++    throw new Error(`${url} answered ${response.status}`)
 +  }
-+  return { origin, setup: orgSetupSchema.parse(await response.json()) }
++  return response.json()
 +}
 +
-+/** Make the app match the document. A setting is written only when the organisation changed it, so a person's own choice stays. */
-+export const applyOrgSetup = async (db: AnyDrizzleDatabase, next: Joined, signal: AbortSignal) => {
-+  const { setup } = next
-+  const before = getJoined()?.setup.settings ?? {}
-+  const changed = Object.entries(setup.settings).filter(([key, value]) => before[key as keyof typeof before] !== value)
++/** Look up the organisation at an address. A bad address, answer or document throws. */
++export const fetchOrg = async (address: string, fetchFn: FetchFn, signal: AbortSignal): Promise<Org> => {
++  const typed = address.trim()
++  const origin = normalizeOtariOrigin(new URL(typed.includes('://') ? typed : `https://${typed}`).origin)
++  return { ...orgSchema.parse(await read(`${origin}/.well-known/ai-organisation`, fetchFn, signal)), origin }
++}
++
++/** Make the app match what the organisation gives its members. When it can't be read, everything stays as it was. */
++export const refreshOrg = async (
++  db: AnyDrizzleDatabase,
++  fetchFn: FetchFn,
++  signal: AbortSignal,
++): Promise<Members | null> => {
++  const joined = getJoined()
++  const connection =
++    joined && (await getProviderConnections(db)).find(({ url }) => url && new URL(url).origin === joined.origin)
++  const key = connection && (await getProviderCredentials(db, connection.id))?.access_token
++  if (!key) {
++    return null
++  }
++  const url = `${joined.origin}/.well-known/ai-organisation-members`
++  const members = membersSchema.parse(await read(url, fetchFn, signal, { 'Otari-Key': key }))
++  // A setting is written only when the organisation changed it, so a person's own choice stays.
++  const changed = Object.entries(members.settings).filter(
++    ([key, value]) => joined.settings[key as keyof typeof joined.settings] !== value,
++  )
 +  await updateSettings(db, Object.fromEntries(changed), { signal })
 +  await db.transaction(async (tx) => {
 +    signal.throwIfAborted()
@@ -406,7 +434,7 @@ index 0000000..552ecc1
 +      .select()
 +      .from(mcpServersTable)
 +      .where(and(like(mcpServersTable.id, `${serverIdPrefix}%`), isNull(mcpServersTable.deletedAt)))
-+    const wanted = setup.mcpServers.map(({ name, url }) => ({ id: serverIdPrefix + name, name, url }))
++    const wanted = members.mcpServers.map(({ name, url }) => ({ id: serverIdPrefix + name, name, url }))
 +    const gone = rows.filter((row) => !wanted.some(({ id }) => id === row.id)).map(({ id }) => id)
 +    if (gone.length > 0) {
 +      await softDeleteMcpServers(tx, gone)
@@ -422,35 +450,26 @@ index 0000000..552ecc1
 +      }
 +    }
 +    await tx.delete(orgSkillsTable)
-+    if (setup.skills.length > 0) {
++    if (members.skills.length > 0) {
 +      await tx
 +        .insert(orgSkillsTable)
-+        .values(setup.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
++        .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
 +    }
 +  })
-+  localStorage.setItem(storageKey, JSON.stringify(next))
++  setJoined({ ...joined, settings: members.settings })
++  return members
 +}
 +
-+/** Read the document again. Where the sign-in goes stays as joined: moving it takes setting the app up again. */
-+export const refreshOrgSetup = async (db: AnyDrizzleDatabase, fetchFn: FetchFn, signal: AbortSignal) => {
-+  const joined = getJoined()
-+  if (joined) {
-+    const next = await fetchOrgSetup(joined.origin, fetchFn, signal)
-+    await applyOrgSetup(db, { ...next, setup: { ...next.setup, models: joined.setup.models } }, signal)
-+  }
-+}
-+
-+/** Sign in to the organisation's models in the browser, and start with the model the document names. */
++/** Sign in to the organisation's models in the browser, and start with the model it names. */
 +export const signInToModels = async (
 +  db: AnyDrizzleDatabase,
-+  { models }: OrgSetup,
++  org: Org,
 +  signal: AbortSignal,
 +  deps = { connect: connectOtari, searchStatus: loadOtariSearchStatus },
 +) => {
-+  const origin = new URL(models.url).origin
-+  const { inference } = getOtariEndpoints(origin)
++  const { inference } = getOtariEndpoints(org.origin)
 +  const attempt = await getProviderConnectionAttempt(db, 'otari')
-+  const key = await deps.connect(origin, signal)
++  const key = await deps.connect(org.origin, signal)
 +  const connectionId = await saveProviderConnection(db, {
 +    provider: 'otari',
 +    name: 'Otari',
@@ -461,17 +480,18 @@ index 0000000..552ecc1
 +    signal,
 +  })
 +  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
-+  const [selected] = await addProviderModels(db, connectionId, [{ id: models.start, supports_tools: true }], { signal })
++  const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
 +  await updateSettings(db, { selected_model: selected }, { signal })
 +  useSearchProviderStore
 +    .getState()
 +    .configureProviderSearch(connectionId, await deps.searchStatus(inference, key, signal))
++  setJoined({ ...org, settings: {} })
 +}
 +
 +/** Sign in to the organisation's own tools, on the sign-in the browser already has. */
 +export const signInToTools = async (
 +  db: AnyDrizzleDatabase,
-+  { mcpServers, signInTo }: OrgSetup,
++  { mcpServers, signInTo }: Members,
 +  fetchFn: FetchFn,
 +  signal: AbortSignal,
 +): Promise<string | null> => {
@@ -490,3 +510,190 @@ index 0000000..552ecc1
 +  })
 +  return serverId
 +}
+diff --git a/src/settings/connections/connections-list.tsx b/src/settings/connections/connections-list.tsx
+index 63bf7ab..f669aee 100644
+--- a/src/settings/connections/connections-list.tsx
++++ b/src/settings/connections/connections-list.tsx
+@@ -120,10 +120,13 @@ const ServerRow = ({
+   onToggleEnabled,
+   onEdit,
+   onDelete,
++  onConnect,
+ }: {
+   server: ConnectionsListServer
+   status: StatusState
+   isActive: boolean
++  /** Given for a server nobody has signed in to yet. */
++  onConnect?: () => void
+   onSelect: () => void
+   onToggleEnabled: (next: boolean) => void
+   onEdit: () => void
+@@ -151,6 +154,16 @@ const ServerRow = ({
+         trailing={
+           <span className="flex items-center gap-3">
+             {memoryProvider && <StatusIndicator status={isEnabled ? status : 'neutral'} size="sm" />}
++            {onConnect && (
++              <>
++                <span className="text-sm text-muted-foreground">
++                  <Trans>Not connected</Trans>
++                </span>
++                <Button size="sm" variant="outline" onClick={onConnect}>
++                  <Trans>Connect</Trans>
++                </Button>
++              </>
++            )}
+             <Switch
+               checked={isEnabled}
+               onCheckedChange={onToggleEnabled}
+@@ -208,6 +221,7 @@ export const ConnectionsList = ({
+   areOrgServersReady = true,
+   areServersReady,
+   serverStatus,
++  serverConnect,
+   definitions = providerDefinitions,
+   emptyDescription,
+   activeKey,
+@@ -243,6 +257,8 @@ export const ConnectionsList = ({
+   areServersReady: boolean
+   /** Live connection state for a server row's status dot. */
+   serverStatus: (server: ConnectionsListServer) => StatusState
++  /** What a server row's Connect button does; undefined for a server that has none. */
++  serverConnect?: (server: ConnectionsListServer) => (() => void) | undefined
+   /** The providers rows are named after. Defaults to the device's registry. */
+   definitions?: readonly ProviderDefinition<string>[]
+   /** The empty state's description. Defaults to the member copy; `null` renders none. */
+@@ -374,6 +390,7 @@ export const ConnectionsList = ({
+                     onToggleEnabled={(next) => onToggleServer(server.id, next)}
+                     onEdit={() => onEditServer(server.id)}
+                     onDelete={() => onDeleteServer(server.id)}
++                    onConnect={serverConnect?.(server)}
+                   />
+                 ),
+               })),
+diff --git a/src/settings/connections/index.test.tsx b/src/settings/connections/index.test.tsx
+index 6a644f9..2c11ee0 100644
+--- a/src/settings/connections/index.test.tsx
++++ b/src/settings/connections/index.test.tsx
+@@ -51,7 +51,7 @@ import { AuthProvider, SignInModalProvider } from '@/contexts'
+ import { createMockAuthClient } from '@/test-utils/auth-client'
+ import { ChatModelSetup } from '@/components/chat/chat-model-setup'
+ import { memoryMcpProviders } from '@/memory/providers'
+-import { orgMcpServersTable } from '@/db/tables'
++import { mcpServersTable, orgMcpServersTable } from '@/db/tables'
+ 
+ /** A 401 shaped like the real transport error `isUnauthorizedError` recognizes. */
+ const unauthorized = () => Object.assign(new Error('Unauthorized'), { code: 401 })
+@@ -1609,6 +1609,45 @@ describe('ConnectionsPage add-form error labeling', () => {
+   })
+ })
+ 
++describe('ConnectionsPage a server nobody has signed in to', () => {
++  beforeAll(async () => {
++    await setupTestDatabase()
++  })
++
++  afterAll(async () => {
++    await teardownTestDatabase()
++  })
++
++  beforeEach(async () => {
++    await resetTestDatabase()
++    mcpContextRef.current = null
++  })
++
++  afterEach(() => {
++    cleanup()
++  })
++
++  it('reads Not connected with a Connect button, and nothing calls it disconnected', async () => {
++    spyOn(console, 'error').mockImplementation(() => {})
++    const url = 'https://notes.example.com/mcp'
++    await getDb().insert(mcpServersTable).values({ id: 'notes', name: 'Notes', type: 'http', url, enabled: 1 })
++    renderWithReactivity(<ConnectionsPage />, {
++      tables: ['mcp_servers', 'mcp_secrets', 'org_mcp_servers'],
++      wrapper: makeMcpWrapper(async () => Promise.reject(unauthorized())),
++    })
++    await act(async () => {
++      await getMcp().addServer({ id: 'notes', name: 'Notes', url, type: 'http', enabled: true })
++      await getClock().runAllAsync()
++    })
++    expect(await waitForElement(() => screen.queryByRole('button', { name: 'Connect' }))).toBeInTheDocument()
++    expect(screen.getByText('Not connected')).toBeInTheDocument()
++
++    await openServerDetail('Notes')
++    await waitForElement(() => screen.queryByRole('button', { name: 'Authorize' }))
++    expect(screen.queryByText('Disconnected')).not.toBeInTheDocument()
++  })
++})
++
+ describe('ConnectionsPage org MCP servers', () => {
+   beforeAll(async () => {
+     spyOn(console, 'error').mockImplementation(() => {})
+diff --git a/src/settings/connections/index.tsx b/src/settings/connections/index.tsx
+index 2cbc396..f8951af 100644
+--- a/src/settings/connections/index.tsx
++++ b/src/settings/connections/index.tsx
+@@ -387,8 +387,18 @@ const ConnectionsPage = ({
+     return { reason: reason ? i18n._(reason) : null }
+   }
+ 
++  /** A server nobody has signed in to yet isn't broken, so it shows no red and offers Connect. */
++  const awaitsFirstSignIn = (server: ConnectionsListServer): boolean => {
++    const phase = getOAuthCardState(server)?.phase
++    return (
++      server.enabled === 1 &&
++      (credentialsById[server.id]?.type ?? 'none') === 'none' &&
++      (phase === 'needs-auth' || phase === 'authorizing')
++    )
++  }
++
+   const rowStatus = (server: ConnectionsListServer): StatusState =>
+-    getConnectionError(server) ? 'error' : getConnectionStatus(server)
++    awaitsFirstSignIn(server) ? 'neutral' : getConnectionError(server) ? 'error' : getConnectionStatus(server)
+ 
+   // Completes OAuth when navigated back from `/oauth/callback` with the code,
+   // state and iss in `location.state`. Both flows land on this page now: the
+@@ -431,7 +441,7 @@ const ConnectionsPage = ({
+     const tools = connectionFor(server.id)?.isConnected ? (serverTools[server.id] ?? []) : []
+     return {
+       server,
+-      status: getConnectionStatus(server),
++      status: awaitsFirstSignIn(server) ? ('neutral' as const) : getConnectionStatus(server),
+       connectionError: detailConnectionError(server),
+       actionError: serverError?.serverId === server.id ? serverError.message : null,
+       oauthState: getOAuthCardState(server),
+@@ -717,6 +727,7 @@ const ConnectionsPage = ({
+             areOrgServersReady={areOrgServersReady}
+             areServersReady={areServersReady}
+             serverStatus={rowStatus}
++            serverConnect={(server) => (awaitsFirstSignIn(server) ? () => void startAuthorize(server) : undefined)}
+             activeKey={panelOpen && selected && !form.isAddFormOpen ? `${selected.kind}:${selected.id}` : null}
+             onAdd={() => {
+               authorization.cancel()
+diff --git a/src/settings/connections/mcp-server-detail.tsx b/src/settings/connections/mcp-server-detail.tsx
+index 60f29f2..6883b77 100644
+--- a/src/settings/connections/mcp-server-detail.tsx
++++ b/src/settings/connections/mcp-server-detail.tsx
+@@ -30,6 +30,7 @@ const statusLabels: Record<string, MessageDescriptor> = {
+ }
+ 
+ const disabledStatusLabel = msg`Disabled`
++const notConnectedStatusLabel = msg`Not connected`
+ 
+ // Protocol names, not copy — `iroh (peer-to-peer)` carries one translatable
+ // word, but splitting a protocol identifier for it isn't worth the churn.
+@@ -139,7 +140,13 @@ export const McpServerDetail = ({
+             <div className="flex flex-wrap items-center gap-3">
+               <span className="flex items-center gap-2 text-base text-foreground">
+                 <StatusIndicator status={effectiveStatus} size="sm" />
+-                {i18n._(effectiveStatus === 'neutral' ? disabledStatusLabel : statusLabels[effectiveStatus])}
++                {i18n._(
++                  !isEnabled
++                    ? disabledStatusLabel
++                    : effectiveStatus === 'neutral'
++                      ? notConnectedStatusLabel
++                      : statusLabels[effectiveStatus],
++                )}
+               </span>
+               <span className="flex items-center gap-2">
+                 {connectionError && (

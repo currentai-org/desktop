@@ -31,15 +31,22 @@ The app offers a new version when there is one.
 
 ## Set up an organisation
 
-The app reads `https://<the address people type>/.well-known/ai-organisation`, at setup, at each start, and every five
-minutes while it is open. A document it can't read changes nothing. Anyone can read the document, so put no key and
-nothing private in it, in a skill either.
+People type the address of the organisation's [Otari](https://github.com/mozilla-ai/otari) server, which answers for its
+models. That address serves two files, and the app sets itself up from them.
+
+Anyone can read `https://<address>/.well-known/ai-organisation`. `model` is what a new person starts with, and `company` is
+who runs it: the app names them before the sign-in.
+
+```json
+{ "schemaVersion": 1, "name": "Example Shelter", "model": "mistral-large", "company": "Mistral" }
+```
+
+After the sign-in the app reads `https://<address>/.well-known/ai-organisation-members` with the person's key in the
+`Otari-Key` header. Refuse a request without a good key: a tool's address or a skill can be private.
 
 ```json
 {
   "schemaVersion": 1,
-  "name": "Example Shelter",
-  "models": { "url": "https://ai.example.org", "start": "mistral-large", "company": "Mistral" },
   "mcpServers": [{ "name": "org-tools", "url": "https://tools.example.org/mcp" }],
   "signInTo": "org-tools",
   "skills": [{ "name": "grant-report", "description": "How we write a grant report", "instruction": "Start with…" }],
@@ -47,17 +54,18 @@ nothing private in it, in a skill either.
 }
 ```
 
-- `models` is an [Otari](https://github.com/mozilla-ai/otari) server, the model a new person starts with, and the
-  company that runs it, which the app names before the first sign-in. Changing it later doesn't move people who are
-  already set up.
 - `mcpServers` are the tool servers people get, and `signInTo` names the one they sign in to during setup.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
+
+The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool
+to everyone's app. A file it can't read changes nothing. The address, and with it who gets what people type, stays as the
+person typed it.
 
 ## Privacy
 
 Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what
-they keep is up to them. The app asks GitHub whether there is a new version, and your
-organisation's address, if you gave one, for its setup document.
+they keep is up to them. The app asks GitHub whether there is a new version, and asks your organisation's address, if you
+gave one, what is in its two files.
 
 If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
 sync, and usage data if you allow it.
