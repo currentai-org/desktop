@@ -22,6 +22,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   you itself.
 - It opens only web pages whose address you typed or a search in that chat returned.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
+- When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A check for a new version that can't get through shows only under Settings.
 
 Each file in `patches/` starts with why it is there and when it can go. The aim is to own as little as possible.

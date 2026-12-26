@@ -1,0 +1,208 @@
+A tool call that a server refuses because the person's token ran out gets a new token and is sent once more. Upstream reads
+the token when it connects, so with tokens that last a minute, a tool called late in a long reply failed. Drop this when
+upstream renews the token for a call in the middle of a reply; its pull request 1716 does so only while connecting.
+
+diff --git a/src/lib/mcp-client.ts b/src/lib/mcp-client.ts
+index 909d7b3..1f636c4 100644
+--- a/src/lib/mcp-client.ts
++++ b/src/lib/mcp-client.ts
+@@ -9,6 +9,7 @@ import { getAuthToken } from './auth-token'
+ import { getClientInfo } from './client-identity'
+ import type { HttpClient } from './http'
+ import { ensureValidMcpOAuthToken } from './mcp-auth/ensure-valid-token'
++import { withRenewedToken } from './mcp-renewed-token'
+ import { buildMcpHeaders, createMcpTransport, type MCPTransportType } from './mcp-transport'
+ import { createProxyFetch } from './proxy-fetch'
+ import { orgMcpServerHeader } from '@shared/proxy-protocol'
+@@ -54,7 +55,10 @@ export const connectMcpClient = async ({ db, httpClient, serverId, url, type, cl
+   const credentials = await getMcpServerCredentialsFor(db, serverId, url)
+   const token = await resolveMcpAccessToken(db, serverId, url, credentials, cloudUrl)
+   const headers = buildMcpHeaders(token)
+-  const transport = createMcpTransport(url, type, cloudUrl, headers, httpClient)
++  const renew = () => resolveMcpAccessToken(db, serverId, url, credentials, cloudUrl)
++  const transport = createMcpTransport(url, type, cloudUrl, headers, httpClient, {}, (send) =>
++    token && credentials?.type === 'oauth' ? withRenewedToken(send, token, renew) : send,
++  )
+   const { name, version } = getClientInfo()
+   return createMCPClient({ transport, clientName: name, version })
+ }
+diff --git a/src/lib/mcp-renewed-token.test.ts b/src/lib/mcp-renewed-token.test.ts
+new file mode 100644
+index 0000000..3057512
+--- /dev/null
++++ b/src/lib/mcp-renewed-token.test.ts
+@@ -0,0 +1,88 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { describe, expect, it, mock } from 'bun:test'
++import { withRenewedToken } from './mcp-renewed-token'
++
++const url = 'https://tools.example.com/mcp'
++const call = { method: 'POST', body: '{"method":"tools/call"}', headers: { 'mcp-session-id': 's1' } }
++
++/** A server that takes one token and answers any other with 401. */
++const serverTaking = (good: string) => {
++  const got: Array<{ token: string | null; session: string | null; body: unknown }> = []
++  const send = async (_: string | URL, init?: RequestInit) => {
++    const headers = new Headers(init?.headers)
++    const token = headers.get('Authorization')
++    got.push({ token, session: headers.get('mcp-session-id'), body: init?.body })
++    return new Response(null, { status: token === `Bearer ${good}` ? 200 : 401 })
++  }
++  return { got, send }
++}
++
++describe('a tool call on a token that has run out', () => {
++  it('is sent once more with the new token, and later calls start with that one', async () => {
++    const { got, send } = serverTaking('new')
++    const renew = mock(async () => 'new')
++    const fetch = withRenewedToken(send, 'old', renew)
++
++    expect((await fetch(url, call)).status).toBe(200)
++    expect((await fetch(url, call)).status).toBe(200)
++
++    expect(got.map(({ token }) => token)).toEqual(['Bearer old', 'Bearer new', 'Bearer new'])
++    expect(got[1]).toEqual({ token: 'Bearer new', session: 's1', body: call.body })
++    expect(renew).toHaveBeenCalledTimes(1)
++  })
++
++  it('renews once for calls sent side by side', async () => {
++    const { got, send } = serverTaking('new')
++    const renew = mock(async () => 'new')
++    const fetch = withRenewedToken(send, 'old', renew)
++
++    const answers = await Promise.all([fetch(url, call), fetch(url, call)])
++
++    expect(answers.map(({ status }) => status)).toEqual([200, 200])
++    expect(got).toHaveLength(4)
++  })
++})
++
++describe('a tool call refused for another reason', () => {
++  it.each([400, 403, 404, 413, 429, 500, 503])('is not repeated after %i', async (status) => {
++    const send = mock(async () => new Response(null, { status }))
++    const renew = mock(async () => 'new')
++
++    expect((await withRenewedToken(send, 'old', renew)(url, call)).status).toBe(status)
++
++    expect(send).toHaveBeenCalledTimes(1)
++    expect(renew).not.toHaveBeenCalled()
++  })
++
++  it('is not repeated when no answer came, as it may have run', async () => {
++    const send = mock(async () => Promise.reject(new TypeError('connection lost')))
++
++    await expect(withRenewedToken(send, 'old', async () => 'new')(url, call)).rejects.toThrow('connection lost')
++    expect(send).toHaveBeenCalledTimes(1)
++  })
++
++  it('is not repeated when the token has not run out', async () => {
++    const { got, send } = serverTaking('another')
++
++    expect((await withRenewedToken(send, 'old', async () => 'old')(url, call)).status).toBe(401)
++    expect(got).toHaveLength(1)
++  })
++
++  it('is not repeated for someone whose access has ended', async () => {
++    const { got, send } = serverTaking('new')
++    const renew = async () => Promise.reject(new Error('invalid_grant'))
++
++    expect((await withRenewedToken(send, 'old', renew)(url, call)).status).toBe(401)
++    expect(got).toHaveLength(1)
++  })
++
++  it('is repeated at most once', async () => {
++    const send = mock(async () => new Response(null, { status: 401 }))
++
++    expect((await withRenewedToken(send, 'old', async () => 'new')(url, call)).status).toBe(401)
++    expect(send).toHaveBeenCalledTimes(2)
++  })
++})
+diff --git a/src/lib/mcp-renewed-token.ts b/src/lib/mcp-renewed-token.ts
+new file mode 100644
+index 0000000..a7fd22a
+--- /dev/null
++++ b/src/lib/mcp-renewed-token.ts
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
++
++/**
++ * Sends each request with the newest token. One refused with 401 was not carried out (RFC 9110, 15.5.2), so it is sent once more
++ * when `renew` has a different token. Any other answer, and a 401 with no newer token, is returned as it came.
++ */
++export const withRenewedToken = (
++  send: FetchLike,
++  token: string,
++  renew: () => Promise<string | undefined>,
++): FetchLike => {
++  let current = token
++  return async (url, init) => {
++    const sendWith = (bearer: string) => {
++      const headers = new Headers(init?.headers)
++      headers.set('Authorization', `Bearer ${bearer}`)
++      return send(url, { ...init, headers })
++    }
++    const sent = current
++    const response = await sendWith(sent)
++    if (response.status !== 401) {
++      return response
++    }
++    // Calls sent side by side are refused together, and the first of them may have renewed it already.
++    if (current === sent) {
++      try {
++        current = (await renew()) ?? sent
++      } catch (error) {
++        console.warn('A tool server refused the token, and there is no new one', error)
++      }
++    }
++    if (current === sent) {
++      return response
++    }
++    await response.body?.cancel()
++    return sendWith(current)
++  }
++}
+diff --git a/src/lib/mcp-transport.ts b/src/lib/mcp-transport.ts
+index d5ba9a4..2cc8958 100644
+--- a/src/lib/mcp-transport.ts
++++ b/src/lib/mcp-transport.ts
+@@ -7,7 +7,7 @@
+ // only way to reach legacy SSE-only servers, and there is no non-deprecated replacement for them.
+ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
++import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+ import type { HttpClient } from './http'
+ import { memoryMcpTransportUrl } from '@/memory/providers'
+ import { getAuthToken } from './auth-token'
+@@ -71,6 +71,7 @@ export const buildMcpHeaders = (token?: string): Record<string, string> => {
+  * otherwise Streamable HTTP — both accept the identical `{ fetch, requestInit }`
+  * shape. Keeps the provider and the settings test-connection on one code path.
+  * `routing` reaches `createProxyFetch`: an org server with a key sets `alwaysProxy` and its header.
++ * `wrapFetch` goes around every request, for a token that runs out.
+  */
+ export const createMcpTransport = (
+   url: string,
+@@ -79,6 +80,7 @@ export const createMcpTransport = (
+   headers: Record<string, string>,
+   httpClient?: HttpClient,
+   routing: Pick<ProxyFetchOptions, 'alwaysProxy' | 'outerHeaders'> = {},
++  wrapFetch: (send: FetchLike) => FetchLike = (send) => send,
+ ) => {
+   // iroh dials a peer bridge by NodeId/ticket over an encrypted relay — no URL,
+   // proxy, or bearer applies (the link is e2e-encrypted and allowlist-gated), so
+@@ -98,7 +100,7 @@ export const createMcpTransport = (
+     ...routing,
+   })
+   const options = {
+-    fetch: (input: string | URL, init?: RequestInit) => proxyFetch(input, init),
++    fetch: wrapFetch((input, init) => proxyFetch(input, init)),
+     requestInit: { headers },
+   }
+   const transport =
