@@ -123,10 +123,10 @@ index 91a2ae5..4638842 100644
  }
 diff --git a/src/lib/unchanged-links.test.ts b/src/lib/unchanged-links.test.ts
 new file mode 100644
-index 0000000..e4ecc0b
+index 0000000..0825a90
 --- /dev/null
 +++ b/src/lib/unchanged-links.test.ts
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,100 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -211,6 +211,7 @@ index 0000000..e4ecc0b
 +      'https://docs.google.com/documents/d/1',
 +      'https://docs.google.com/',
 +      'https://docs.google.com.planted.example/document/d/1',
++      'http://docs.google.com/document/d/1/edit',
 +    ]
 +    const found = called('drive_find', { query: 'offsite' }, says([files, ...others].join(' ')))
 +    const opens = [files, ...others].filter((link) => came(link, [found], () => ['docs.google.com/document']))
@@ -228,7 +229,7 @@ index 0000000..e4ecc0b
 +})
 diff --git a/src/lib/unchanged-links.ts b/src/lib/unchanged-links.ts
 new file mode 100644
-index 0000000..9a51aa4
+index 0000000..0116240
 --- /dev/null
 +++ b/src/lib/unchanged-links.ts
 @@ -0,0 +1,68 @@
@@ -245,8 +246,8 @@ index 0000000..9a51aa4
 +  URL.parse(/^https?:\/\//i.test(address) ? address : `https://${address}`)
 +
 +/** Whether an address is at one of the places: a host such as `linear.app`, or the start of a path, `docs.google.com/document`. */
-+const isAt = ({ host, pathname }: URL, places: readonly string[]) =>
-+  places.some((place) => `${host}${pathname}/`.startsWith(`${place}/`))
++const isAt = ({ protocol, host, pathname }: URL, places: readonly string[]) =>
++  protocol === 'https:' && places.some((place) => `${host}${pathname}/`.startsWith(`${place}/`))
 +
 +/** Every piece of text in a tool's input or output, however deep. */
 +const textsIn = (value: unknown): string[] => {
