@@ -117,7 +117,6 @@ jobs:
           path: app
       - if: matrix.system == 'windows'
         run: |
-          cargo install -q tauri-driver@2.2.0 --locked
           python -m venv v && v/Scripts/python -m pip install -q selenium==4.55.0
           v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
       - if: matrix.system == 'macos'
