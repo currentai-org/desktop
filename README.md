@@ -24,7 +24,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   the exact words and asks you.
 - It reads only web pages whose address you typed or a search in that chat returned.
 - A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
-  lists for that tool. Otherwise the app shows the address first.
+  lists for that tool. So does your organisation's own page for signing in to a service. Otherwise the app shows the
+  address first.
 - When one of your organisation's tools needs you to sign in or allow something on a page, the app offers to open it, and the answer
   goes on once you are back. If several tools wait for the same sign-in, it asks you once.
 - Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
@@ -33,7 +34,10 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A tool server that was down is tried again at your next question, and when your sign-in to one has ended, the chat says so and
-  has a button to sign in again.
+  has a button to sign in again. The same goes for the sign-in to your organisation's models. A question that had to do without is
+  then asked again.
+- When a question names one of your organisation's services that you have never signed in to, the chat offers the sign-in and
+  then asks the question again. **Not now** puts that offer away for good; Settings keeps it.
 - The assistant takes its research skill, which reads more pages, also for a question that wants several options with details.
 - A question keeps three web calls for opening pages, so that searching can't use them all up.
 - A check for a new version that can't get through shows only under Settings.
