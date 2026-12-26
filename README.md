@@ -118,7 +118,7 @@ UPDATE_URL="https://github.com/$APP_REPO/releases/latest/download/latest.json" .
 
 **Following Thunderbolt.** Twice a day a workflow looks for a new Thunderbolt release, builds it with the patches, opens
 the result, and publishes it as a prerelease. If a patch no longer applies, or its tests fail, the run is red, says which,
-and opens an issue.
+and opens an issue. It also tries the patches and their tests on Thunderbolt's main, so a clash shows before the release.
 
 **Offering a build.** Installed apps are offered only the release marked **Latest**. After trying a prerelease, mark it:
 

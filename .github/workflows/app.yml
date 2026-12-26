@@ -1,7 +1,8 @@
 name: App
 
-# Twice a day: when Thunderbolt has a new release, or main has changed since our last build, builds the app, opens it and
-# publishes it as a prerelease. A pull request builds and opens it, and publishes nothing.
+# Twice a day: tries the patches on Thunderbolt's main. When Thunderbolt has a new release, or our main has changed since
+# our last build, it also builds the app, opens it and publishes it as a prerelease. A pull request builds and opens it, and
+# publishes nothing.
 # Installed apps are offered only the release marked "latest"; a person marks one (README, "Offering a build").
 # Budget: 30 minutes.
 
@@ -23,6 +24,25 @@ concurrency:
   group: app-${{ github.ref }}
 
 jobs:
+  # Thunderbolt's next release, before it is one: a patch that no longer applies or works shows here days earlier.
+  upstream-main:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          APP_REPO: ${{ github.repository }}
+        run: |
+          ./prepare.sh main src
+          echo "Our patches apply to Thunderbolt's main at $(git -C src rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: ./test.sh src
+
   find:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -160,7 +180,7 @@ jobs:
             --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
 
   tell:
-    needs: [find, build, check, publish]
+    needs: [upstream-main, find, build, check, publish]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -173,7 +193,7 @@ jobs:
           TAG: ${{ needs.find.outputs.tag }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title="The build of Thunderbolt's newest release fails"
+          title="The build on Thunderbolt's newest code fails"
           text="Red for ${TAG:-an unknown release}: $RUN"
           open=$(gh issue list --repo "$GITHUB_REPOSITORY" --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
           if [ -n "$open" ]; then gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$text"
