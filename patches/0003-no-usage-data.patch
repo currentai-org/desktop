@@ -1,0 +1,17 @@
+Sends no usage data to upstream: without a server of its own, the app asks for no analytics address.
+Drop this when upstream has a build setting that does the same.
+
+diff --git a/src/lib/posthog.tsx b/src/lib/posthog.tsx
+index 09cfa34..2927566 100644
+--- a/src/lib/posthog.tsx
++++ b/src/lib/posthog.tsx
+@@ -179,6 +179,9 @@ export const initPosthog = async (httpClient?: HttpClient): Promise<HandleResult
+   try {
+     // Discard the account ID retained by older promotion-analytics builds.
+     sessionStorage.removeItem('thunderbolt_pending_anon_id')
++    if (!getLocalSetting('cloudUrl')) {
++      return { success: true, data: null }
++    }
+     const analyticsUrl = getAnalyticsUrl(getLocalSetting('cloudUrl'))
+     const debugPosthog = getLocalSetting('debugPosthog')
+     const db = getDb()

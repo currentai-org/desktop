@@ -1,0 +1,174 @@
+name: App
+
+# Twice a day: when Thunderbolt has a new release, or main has changed since our last build, builds the app, opens it and
+# publishes it as a prerelease. A pull request builds and opens it, and publishes nothing.
+# Installed apps are offered only the release marked "latest"; a person marks one (README, "Offering a build").
+# Budget: 30 minutes.
+
+on:
+  schedule:
+    - cron: '17 5,17 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Thunderbolt's release tag; empty means the newest
+        type: string
+        default: ''
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+
+jobs:
+  find:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      version: ${{ steps.find.outputs.version }}
+      release: ${{ steps.find.outputs.release }}
+      needed: ${{ steps.find.outputs.needed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # our number in the version is the count of commits
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          tag=${TAG:-$(gh release view --repo thunderbird/thunderbolt --json tagName --jq .tagName)}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
+          number=$(git rev-list --count HEAD)
+          release=$tag-$number needed=true
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName')
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && grep -qxF "$release" <<< "$releases"; then needed=false; fi
+          { echo "tag=$tag"; echo "version=${tag#v}+$number"; echo "release=$release"; echo "needed=$needed"; } >> "$GITHUB_OUTPUT"
+          echo "Thunderbolt $tag, our build $release, needed: $needed" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: find
+    if: needs.find.outputs.needed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Thunderbolt's source, with our patches
+        env:
+          APP_REPO: ${{ github.repository }}
+          TAG: ${{ needs.find.outputs.tag }}
+        run: ./prepare.sh "$TAG" src
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 'lts/*'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev squashfs-tools >/dev/null
+      - uses: ./src/.github/actions/setup-linuxdeploy
+      - name: Build
+        env:
+          UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          VERSION: ${{ needs.find.outputs.version }}
+        run: |
+          ./build.sh src "$VERSION" update.pub
+          mkdir app
+          cp src/src-tauri/target/release/bundle/deb/*.deb app/currentai-desktop.deb
+          cp src/src-tauri/target/release/bundle/appimage/*.AppImage app/currentai-desktop.AppImage
+      - name: Nothing from admin/ is in the source or the app
+        run: |
+          [ ! -e src/admin ] || { echo "::error::admin/ is in the source"; exit 1; }
+          dpkg-deb -c app/currentai-desktop.deb | tee files.txt
+          if grep -i '/admin' files.txt; then echo "::error::the app holds a file from admin/"; exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: app
+          retention-days: 7
+
+  check:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: app
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -q --no-install-recommends xvfb dbus-x11 webkit2gtk-driver tcpdump qemu-user >/dev/null
+          cargo install -q tauri-driver@2.2.0 --locked
+          python3 -m venv v && v/bin/pip install -q selenium==4.55.0
+      - run: v/bin/python check.py app/currentai-desktop.deb "$(cat brand/name)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-screen
+          path: first-screen.png
+
+  publish:
+    needs: [find, build, check]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: app-release # holds the update key, for main only; this job runs none of Thunderbolt's code
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: app
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
+      - name: Sign and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+          TAG: ${{ needs.find.outputs.tag }}
+          VERSION: ${{ needs.find.outputs.version }}
+          RELEASE: ${{ needs.find.outputs.release }}
+        run: |
+          [ -n "$UPDATE_KEY" ] || { echo "::error::the environment app-release has no UPDATE_KEY"; exit 1; }
+          (umask 077 && printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/update.key")
+          ./sign.sh app "$VERSION" "$RUNNER_TEMP/update.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE"
+          rm "$RUNNER_TEMP/update.key"
+          for f in app/*.deb app/*.AppImage; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
+          printf '%s\n' "Thunderbolt $TAG with this repository's patches at $GITHUB_SHA." \
+            "Source: https://github.com/thunderbird/thunderbolt/tree/$TAG and \`prepare.sh\` here." > notes.md
+          gh release create "$RELEASE" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
+
+  tell:
+    needs: [find, build, check, publish]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: One open issue says the daily build is red
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.find.outputs.tag }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="The build of Thunderbolt's newest release fails"
+          text="Red for ${TAG:-an unknown release}: $RUN"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$open" ]; then gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$text"
+          else gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$text"; fi

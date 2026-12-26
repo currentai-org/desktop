@@ -1,0 +1,20 @@
+Leaves out admin/, which has no licence (LICENSING.md in the source). prepare.sh deletes the folder.
+Drop this when upstream licenses admin/, or offers a build without it.
+
+diff --git a/src/lib/admin-module.ts b/src/lib/admin-module.ts
+index d5488e9..374deaf 100644
+--- a/src/lib/admin-module.ts
++++ b/src/lib/admin-module.ts
+@@ -2,8 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-/**
+- * The one lazy boundary into `admin/` (UNLICENSED). The route and the sidebar both load it here, and
+- * nothing else in `src/` may import from `admin/` (enforced by ESLint).
+- */
+-export const loadAdminModule = () => import('../../admin')
++/** This build carries no admin/: it has no licence. The app shows these only to an organisation's administrators. */
++const none = () => null
++
++export const loadAdminModule = async () => ({ default: none, AdminSidebar: none })

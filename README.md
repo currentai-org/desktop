@@ -1,0 +1,113 @@
+# Potluck Desktop
+
+A desktop app for an organisation's own AI assistant, for Linux. It is a changed build of
+[Thunderbolt](https://github.com/thunderbird/thunderbolt), published by [Current AI](https://www.currentai.org).
+
+Thunderbolt is made by Thunderbird Technologies Corporation. Potluck Desktop isn't made, checked or supported by them,
+or by Mozilla. Thunderbolt and Thunderbird are their names; this app uses its own name and icon for that reason.
+
+## What is different
+
+This repository holds only the differences. `prepare.sh` takes one Thunderbolt release and applies them:
+
+- `admin/` is left out: it is the one part of Thunderbolt that has no licence.
+- The app has its own name, icon and update address. Texts about Thunderbolt's own command line, servers and accounts
+  keep Thunderbolt's name.
+- It sends no usage data to Thunderbolt's servers.
+- Help and privacy links lead here.
+- It sets itself up. On its first screen you type your organisation's address and sign in, and your models, tools and
+  skills are there. Without an organisation, you set it up yourself, as in Thunderbolt.
+
+Each file in `patches/` starts with why it is there and when it can go. The aim is to own as little as possible.
+
+## Install
+
+Take the newest release marked **Latest** from [Releases](../../releases).
+
+- **Debian and Ubuntu:** the `.deb`. Updating asks for the computer's password.
+- **Other Linux:** the `.AppImage`. Make it executable and open it. It updates in place, with no password.
+
+The app offers a new version when there is one.
+
+## Set up an organisation
+
+The app reads `https://<the address people type>/.well-known/ai-organisation`, at setup, at each start, and every five
+minutes while it is open. A document it can't read changes nothing. Anyone can read the document, so put no key and
+nothing private in it, in a skill either.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Example Shelter",
+  "models": { "url": "https://ai.example.org", "start": "mistral-large", "company": "Mistral" },
+  "mcpServers": [{ "name": "org-tools", "url": "https://tools.example.org/mcp" }],
+  "signInTo": "org-tools",
+  "skills": [{ "name": "grant-report", "description": "How we write a grant report", "instruction": "Start with…" }],
+  "settings": { "memory_enabled": false }
+}
+```
+
+- `models` is an [Otari](https://github.com/mozilla-ai/otari) server, the model a new person starts with, and the
+  company that runs it, which the app names before the first sign-in. Changing it later doesn't move people who are
+  already set up.
+- `mcpServers` are the tool servers people get, and `signInTo` names the one they sign in to during setup.
+- `skills` are instructions everyone can use. `settings` are starting values that people can change.
+
+## Privacy
+
+Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what
+they keep is up to them. The app asks GitHub whether there is a new version, and your
+organisation's address, if you gave one, for its setup document.
+
+If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
+sync, and usage data if you allow it.
+
+## Help
+
+If your organisation set the app up for you, ask the people who did. For a fault in the app itself, open an
+[issue](../../issues). Leave out passwords, keys and anything private from your chats: issues are public.
+
+To report a security problem, use **Report a vulnerability** on the [Security](../../security) page, not an issue.
+
+## Licence
+
+Mozilla Public License 2.0, like Thunderbolt: see `LICENSE` and `NOTICE.md`. The source of each release is the
+Thunderbolt tag it names plus this repository at the commit it names; `prepare.sh` puts the two together.
+
+## Build it yourself
+
+You need what [Thunderbolt's own build](https://github.com/thunderbird/thunderbolt) needs, plus `jq` and `perl`. The
+steps are in `.github/workflows/app.yml`.
+
+```bash
+export APP_REPO=currentai-org/desktop
+./prepare.sh v0.1.182 src
+UPDATE_URL="https://github.com/$APP_REPO/releases/latest/download/latest.json" ./build.sh src 0.1.182+1 update.pub
+```
+
+## For maintainers
+
+**Following Thunderbolt.** Twice a day a workflow looks for a new Thunderbolt release, builds it with the patches, opens
+the result, and publishes it as a prerelease. If a patch no longer applies, the run is red, names the patch, and opens
+an issue.
+
+**Offering a build.** Installed apps are offered only the release marked **Latest**. After trying a prerelease, mark it:
+
+```bash
+gh release edit v0.1.182-1 --prerelease=false --latest
+```
+
+Do this about once a week, and at once for a security fix. There must always be a release marked Latest: without one,
+the app shows "Update failed" at every start.
+
+**Renaming.** The name people see is `brand/name`, and the icon is `brand/icon.svg`. Changing them is an ordinary
+update. Never change `currentai-desktop` or `org.currentai.desktop` in `build.sh`: installed apps and people's chats
+are filed under those.
+
+**The update key.** Installed apps accept only updates signed with the key whose public half is `update.pub`. The secret
+half is `UPDATE_KEY` in the `app-release` environment, open to `main` only, with a copy in the organisation's password
+store. If it is lost, everyone has to install the app again by hand.
+
+```bash
+minisign -G -W -p update.pub -s update.key
+```

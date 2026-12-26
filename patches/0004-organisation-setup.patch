@@ -1,0 +1,492 @@
+First start asks for the organisation's address, reads its public setup document there, and signs the person in: models,
+tools, skills and settings come from it, and a changed document is read again at each start. src/org-setup/ is ours.
+Drop this when upstream's desktop app can be set up from an organisation's address without upstream's own server.
+
+diff --git a/src/app.tsx b/src/app.tsx
+index f3e739b..deb25fa 100644
+--- a/src/app.tsx
++++ b/src/app.tsx
+@@ -52,7 +52,7 @@ import { UpgradeRequired } from './components/upgrade-required'
+ import { useConfigStore } from '@/api/config-store'
+ import { getAppVersion, isVersionBelowMinimum } from '@/lib/app-version'
+ import { AuthGate } from './components/auth-gate'
+-import { OnboardingDialog } from './components/onboarding/onboarding-dialog'
++import { OrgSetupDialog } from './org-setup/org-setup-dialog'
+ import { MemoryDefaultNoticeProvider } from './components/memory-default-notice'
+ import { PendingDeviceModal } from './components/pending-device-modal'
+ import { UpdateNotification } from './components/update-notification'
+@@ -218,7 +218,7 @@ const HomeShell = ({ sidebarOpen }: { sidebarOpen: boolean }) => {
+   return (
+     <MemoryDefaultNoticeProvider>
+       <Layout initialSidebarOpen={sidebarOpen} />
+-      <OnboardingDialog />
++      <OrgSetupDialog />
+     </MemoryDefaultNoticeProvider>
+   )
+ }
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+new file mode 100644
+index 0000000..56b8e15
+--- /dev/null
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -0,0 +1,177 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { useQuery, useQueryClient } from '@tanstack/react-query'
++import { type FormEvent, useEffect, useRef, useState } from 'react'
++import { useChatStore } from '@/chats/chat-store'
++import { AppLogo } from '@/components/app-logo'
++import { OnboardingDialog } from '@/components/onboarding/onboarding-dialog'
++import { OnboardingStepHeader } from '@/components/onboarding/onboarding-step-header'
++import { Button } from '@/components/ui/button'
++import { Dialog, DialogDescription, DialogTitle } from '@/components/ui/dialog'
++import { Input } from '@/components/ui/input'
++import { Label } from '@/components/ui/label'
++import { ResponsiveModalContentComposable } from '@/components/ui/responsive-modal'
++import { useDatabase } from '@/contexts'
++import { getAvailableModels, updateSettings } from '@/dal'
++import { useSettings } from '@/hooks/use-settings'
++import { useAppName } from '@/lib/branding-selectors'
++import { fetch } from '@/lib/fetch'
++import { createIdentityController } from '@/lib/identity-lifetime'
++import { useMCP } from '@/lib/mcp-provider'
++import {
++  applyOrgSetup,
++  fetchOrgSetup,
++  getJoined,
++  type Joined,
++  refreshOrgSetup,
++  signInToModels,
++  signInToTools,
++} from './org-setup'
++
++/** First start: one address, one sign-in, then the chat. Upstream's own steps stay for an app without an organisation. */
++export const OrgSetupDialog = () => {
++  const db = useDatabase()
++  const { userHasCompletedOnboarding: done } = useSettings({ user_has_completed_onboarding: false })
++  const [byHand, setByHand] = useState(false)
++
++  useQuery({
++    queryKey: ['org-setup'],
++    queryFn: async ({ signal }) => {
++      await refreshOrgSetup(db, fetch, signal)
++      return null
++    },
++    enabled: done.value,
++    refetchInterval: 300_000,
++    retry: false,
++  })
++
++  if (done.isLoading || done.value) {
++    return null
++  }
++  return byHand ? <OnboardingDialog /> : <OrgSetupForm onByHand={() => setByHand(true)} />
++}
++
++const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
++  const db = useDatabase()
++  const appName = useAppName()
++  const queryClient = useQueryClient()
++  const { reconnectServer } = useMCP()
++  const [address, setAddress] = useState(() => getJoined()?.origin ?? '')
++  const [found, setFound] = useState<Joined | null>(null)
++  const [status, setStatus] = useState<{ busy?: string; error?: string }>({})
++  const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
++  useEffect(() => () => attempt.current?.abort(), [])
++
++  const signIn = async (joined: Joined, signal: AbortSignal) => {
++    setStatus({ busy: 'Sign in in your browser, then come back here.' })
++    await applyOrgSetup(db, joined, signal)
++    await signInToModels(db, joined.setup, signal)
++    setStatus({ busy: `One more in your browser: allow ${joined.setup.name}'s tools.` })
++    try {
++      const serverId = await signInToTools(db, joined.setup, fetch, signal)
++      if (serverId) {
++        void reconnectServer(serverId)
++      }
++    } catch (error) {
++      // The chat works without tools, and Settings, Connections offers the same sign-in later.
++      signal.throwIfAborted()
++      console.error('The tools sign-in did not finish', error)
++    }
++    useChatStore.getState().setModels(await getAvailableModels(db))
++    await queryClient.invalidateQueries({ queryKey: ['models'] })
++    await updateSettings(db, { memory_default_notice_seen: true, user_has_completed_onboarding: true }, { signal })
++    await queryClient.invalidateQueries({ queryKey: ['settings'] })
++  }
++
++  const submit = async (event: FormEvent) => {
++    event.preventDefault()
++    const controller = createIdentityController()
++    const { signal } = controller
++    attempt.current = controller
++    try {
++      if (found) {
++        await signIn(found, signal)
++        return
++      }
++      setStatus({ busy: 'Looking up your organisation…' })
++      setFound(await fetchOrgSetup(address, fetch, signal))
++      setStatus({})
++    } catch (error) {
++      if (signal.aborted) {
++        setStatus({})
++        return
++      }
++      console.error('Setup stopped', error)
++      setStatus({
++        error: found
++          ? 'The sign-in did not finish. Press Sign in to try again.'
++          : 'No organisation answers at that address. Check it, or ask whoever gave it to you.',
++      })
++    }
++  }
++
++  return (
++    <Dialog open>
++      <ResponsiveModalContentComposable showCloseButton={false}>
++        <DialogTitle className="sr-only">Set up {appName}</DialogTitle>
++        <DialogDescription className="sr-only">Type your organisation's address, then sign in.</DialogDescription>
++        <form onSubmit={submit} className="flex flex-col gap-5 p-4">
++          <OnboardingStepHeader
++            icon={<AppLogo size={64} />}
++            title={found ? found.setup.name : `Welcome to ${appName}`}
++            description={
++              found
++                ? `Sign in with your work account. What you type in a chat goes to ${found.setup.models.company}, whose model answers.`
++                : 'It works with the models and tools of your organisation.'
++            }
++          />
++          {!found && (
++            <div className="flex flex-col gap-2">
++              <Label htmlFor="org-address">Your organisation's address</Label>
++              <Input
++                id="org-address"
++                autoFocus
++                autoCapitalize="none"
++                spellCheck={false}
++                placeholder="ai.example.org"
++                value={address}
++                disabled={Boolean(status.busy)}
++                onChange={(event) => setAddress(event.target.value)}
++              />
++            </div>
++          )}
++          {status.busy ? (
++            <>
++              <p role="status" className="text-center text-sm">
++                {status.busy}
++              </p>
++              <Button type="button" variant="outline" onClick={() => attempt.current?.abort()}>
++                Cancel
++              </Button>
++            </>
++          ) : (
++            <Button type="submit" disabled={!address.trim()}>
++              {found ? 'Sign in' : 'Continue'}
++            </Button>
++          )}
++          {status.error && (
++            <p role="alert" className="text-sm text-destructive">
++              {status.error}
++            </p>
++          )}
++          <Button
++            type="button"
++            variant="link"
++            size="sm"
++            disabled={Boolean(status.busy)}
++            onClick={found ? () => setFound(null) : onByHand}
++          >
++            {found ? 'Use another address' : 'Set up without an organisation'}
++          </Button>
++        </form>
++      </ResponsiveModalContentComposable>
++    </Dialog>
++  )
++}
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+new file mode 100644
+index 0000000..9c63e9c
+--- /dev/null
++++ b/src/org-setup/org-setup.test.ts
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { getAllMcpServers, getAvailableModels, getSettings, updateSettings } from '@/dal'
++import { getOrgSkills } from '@/dal/org-skills'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import { applyOrgSetup, fetchOrgSetup, getJoined, refreshOrgSetup, signInToModels } from './org-setup'
++
++const signal = new AbortController().signal
++const tools = { name: 'tools', url: 'https://tools.example.org/mcp' }
++const document = {
++  schemaVersion: 1,
++  name: 'Example',
++  models: { url: 'https://models.example.org', start: 'example-large', company: 'Example Models' },
++  mcpServers: [tools],
++  signInTo: 'tools',
++  skills: [{ name: 'meeting-notes', instruction: 'Write the notes.' }],
++  settings: { memory_enabled: false },
++}
++const answering = (body: unknown, status = 200) =>
++  Object.assign(async () => new Response(JSON.stringify(body), { status }), {
++    preconnect: () => {},
++  }) as unknown as FetchFn
++const join = async (body: unknown = document) =>
++  applyOrgSetup(getDb(), await fetchOrgSetup('ai.example.org', answering(body), signal), signal)
++const refresh = (body: unknown, status?: number) => refreshOrgSetup(getDb(), answering(body, status), signal)
++const memory = async () => (await getSettings(getDb(), { memory_enabled: true })).memoryEnabled
++const servers = async () => (await getAllMcpServers(getDb())).map(({ id, url }) => [id, url])
++
++describe('organisation setup', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    await resetTestDatabase()
++    localStorage.clear()
++  })
++
++  it('fills in tools, skills and settings from one typed address', async () => {
++    await join()
++    expect(getJoined()?.origin).toBe('https://ai.example.org')
++    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
++    expect((await getOrgSkills(getDb())).map(({ name }) => name)).toEqual(['meeting-notes'])
++    expect(await memory()).toBe(false)
++  })
++
++  it('refuses a plain http address, a failed answer and a document it cannot read', async () => {
++    const read = (address: string, body: unknown, status?: number) =>
++      fetchOrgSetup(address, answering(body, status), signal)
++    await expect(read('http://ai.example.org', document)).rejects.toThrow()
++    await expect(read('ai.example.org', document, 404)).rejects.toThrow('404')
++    await expect(read('ai.example.org', { ...document, schemaVersion: 2 })).rejects.toThrow()
++    await expect(
++      read('ai.example.org', { ...document, mcpServers: [{ ...tools, url: 'http://tools.example.org/mcp' }] }),
++    ).rejects.toThrow()
++  })
++
++  it('follows a changed document at the next start', async () => {
++    await join()
++    await refresh({ ...document, mcpServers: [{ ...tools, name: 'files' }], skills: [] })
++    expect(await servers()).toEqual([['org-setup-files', tools.url]])
++    expect(await getOrgSkills(getDb())).toEqual([])
++    await refresh(document)
++    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
++  })
++
++  it('keeps the last good document when the new one is broken or missing', async () => {
++    await join()
++    await expect(refresh({ name: 'Broken' })).rejects.toThrow()
++    await expect(refresh({}, 503)).rejects.toThrow('503')
++    expect(await servers()).toEqual([['org-setup-tools', tools.url]])
++    expect(getJoined()?.setup.name).toBe('Example')
++  })
++
++  it("keeps a person's own choice until the organisation changes that setting", async () => {
++    await join()
++    await updateSettings(getDb(), { memory_enabled: true })
++    await refresh(document)
++    expect(await memory()).toBe(true)
++  })
++
++  it('does not move the model sign-in to another server', async () => {
++    await join()
++    await refresh({ ...document, models: { ...document.models, url: 'https://elsewhere.example.net' } })
++    expect(getJoined()?.setup.models.url).toBe('https://models.example.org')
++  })
++
++  it('starts with the named model, with its tools on', async () => {
++    const { setup } = await fetchOrgSetup('ai.example.org', answering(document), signal)
++    await signInToModels(getDb(), setup, signal, { connect: async () => 'key', searchStatus: async () => 'available' })
++    const [model] = await getAvailableModels(getDb())
++    expect([model.model, model.toolUsage]).toEqual(['example-large', 1])
++    const { selectedModel } = await getSettings(getDb(), { selected_model: '' })
++    expect(selectedModel).toBe(model.id)
++  })
++})
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+new file mode 100644
+index 0000000..552ecc1
+--- /dev/null
++++ b/src/org-setup/org-setup.ts
+@@ -0,0 +1,172 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { and, inArray, isNull, like } from 'drizzle-orm'
++import { z } from 'zod'
++import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
++import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
++import { saveProviderConnection } from '@/dal/provider-connections'
++import { updateSettings } from '@/dal/settings'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { mcpServersTable, orgSkillsTable } from '@/db/tables'
++import { loadOtariSearchStatus } from '@/integrations/otari-search/capabilities'
++import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
++import { connectOtari, getOtariEndpoints, normalizeOtariOrigin } from '@/lib/otari-auth'
++import { getProviderConnectionAttempt } from '@/lib/provider-connection-attempt'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import { addProviderModels } from '@/providers/models'
++import { useSearchProviderStore } from '@/stores/search-provider-store'
++import {
++  orgSkillDescriptionMaxLength,
++  orgSkillInstructionMaxLength,
++  orgSkillLabelMaxLength,
++  orgSkillNameMaxLength,
++  orgSkillNamePattern,
++} from '@shared/org-skills'
++
++const httpsUrl = z.url().refine((url) => normalizeOtariOrigin(new URL(url).origin))
++
++/** What an organisation's address tells the app. It is public, so it holds no key. */
++const orgSetupSchema = z.object({
++  schemaVersion: z.literal(1),
++  name: z.string().min(1).max(100),
++  /** An Otari server, the model a new person starts with, and the company that runs it and so gets what people type. */
++  models: z.object({ url: httpsUrl, start: z.string().min(1), company: z.string().min(1).max(100) }),
++  mcpServers: z.array(z.object({ name: z.string().min(1).max(100), url: httpsUrl })).default([]),
++  /** The name of the one tool server a person signs in to during setup; the others wait until they are wanted. */
++  signInTo: z.string().optional(),
++  skills: z
++    .array(
++      z.object({
++        name: z.string().max(orgSkillNameMaxLength).regex(new RegExp(orgSkillNamePattern)),
++        label: z.string().max(orgSkillLabelMaxLength).nullable().default(null),
++        description: z.string().max(orgSkillDescriptionMaxLength).nullable().default(null),
++        instruction: z.string().min(1).max(orgSkillInstructionMaxLength),
++      }),
++    )
++    .default([]),
++  settings: z
++    .object({ memory_enabled: z.boolean(), session_history_enabled: z.boolean(), data_collection: z.boolean() })
++    .partial()
++    .default({}),
++})
++export type OrgSetup = z.infer<typeof orgSetupSchema>
++
++const serverIdPrefix = 'org-setup-'
++const storageKey = 'org-setup'
++export type Joined = { origin: string; setup: OrgSetup }
++
++/** The organisation this app was set up for, with the last good document. */
++export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
++
++/** Read the document at an organisation's address. A bad address, answer or document throws. */
++export const fetchOrgSetup = async (address: string, fetchFn: FetchFn, signal: AbortSignal): Promise<Joined> => {
++  const typed = address.trim()
++  const origin = normalizeOtariOrigin(new URL(typed.includes('://') ? typed : `https://${typed}`).origin)
++  const response = await fetchFn(`${origin}/.well-known/ai-organisation`, {
++    credentials: 'omit',
++    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
++  })
++  if (!response.ok) {
++    throw new Error(`${origin} answered ${response.status}`)
++  }
++  return { origin, setup: orgSetupSchema.parse(await response.json()) }
++}
++
++/** Make the app match the document. A setting is written only when the organisation changed it, so a person's own choice stays. */
++export const applyOrgSetup = async (db: AnyDrizzleDatabase, next: Joined, signal: AbortSignal) => {
++  const { setup } = next
++  const before = getJoined()?.setup.settings ?? {}
++  const changed = Object.entries(setup.settings).filter(([key, value]) => before[key as keyof typeof before] !== value)
++  await updateSettings(db, Object.fromEntries(changed), { signal })
++  await db.transaction(async (tx) => {
++    signal.throwIfAborted()
++    const rows = await tx
++      .select()
++      .from(mcpServersTable)
++      .where(and(like(mcpServersTable.id, `${serverIdPrefix}%`), isNull(mcpServersTable.deletedAt)))
++    const wanted = setup.mcpServers.map(({ name, url }) => ({ id: serverIdPrefix + name, name, url }))
++    const gone = rows.filter((row) => !wanted.some(({ id }) => id === row.id)).map(({ id }) => id)
++    if (gone.length > 0) {
++      await softDeleteMcpServers(tx, gone)
++    }
++    for (const server of wanted) {
++      const row = rows.find(({ id }) => id === server.id)
++      if (!row) {
++        // A server the organisation took away and gave back left a deleted row under this id.
++        await tx.delete(mcpServersTable).where(inArray(mcpServersTable.id, [server.id]))
++        await createMcpServer(tx, { ...server, type: 'http', enabled: 1 })
++      } else if (row.url !== server.url) {
++        await updateMcpServer(tx, server.id, server)
++      }
++    }
++    await tx.delete(orgSkillsTable)
++    if (setup.skills.length > 0) {
++      await tx
++        .insert(orgSkillsTable)
++        .values(setup.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
++    }
++  })
++  localStorage.setItem(storageKey, JSON.stringify(next))
++}
++
++/** Read the document again. Where the sign-in goes stays as joined: moving it takes setting the app up again. */
++export const refreshOrgSetup = async (db: AnyDrizzleDatabase, fetchFn: FetchFn, signal: AbortSignal) => {
++  const joined = getJoined()
++  if (joined) {
++    const next = await fetchOrgSetup(joined.origin, fetchFn, signal)
++    await applyOrgSetup(db, { ...next, setup: { ...next.setup, models: joined.setup.models } }, signal)
++  }
++}
++
++/** Sign in to the organisation's models in the browser, and start with the model the document names. */
++export const signInToModels = async (
++  db: AnyDrizzleDatabase,
++  { models }: OrgSetup,
++  signal: AbortSignal,
++  deps = { connect: connectOtari, searchStatus: loadOtariSearchStatus },
++) => {
++  const origin = new URL(models.url).origin
++  const { inference } = getOtariEndpoints(origin)
++  const attempt = await getProviderConnectionAttempt(db, 'otari')
++  const key = await deps.connect(origin, signal)
++  const connectionId = await saveProviderConnection(db, {
++    provider: 'otari',
++    name: 'Otari',
++    url: inference,
++    authMethod: 'oauth',
++    credentials: { access_token: key },
++    attempt,
++    signal,
++  })
++  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
++  const [selected] = await addProviderModels(db, connectionId, [{ id: models.start, supports_tools: true }], { signal })
++  await updateSettings(db, { selected_model: selected }, { signal })
++  useSearchProviderStore
++    .getState()
++    .configureProviderSearch(connectionId, await deps.searchStatus(inference, key, signal))
++}
++
++/** Sign in to the organisation's own tools, on the sign-in the browser already has. */
++export const signInToTools = async (
++  db: AnyDrizzleDatabase,
++  { mcpServers, signInTo }: OrgSetup,
++  fetchFn: FetchFn,
++  signal: AbortSignal,
++): Promise<string | null> => {
++  const server = mcpServers.find(({ name }) => name === signInTo)
++  if (!server) {
++    return null
++  }
++  const serverId = serverIdPrefix + server.name
++  await startMcpOAuthFlow({
++    db,
++    serverId,
++    serverUrl: server.url,
++    fetchFn,
++    signal,
++    saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, serverId, server.url, credentials, signal),
++  })
++  return serverId
++}

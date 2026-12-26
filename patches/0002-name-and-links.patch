@@ -1,0 +1,60 @@
+Gives the app this build's name through upstream's own branding, so the assistant uses it too, and sends people here
+for help and privacy, not to upstream. prepare.sh fills in @APP_NAME@ and @APP_REPO@.
+Drop this when upstream takes branding as a build setting.
+
+diff --git a/index.html b/index.html
+index d28d76b..110fb49 100644
+--- a/index.html
++++ b/index.html
+@@ -15,7 +15,7 @@
+     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+-    <title>Thunderbolt</title>
++    <title>@APP_NAME@</title>
+   </head>
+ 
+   <body>
+diff --git a/src-tauri/src/tray.rs b/src-tauri/src/tray.rs
+index 2c73dda..2ab2c14 100644
+--- a/src-tauri/src/tray.rs
++++ b/src-tauri/src/tray.rs
+@@ -53,7 +53,7 @@ fn initialize(app: &AppHandle, show_label: &str, quit_label: &str) -> tauri::Res
+     let native_menu = Menu::with_items(app, &[&show, &quit])?;
+     let mut builder = TrayIconBuilder::with_id("main-tray")
+         .menu(&native_menu)
+-        .tooltip("Thunderbolt")
++        .tooltip("@APP_NAME@")
+         .icon_as_template(true)
+         .on_menu_event(|app, event| match event.id.as_ref() {
+             "tray-show" => {
+diff --git a/src/lib/branding-selectors.ts b/src/lib/branding-selectors.ts
+index 9c63bb7..697a938 100644
+--- a/src/lib/branding-selectors.ts
++++ b/src/lib/branding-selectors.ts
+@@ -18,6 +18,16 @@ import {
+   type PublicBranding,
+ } from '@shared/branding'
+ 
++/** This build's own branding, for an app with no server to send one. */
++const ownBranding: unknown = {
++  appName: '@APP_NAME@',
++  links: {
++    privacyPolicy: 'https://github.com/@APP_REPO@#privacy',
++    termsOfService: 'https://github.com/@APP_REPO@#licence',
++    support: 'https://github.com/@APP_REPO@#help',
++  },
++}
++
+ const parsedBrandingCache = new WeakMap<object, PublicBranding>()
+ // The last malformed value warned about: selectors run on every store update, so warn once per value.
+ const lastMalformed: { value?: unknown } = {}
+@@ -35,7 +45,7 @@ const lastMalformed: { value?: unknown } = {}
+  * @param config - The app config as held by the config store.
+  */
+ export const selectBranding = (config: AppConfig): PublicBranding | undefined => {
+-  const raw = config.branding
++  const raw = config.branding ?? ownBranding
+   if (raw === undefined) {
+     return undefined
+   }
