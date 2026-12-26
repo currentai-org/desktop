@@ -20,7 +20,9 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - Before a connected tool server runs a tool that changes something, the app shows what it would send and asks you. It
   believes a server that marks its own tool as read-only, and leaves the question to a server your organisation says asks
   you itself.
-- It opens only web pages whose address you typed or a search in that chat returned.
+- It reads only web pages whose address you typed or a search in that chat returned.
+- A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
+  lists for that tool. Otherwise the app shows the address first.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A check for a new version that can't get through shows only under Settings.
@@ -64,6 +66,9 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
 - `mcpServers` are the tool servers people get, and `signInTo` names the one they sign in to during setup.
   With `"asksItself": true` on a server, the app runs its tools without asking. Set it only on a server that asks the person
   itself before it changes something.
+  `linksTo` lists where links in that server's answers may lead and open with one press: a host, or a host and the start of a
+  path, such as `["linear.app", "docs.google.com/document"]`. List only the service's own pages, never a place where a stranger
+  can put up a form or a site.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool

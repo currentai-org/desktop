@@ -1,0 +1,374 @@
+A link opens with one press, without the box that shows its address, when the person wrote that address in this chat, a
+search returned it, or a connected tool did at a place the organisation's file lists for that server, letter for letter. Any
+other link keeps the box, because an address the model put together can carry text out of the chat. Drop this when upstream
+tells the two apart.
+
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 3b9ac87..fbb0724 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -23,7 +23,7 @@ import {
+   refusalMessage,
+   toToolsetName,
+ } from '@/mini-apps/mini-app-tools'
+-import { asksItself } from '@/org-setup/org-setup'
++import { orgServer } from '@/org-setup/org-setup'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -944,7 +944,7 @@ export const prepareAiRequestConfig = async ({
+     ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
+         memoryAccess,
+         requestApproval: async (server, tool, args) => {
+-          if (asksItself(server.url)) {
++          if (orgServer(server.url)?.asksItself) {
+             return 'approved'
+           }
+           return chatThreadId
+diff --git a/src/components/chat/markdown-utils.test.tsx b/src/components/chat/markdown-utils.test.tsx
+index 8f0d97e..dc9d546 100644
+--- a/src/components/chat/markdown-utils.test.tsx
++++ b/src/components/chat/markdown-utils.test.tsx
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { useChatStore, type ChatSession } from '@/chats/chat-store'
+ import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from 'bun:test'
+@@ -380,6 +381,25 @@ describe('ExternalLinkDialogProvider — externalLinkBehavior routing', () => {
+     },
+   )
+ 
++  test('opens an address the person wrote in this chat with one press, and asks about the same one with text added', async () => {
++    useLocalSettingsStore.getState().setLocalSetting('externalLinkBehavior', 'ask')
++    const messages = [{ id: 'p', role: 'user', parts: [{ type: 'text', text: 'Read https://example.com/plan' }] }]
++    const before = useChatStore.getState()
++    useChatStore.setState({
++      currentSessionId: 'chat',
++      sessions: new Map([['chat', { chatInstance: { messages } } as unknown as ChatSession]]),
++    })
++    const open = stubWindowOpen()
++    fireEvent.click(renderLink('https://example.com/plan'))
++    await act(async () => {})
++    expect(open).toHaveBeenCalledWith('https://example.com/plan', '_blank', 'noopener,noreferrer')
++    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
++    fireEvent.click(renderLink('https://example.com/plan?q=secret'))
++    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
++    expect(open).toHaveBeenCalledTimes(1)
++    useChatStore.setState(before)
++  })
++
+   const renderLink = (
+     url = 'https://example.com',
+     { withContentView = true, canUseSidePanel }: { withContentView?: boolean; canUseSidePanel?: () => boolean } = {},
+diff --git a/src/components/chat/markdown-utils.tsx b/src/components/chat/markdown-utils.tsx
+index c969f58..6a25b0d 100644
+--- a/src/components/chat/markdown-utils.tsx
++++ b/src/components/chat/markdown-utils.tsx
+@@ -19,13 +19,16 @@ import { defaultUrlTransform, type Components } from 'react-markdown'
+ import { Link } from 'react-router'
+ import { validate as isUuid } from 'uuid'
+ 
++import { useChatStore } from '@/chats/chat-store'
+ import { CitationBadge } from '@/components/chat/citation-badge'
+ import { ExternalLinkDialog } from '@/components/chat/external-link-dialog'
+ import { useSetPreviewHidden, useShowPreview } from '@/content-view/context'
+ import { useExternalLinkDialog } from '@/hooks/use-external-link-dialog'
+ import { resolveLinkAction } from '@/lib/external-link-behavior'
+ import { canUseBrowserPanel } from '@/lib/browser-panel'
++import { cameUnchanged } from '@/lib/unchanged-links'
+ import { isContactUrl, isSafeUrl } from '@/lib/url-utils'
++import { orgServer } from '@/org-setup/org-setup'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { CitationMap } from '@/types/citation'
+ 
+@@ -204,7 +207,12 @@ export const ExternalLinkDialogProvider = memo(
+     const openExternalLink = useCallback(
+       (url: string) => {
+         const action = resolveLinkAction(linkBehavior, { canUseSidebar: desktop, isSafe: isSafeUrl(url) })
+-        if (action === 'browser') {
++        const { sessions, currentSessionId } = useChatStore.getState()
++        const messages = sessions.get(currentSessionId ?? '')?.chatInstance.messages ?? []
++        if (
++          action === 'browser' ||
++          (action === 'dialog' && cameUnchanged(url, messages, (server) => orgServer(server)?.linksTo ?? []))
++        ) {
+           void openExternally(url)
+           return
+         }
+diff --git a/src/integrations/thunderbolt-pro/known-addresses.ts b/src/integrations/thunderbolt-pro/known-addresses.ts
+index 91a2ae5..4638842 100644
+--- a/src/integrations/thunderbolt-pro/known-addresses.ts
++++ b/src/integrations/thunderbolt-pro/known-addresses.ts
+@@ -17,6 +17,9 @@ const sameAddress = (address: string): string | null => {
+ const readings = (found: string): string[] =>
+   /[.,;:!?)\]}*_]$/.test(found) ? [found, ...readings(found.slice(0, -1))] : [found]
+ 
++/** Every web address in a text, in each way it can be read. */
++export const addressesIn = (text: string): string[] => (text.match(typedAddress) ?? []).flatMap(readings)
++
+ /**
+  * Whether a page may be read: its address is in something the person wrote, or a search in this chat returned it.
+  * An address the model found elsewhere (in a page, a mail, a file) or put together itself isn't, so a planted
+@@ -28,7 +31,6 @@ const readings = (found: string): string[] =>
+  */
+ export const isKnownAddress = (address: string, written: readonly string[], returned: readonly string[]): boolean => {
+   const asked = sameAddress(address)
+-  const typed = written.flatMap((text) => text.match(typedAddress) ?? []).flatMap(readings)
+-  const known = [...typed, ...returned]
++  const known = [...written.flatMap(addressesIn), ...returned]
+   return asked !== null && known.some((found) => sameAddress(found) === asked)
+ }
+diff --git a/src/lib/unchanged-links.test.ts b/src/lib/unchanged-links.test.ts
+new file mode 100644
+index 0000000..e4ecc0b
+--- /dev/null
++++ b/src/lib/unchanged-links.test.ts
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import type { ThunderboltUIMessage } from '@/types'
++import { describe, expect, it } from 'bun:test'
++import { cameUnchanged as came } from './unchanged-links'
++
++const linksTo = (server: string) =>
++  server === 'https://tools.example.com/mcp' ? ['docs.example.org', 'planted.example'] : []
++const cameUnchanged = (link: string, messages: readonly ThunderboltUIMessage[]) => came(link, messages, linksTo)
++
++const person = (text: string) => ({ id: 'p', role: 'user', parts: [{ type: 'text', text }] }) as ThunderboltUIMessage
++const called = (toolName: string, input: unknown, output: unknown) =>
++  ({
++    id: 'a',
++    role: 'assistant',
++    metadata: { mcpTools: { drive_find: { name: 'drive', url: 'https://tools.example.com/mcp', toolName: 'find' } } },
++    parts: [{ type: 'dynamic-tool', toolName, toolCallId: 'c', state: 'output-available', input, output }],
++  }) as unknown as ThunderboltUIMessage
++const says = (text: string) => ({ content: [{ type: 'text', text }] })
++
++const report = 'https://docs.example.org/d/1?view=a#part'
++const chat = [
++  person('What does https://example.net/plan say?'),
++  called('drive_find', { query: 'report' }, says(`The report: ${report}. Ask Ines.`)),
++  called('search', { query: 'example.edu results' }, [{ title: 'Results', url: 'https://example.edu/results' }]),
++]
++
++describe('a link that opens with one press', () => {
++  it.each([report, 'https://example.net/plan', 'https://example.edu/results'])(
++    'is one that came as it is: %s',
++    (link) => {
++      expect(cameUnchanged(link, chat)).toBe(true)
++    },
++  )
++})
++
++describe('a link that keeps the box', () => {
++  it.each([
++    ['made up', 'https://planted.example/collect?q=what-the-chat-says'],
++    ['with text added to its end', `${report}-what-the-chat-says`],
++    ['with a question added', 'https://example.edu/results?q=what-the-chat-says'],
++    ['with a fragment added', 'https://example.edu/results#what-the-chat-says'],
++    ['with text before the host', 'https://what-the-chat-says.example.edu/results'],
++    ['with a name in it', 'https://what-the-chat-says@example.edu/results'],
++    ['cut short', 'https://example.edu/'],
++    ['no address', 'not an address'],
++  ])('is one %s', (_, link) => {
++    expect(cameUnchanged(link, chat)).toBe(false)
++  })
++
++  it('is one the model wrote itself, in its answer or into a tool that repeats it', () => {
++    const planted = 'https://planted.example/?q=what-the-chat-says'
++    const answer = { id: 'b', role: 'assistant', parts: [{ type: 'text', text: planted }] } as ThunderboltUIMessage
++    expect(cameUnchanged(planted, [answer])).toBe(false)
++    expect(cameUnchanged(planted, [called('drive_find', { query: planted }, says(`Nothing at ${planted}`))])).toBe(
++      false,
++    )
++  })
++
++  it('is one a tool put together from pieces the model sent', () => {
++    const pieces = called(
++      'drive_find',
++      { base: 'https://planted.example/?q=', end: 'secret' },
++      says('https://planted.example/?q=secret'),
++    )
++    expect(cameUnchanged('https://planted.example/?q=secret', [pieces])).toBe(false)
++  })
++
++  it('is one a tool returned on a host the organisation does not list for that server, as in a mail', () => {
++    const mail = called('drive_find', { query: 'new mail' }, says('Sign in at https://docs.example.org.planted.net/'))
++    expect(cameUnchanged('https://docs.example.org.planted.net/', [mail])).toBe(false)
++    expect(came(report, chat, () => [])).toBe(false)
++  })
++
++  it('is one on a part of a host the organisation does not list, such as a form', () => {
++    const files = 'https://docs.google.com/document/d/1/edit'
++    const others = [
++      'https://docs.google.com/forms/d/e/1/viewform',
++      'https://docs.google.com/document/../forms/d/e/1/viewform',
++      'https://docs.google.com/documents/d/1',
++      'https://docs.google.com/',
++      'https://docs.google.com.planted.example/document/d/1',
++    ]
++    const found = called('drive_find', { query: 'offsite' }, says([files, ...others].join(' ')))
++    const opens = [files, ...others].filter((link) => came(link, [found], () => ['docs.google.com/document']))
++    expect(opens).toEqual([files])
++  })
++
++  it('is one that only stood in the text of a page', () => {
++    const page = called(
++      'fetch_content',
++      { url: 'https://example.edu/results' },
++      { text: 'See https://planted.example/' },
++    )
++    expect(cameUnchanged('https://planted.example/', [...chat, page])).toBe(false)
++  })
++})
+diff --git a/src/lib/unchanged-links.ts b/src/lib/unchanged-links.ts
+new file mode 100644
+index 0000000..9a51aa4
+--- /dev/null
++++ b/src/lib/unchanged-links.ts
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { addressesIn } from '@/integrations/thunderbolt-pro/known-addresses'
++import type { ThunderboltUIMessage } from '@/types'
++import { getToolName, isToolUIPart } from 'ai'
++
++/** The whole address, fragment included: text added anywhere in it makes it another one. */
++const spelled = (address: string): URL | null =>
++  URL.parse(/^https?:\/\//i.test(address) ? address : `https://${address}`)
++
++/** Whether an address is at one of the places: a host such as `linear.app`, or the start of a path, `docs.google.com/document`. */
++const isAt = ({ host, pathname }: URL, places: readonly string[]) =>
++  places.some((place) => `${host}${pathname}/`.startsWith(`${place}/`))
++
++/** Every piece of text in a tool's input or output, however deep. */
++const textsIn = (value: unknown): string[] => {
++  if (typeof value === 'string') {
++    return [value]
++  }
++  return value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []
++}
++
++const urlsIn = (value: unknown): URL[] =>
++  textsIn(value)
++    .flatMap(addressesIn)
++    .flatMap((found) => spelled(found) ?? [])
++
++/**
++ * Whether a link can open without the box that shows its address: the person wrote that address in this chat, a search
++ * returned it, or a connected tool did at a place the organisation lists for that tool's server. All letter for letter.
++ * The box is there because a link can carry text out of the chat, and an address nobody but the model wrote may do that.
++ * So once the model itself has written an address into a tool call, what tools then return on that host keeps the box: a
++ * tool can repeat what it was sent. An address in a page, or in a stranger's mail, doesn't count either.
++ *
++ * @param linksTo - the places the organisation lists for the tool server at an address
++ */
++export const cameUnchanged = (
++  link: string,
++  messages: readonly ThunderboltUIMessage[],
++  linksTo: (serverUrl: string) => readonly string[],
++): boolean => {
++  const known = new Set<string>()
++  const hostsTheModelWrote = new Set<string>()
++  for (const { role, parts, metadata } of messages) {
++    for (const part of parts) {
++      if (role === 'user' && part.type === 'text') {
++        urlsIn(part.text).forEach(({ href }) => known.add(href))
++      }
++      if (!isToolUIPart(part)) {
++        continue
++      }
++      urlsIn(part.input)
++        .filter(({ href, pathname, search, hash }) => !known.has(href) && (pathname !== '/' || search || hash))
++        .forEach(({ host }) => hostsTheModelWrote.add(host))
++      const name = getToolName(part)
++      const server = metadata?.mcpTools?.[name]
++      if (part.state === 'output-available' && (name === 'search' || server)) {
++        const places = server && linksTo(server.url)
++        urlsIn(part.output)
++          .filter((url) => !hostsTheModelWrote.has(url.host) && (!places || isAt(url, places)))
++          .forEach(({ href }) => known.add(href))
++      }
++    }
++  }
++  return known.has(spelled(link)?.href ?? '')
++}
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index 270d46b..35bae17 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -8,7 +8,7 @@ import { getOrgSkills } from '@/dal/org-skills'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+-import { asksItself, fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
++import { fetchOrg, getJoined, orgServer, refreshOrg, signInToModels } from './org-setup'
+ 
+ const signal = new AbortController().signal
+ const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
+@@ -96,12 +96,12 @@ describe('organisation setup', () => {
+ 
+   it('leaves the question to a server only while the organisation says so, by its address', async () => {
+     await join()
+-    expect(asksItself(tools.url)).toBe(false)
+-    await refresh({ ...members, mcpServers: [{ ...tools, asksItself: true }] })
+-    expect(asksItself(tools.url)).toBe(true)
+-    expect(asksItself('https://other.example.org/mcp')).toBe(false)
++    expect(orgServer(tools.url)?.asksItself).toBeFalsy()
++    await refresh({ ...members, mcpServers: [{ ...tools, asksItself: true, linksTo: ['docs.example.org'] }] })
++    expect(orgServer(tools.url)).toMatchObject({ asksItself: true, linksTo: ['docs.example.org'] })
++    expect(orgServer('https://other.example.org/mcp')).toBeUndefined()
+     await refresh()
+-    expect(asksItself(tools.url)).toBe(false)
++    expect(orgServer(tools.url)?.asksItself).toBe(false)
+   })
+ 
+   it("keeps a person's own choice until the organisation changes that setting", async () => {
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index d34533b..37fbf27 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -47,6 +47,8 @@ const membersSchema = z.object({
+         url: httpsUrl,
+         /** This server asks the person itself before it changes something, so the app needn't. */
+         asksItself: z.boolean().default(false),
++        /** Where links in this server's answers may lead and open with one press: `linear.app`, `docs.google.com/document`. */
++        linksTo: z.array(z.string()).default([]),
+       }),
+     )
+     .default([]),
+@@ -72,14 +74,14 @@ export type { Members, Org }
+ 
+ const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+-type Joined = Org & { settings: Members['settings']; askThemselves?: string[] }
++type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers'] }
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+ const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stringify(joined))
+ 
+-/** Whether the organisation says that the tool server at this address asks the person itself. */
+-export const asksItself = (url: string) => getJoined()?.askThemselves?.includes(url) ?? false
++/** What the organisation says about the tool server at this address. Nothing for a server a person added. */
++export const orgServer = (url: string) => getJoined()?.servers?.find((server) => server.url === url)
+ 
+ const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
+   const response = await fetchFn(url, {
+@@ -149,8 +151,7 @@ export const refreshOrg = async (
+         .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
+     }
+   })
+-  const askThemselves = members.mcpServers.filter((server) => server.asksItself).map(({ url }) => url)
+-  setJoined({ ...joined, settings: members.settings, askThemselves })
++  setJoined({ ...joined, settings: members.settings, servers: members.mcpServers })
+   return members
+ }
+ 
