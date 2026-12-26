@@ -17,7 +17,9 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - Help and privacy links lead here.
 - It sets itself up. On its first screen you type your organisation's address and sign in, and your models, tools and
   skills are there. Without an organisation, you set it up yourself, as in Thunderbolt.
-- Before a connected tool server changes anything, the app shows what it would send and asks you.
+- Before a connected tool server runs a tool that changes something, the app shows what it would send and asks you. It
+  believes a server that marks its own tool as read-only, and leaves the question to a server your organisation says asks
+  you itself.
 - It opens only web pages whose address you typed or a search in that chat returned.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 
@@ -58,6 +60,8 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
 ```
 
 - `mcpServers` are the tool servers people get, and `signInTo` names the one they sign in to during setup.
+  With `"asksItself": true` on a server, the app runs its tools without asking. Set it only on a server that asks the person
+  itself before it changes something.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool

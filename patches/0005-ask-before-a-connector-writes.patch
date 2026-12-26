@@ -1,6 +1,6 @@
 A connected tool server runs a tool that changes something only after the person allows it, in the prompt the app already
-has for mini apps. The organisation's own gateway (org-tools, from the setup patch) is left out: it asks by its own rules.
-Drop this when upstream asks before a connector's writing tool runs.
+has for mini apps. Two servers' tools run unasked: one that marks a tool read-only is believed, and one the organisation's
+file marks "asksItself" asks by its own rules. Drop this when upstream asks before a connector's writing tool runs.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
 index f6ee289..793ff6d 100644
@@ -81,10 +81,10 @@ index f6ee289..793ff6d 100644
      const render = named('render', async () => ({ list_services: tool('ls'), get_service: tool('gs') }))
  
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
-index d277f86..adc1465 100644
+index d277f86..3b9ac87 100644
 --- a/src/ai/fetch.ts
 +++ b/src/ai/fetch.ts
-@@ -10,13 +10,19 @@ import { assembleBuiltInModelInput, createPromptParts, type BuiltInModelInput }
+@@ -10,13 +10,20 @@ import { assembleBuiltInModelInput, createPromptParts, type BuiltInModelInput }
  import { loadProjectContextForThread } from '@/projects/load-project-context'
  import { createArtifactContextTool } from '@/artifacts/artifact-context-tool'
  import { getArtifactContextSnapshot } from '@/artifacts/artifact-context-store'
@@ -102,10 +102,11 @@ index d277f86..adc1465 100644
 +  refusalMessage,
 +  toToolsetName,
 +} from '@/mini-apps/mini-app-tools'
++import { asksItself } from '@/org-setup/org-setup'
  import { buildProjectPromptSection } from '@/projects/project-prompt'
  import { createProjectSearchTool } from '@/projects/project-search-tool'
  import { createSessionHistoryTools } from '@/session-history/tools'
-@@ -65,6 +71,7 @@ import { usesLocalProviders } from '@/lib/provider-mode'
+@@ -65,6 +72,7 @@ import { usesLocalProviders } from '@/lib/provider-mode'
  import { classifyErrorKind, createChatErrorResponse } from '@/lib/error-utils'
  import { fetch as baseFetch } from '@/lib/fetch'
  import { isLoopbackHost } from '@/lib/mcp-url-validation'
@@ -113,7 +114,7 @@ index d277f86..adc1465 100644
  import { normalizeOpenAiBaseUrl } from '@/lib/openai-base-url'
  import { createLiveProxyFetch, type FetchFn } from '@/lib/proxy-fetch'
  import { createToolset, getAvailableTools, loadConnectedSearchApis, type ToolCallCache } from '@/lib/tools'
-@@ -246,6 +253,10 @@ const defaultMcpReconnectTimeoutMs = 3_000
+@@ -246,6 +254,10 @@ const defaultMcpReconnectTimeoutMs = 3_000
   * history resolve a `dynamic-tool` part back to its server's display name, url,
   * and icon by exact lookup — no display-time prefix heuristics. Only tools that
   * actually merged are included. Injectable for unit tests.
@@ -124,7 +125,7 @@ index d277f86..adc1465 100644
   */
  export const mergeMcpTools = async (
    toolset: Record<string, Tool>,
-@@ -254,7 +265,8 @@ export const mergeMcpTools = async (
+@@ -254,7 +266,8 @@ export const mergeMcpTools = async (
    {
      reconnectTimeoutMs = defaultMcpReconnectTimeoutMs,
      memoryAccess,
@@ -134,7 +135,7 @@ index d277f86..adc1465 100644
  ): Promise<{
    toolset: Record<string, Tool>
    summary?: string
-@@ -266,7 +278,7 @@ export const mergeMcpTools = async (
+@@ -266,7 +279,7 @@ export const mergeMcpTools = async (
    const mcpServerEntries: string[] = []
    const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
    const memoryTools: Record<string, MemoryProviderTarget> = {}
@@ -143,7 +144,7 @@ index d277f86..adc1465 100644
    const emptyDiscovery = (url: string): DiscoveredTools => ({ url, tools: {} })
  
    /** Prefix and merge one server's tools, recording each into `mcpTools` and
-@@ -274,7 +286,7 @@ export const mergeMcpTools = async (
+@@ -274,7 +287,7 @@ export const mergeMcpTools = async (
    const addTools = (
      prefix: string,
      server: { id: string; name: string; url: string },
@@ -152,13 +153,13 @@ index d277f86..adc1465 100644
    ): string[] => {
      const added: string[] = []
      for (const [name, tool] of Object.entries(tools)) {
-@@ -316,16 +328,44 @@ export const mergeMcpTools = async (
+@@ -316,16 +329,44 @@ export const mergeMcpTools = async (
    const canDiscover = async (entry: Pick<NamedMCPClient, 'id' | 'url'>) =>
      !getMemoryMcpProvider(entry.url) || Boolean(await memoryAccess?.isAllowed(entry))
  
 +  /** One server's tools, each writing one waiting for the person's answer first. */
 +  const loadTools = async (
-+    server: { id: string; name: string },
++    server: { id: string; name: string; url: string },
 +    client: MCPClient,
 +  ): Promise<DiscoveredTools['tools']> => {
 +    if (!requestApproval) {
@@ -195,17 +196,17 @@ index d277f86..adc1465 100644
        return emptyDiscovery(url)
      }
 -    return { url, tools: await client.tools() }
-+    return { url, tools: getMemoryMcpProvider(url) ? await client.tools() : await loadTools(entry, client) }
++    return { url, tools: getMemoryMcpProvider(url) ? await client.tools() : await loadTools({ ...entry, url }, client) }
    }
  
    /** Wait for a connect, then rediscover only within that fresh client's own endpoint policy. */
-@@ -413,6 +453,13 @@ export const mergeMcpTools = async (
+@@ -413,6 +454,13 @@ export const mergeMcpTools = async (
    }
  }
  
 +/** Asks the person whether one call may go to a connected server. */
 +type RequestMcpApproval = (
-+  server: { id: string; name: string },
++  server: { id: string; name: string; url: string },
 +  tool: MiniAppTool,
 +  args: unknown,
 +) => Promise<MiniAppApprovalOutcome>
@@ -213,7 +214,7 @@ index d277f86..adc1465 100644
  /** Raw OpenAI-compatible connection for a model: the three knobs every
   *  OpenAI-wire provider construction needs ({@link createModel} for the legacy
   *  Vercel SDK, the in-browser Pi harness for the built-in agent). `fetch` is the
-@@ -893,7 +940,18 @@ export const prepareAiRequestConfig = async ({
+@@ -893,7 +941,17 @@ export const prepareAiRequestConfig = async ({
    }
    telemetry?.startPhase('mcp_discovery')
    const merged = supportsTools
@@ -221,8 +222,7 @@ index d277f86..adc1465 100644
 +    ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
 +        memoryAccess,
 +        requestApproval: async (server, tool, args) => {
-+          // The organisation's own gateway holds a writing call itself. By its id: anyone can give a server its name.
-+          if (server.id === 'org-setup-org-tools') {
++          if (asksItself(server.url)) {
 +            return 'approved'
 +          }
 +          return chatThreadId
@@ -384,8 +384,87 @@ index 1da26a2..fc0c5e4 100644
    switch (outcome) {
      case 'denied':
        return `The user declined to run ${toolName}. Do not retry it; ask what they would like instead.`
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index 207db9e..270d46b 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -8,7 +8,7 @@ import { getOrgSkills } from '@/dal/org-skills'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+-import { fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
++import { asksItself, fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
+ 
+ const signal = new AbortController().signal
+ const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
+@@ -94,6 +94,16 @@ describe('organisation setup', () => {
+     expect(getJoined()?.name).toBe('Example')
+   })
+ 
++  it('leaves the question to a server only while the organisation says so, by its address', async () => {
++    await join()
++    expect(asksItself(tools.url)).toBe(false)
++    await refresh({ ...members, mcpServers: [{ ...tools, asksItself: true }] })
++    expect(asksItself(tools.url)).toBe(true)
++    expect(asksItself('https://other.example.org/mcp')).toBe(false)
++    await refresh()
++    expect(asksItself(tools.url)).toBe(false)
++  })
++
+   it("keeps a person's own choice until the organisation changes that setting", async () => {
+     await join()
+     await updateSettings(getDb(), { memory_enabled: true })
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 6f40e8c..d34533b 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -40,7 +40,16 @@ type Org = z.infer<typeof orgSchema> & { origin: string }
+ /** What it tells only someone with a key, because a tool's address or a skill can be private. */
+ const membersSchema = z.object({
+   schemaVersion: z.literal(1),
+-  mcpServers: z.array(z.object({ name: z.string().min(1).max(100), url: httpsUrl })).default([]),
++  mcpServers: z
++    .array(
++      z.object({
++        name: z.string().min(1).max(100),
++        url: httpsUrl,
++        /** This server asks the person itself before it changes something, so the app needn't. */
++        asksItself: z.boolean().default(false),
++      }),
++    )
++    .default([]),
+   /** The name of the one tool server a person signs in to during setup; the others wait until they are wanted. */
+   signInTo: z.string().optional(),
+   skills: z
+@@ -63,12 +72,15 @@ export type { Members, Org }
+ 
+ const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+-type Joined = Org & { settings: Members['settings'] }
++type Joined = Org & { settings: Members['settings']; askThemselves?: string[] }
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+ const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stringify(joined))
+ 
++/** Whether the organisation says that the tool server at this address asks the person itself. */
++export const asksItself = (url: string) => getJoined()?.askThemselves?.includes(url) ?? false
++
+ const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
+   const response = await fetchFn(url, {
+     headers,
+@@ -137,7 +149,8 @@ export const refreshOrg = async (
+         .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
+     }
+   })
+-  setJoined({ ...joined, settings: members.settings })
++  const askThemselves = members.mcpServers.filter((server) => server.asksItself).map(({ url }) => url)
++  setJoined({ ...joined, settings: members.settings, askThemselves })
+   return members
+ }
+ 
 diff --git a/src/settings/connections/index.test.tsx b/src/settings/connections/index.test.tsx
-index 6a644f9..702198a 100644
+index 2c11ee0..8a3d165 100644
 --- a/src/settings/connections/index.test.tsx
 +++ b/src/settings/connections/index.test.tsx
 @@ -1353,6 +1353,8 @@ const fakeClient = (toolNames: string[]): MCPClient => {
