@@ -1,9 +1,8 @@
 """Installs the built Windows app on a clean machine and opens it: it shows our name, and Thunderbolt's nowhere.
 
-  check-windows.py <the setup .exe> <name>      (needs an administrator, selenium and Microsoft's Edge driver)
+  check-windows.py <the setup .exe> <name>      (needs an administrator and playwright)
 """
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -11,8 +10,7 @@ import time
 import winreg
 from pathlib import Path
 
-from selenium import webdriver
-from selenium.webdriver.edge.service import Service
+from playwright.sync_api import sync_playwright
 
 setup, name = Path(sys.argv[1]).resolve(), sys.argv[2]
 subprocess.run([str(setup), "/S"], check=True, timeout=300)
@@ -48,7 +46,7 @@ def state():
 
 
 def too_late():
-    print("::error::no driver reached the app's window in four minutes; what Windows says of the app is above", flush=True)
+    print("::error::nothing reached the app's window in four minutes; what Windows says of the app is above", flush=True)
     os._exit(1)
 
 
@@ -58,17 +56,10 @@ said = state()  # before any driver, so a crash isn't taken for a driver's troub
 if running.poll() is not None:
     sys.exit(f"::error::the app stopped by itself with {running.returncode}")
 threading.Timer(240, too_late).start()
-while True:  # the timer above ends it
-    try:
-        socket.create_connection(("127.0.0.1", 9222), 1).close()
-        break
-    except OSError:
-        time.sleep(0.5)
-options = webdriver.EdgeOptions()
-options.debugger_address = "127.0.0.1:9222"
-d = webdriver.Edge(options=options, service=Service(str(Path(os.environ["EDGEWEBDRIVER"], "msedgedriver.exe"))))
-text, title = d.execute_script("return [document.body.innerText, document.title]")
-d.save_screenshot("first-screen.png")
+# Playwright takes any version of the app's browser part; Microsoft's Edge driver refuses every version but its own.
+page = sync_playwright().start().chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
+text, title = page.inner_text("body"), page.title()
+page.screenshot(path="first-screen.png")
 
 wrong = []
 if not list(menu.rglob(f"{name}.lnk")):

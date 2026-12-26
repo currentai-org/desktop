@@ -117,7 +117,7 @@ jobs:
           path: app
       - if: matrix.system == 'windows'
         run: |
-          python -m venv v && v/Scripts/python -m pip install -q selenium==4.55.0
+          python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1
           v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
       - if: matrix.system == 'macos'
         run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
