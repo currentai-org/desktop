@@ -142,7 +142,7 @@ jobs:
         if: always()
         with:
           name: first-screen
-          path: first-screen.png
+          path: '*.png'
 
   publish:
     needs: [find, build, check]

@@ -1,0 +1,39 @@
+The assistant picks the research skill by its description, which named only a deep dive. A question for several options, each
+with a price, a deadline and a source, needs as many pages, so the description names it too. The version goes up by one, or an
+installed app keeps the old text. When upstream changes its skills, this no longer applies: take their version plus one, or
+drop it if their description covers such questions.
+
+diff --git a/src/defaults/skills.test.ts b/src/defaults/skills.test.ts
+index 55447e1..abe0ccc 100644
+--- a/src/defaults/skills.test.ts
++++ b/src/defaults/skills.test.ts
+@@ -63,8 +63,8 @@ const computeSnapshotHash = () =>
+   defaultSkills.map((skill, index) => `${index}:${skill.id}:${hashSkill(skill)}`).join('|')
+ 
+ const expectedSnapshot = {
+-  version: 16,
+-  hash: '0:01996330-0000-7000-8000-000000000001:mfmi05|1:01996330-0000-7000-8000-000000000002:-669lkj|2:01996330-0000-7000-8000-000000000003:-30vmih|3:01996330-0000-7000-8000-000000000004:-ypyizk|4:01996330-0000-7000-8000-000000000005:-hc6mv3|5:01996330-0000-7000-8000-000000000006:-o0c0ul|6:01996330-0000-7000-8000-000000000007:-6x55ol|7:01996330-0000-7000-8000-000000000008:fhisla|8:01996330-0000-7000-8000-000000000009:-owct6t|9:01996330-0000-7000-8000-000000000010:oywjh5|10:01996330-0000-7000-8000-000000000011:l7i1mb|11:01996330-0000-7000-8000-000000000012:-v6vndz|12:01996330-0000-7000-8000-000000000013:kn8ote|13:01996330-0000-7000-8000-000000000014:nf6ohv',
++  version: 17,
++  hash: '0:01996330-0000-7000-8000-000000000001:mfmi05|1:01996330-0000-7000-8000-000000000002:-669lkj|2:01996330-0000-7000-8000-000000000003:-30vmih|3:01996330-0000-7000-8000-000000000004:-vt9tst|4:01996330-0000-7000-8000-000000000005:-hc6mv3|5:01996330-0000-7000-8000-000000000006:-o0c0ul|6:01996330-0000-7000-8000-000000000007:-6x55ol|7:01996330-0000-7000-8000-000000000008:fhisla|8:01996330-0000-7000-8000-000000000009:-owct6t|9:01996330-0000-7000-8000-000000000010:oywjh5|10:01996330-0000-7000-8000-000000000011:l7i1mb|11:01996330-0000-7000-8000-000000000012:-v6vndz|12:01996330-0000-7000-8000-000000000013:kn8ote|13:01996330-0000-7000-8000-000000000014:nf6ohv',
+ }
+ 
+ describe('defaultSkills version snapshot', () => {
+diff --git a/src/defaults/skills.ts b/src/defaults/skills.ts
+index cef95ac..f22a3a1 100644
+--- a/src/defaults/skills.ts
++++ b/src/defaults/skills.ts
+@@ -213,7 +213,7 @@ export const defaultSkillResearch: Skill = {
+   name: 'research',
+   label: 'Research',
+   description:
+-    'Use this skill when the user wants an exhaustive, multi-source deep dive on a topic rather than a quick answer.',
++    'Use this skill when the user wants an exhaustive, multi-source deep dive on a topic rather than a quick answer, or asks for several options with details of each, such as price, deadline, who can apply and the source.',
+   instruction: researchInstruction,
+   enabled: 1,
+   pinnedOrder: 1,
+@@ -539,4 +539,4 @@ export const defaultSkills: ReadonlyArray<Skill> = [
+  * The paired snapshot test in `skills.test.ts` fails on any change to this
+  * file's defaults without a matching version bump.
+  */
+-export const defaultSkillsVersion = 16
++export const defaultSkillsVersion = 17
