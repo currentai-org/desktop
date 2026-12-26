@@ -79,6 +79,7 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
   One of these servers can send a person to a page before a tool runs. It answers the call with a JSON-RPC error whose
   `data` is MCP's `{"elicitations": [{"mode": "url", "elicitationId": "…", "url": "…", "message": "…"}]}`, for as long as
   the call waits for the person. The app repeats the call only after that answer, so send it only when nothing has run.
+  It shows `message` as plain text, cut at 300 characters.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool
