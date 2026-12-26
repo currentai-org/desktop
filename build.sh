@@ -16,6 +16,7 @@ jq --arg version "$version" --arg key "$key" --arg url "$UPDATE_URL" --arg name 
                           dangerousInsecureTransportProtocol: ($url | startswith("http://")) } } }
   ' src-tauri/tauri.linux.conf.json > our-tauri.json
 bun install --frozen-lockfile
+bun lingui extract >/dev/null # a text a patch adds shows as a code until the language files have it
 bun tauri icon src-tauri/our-icon.svg >/dev/null
 cp src-tauri/icons/32x32.png public/favicon-32x32.png
 cp src-tauri/icons/icon.ico public/favicon.ico

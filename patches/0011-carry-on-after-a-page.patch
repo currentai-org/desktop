@@ -1,0 +1,535 @@
+When one of the organisation's servers answers a tool call with a page to visit first, to sign in or to allow the call, the
+app shows whose page it is, opens it, and sends the same call again when the person is back in the app. The answer goes on
+with nothing typed again. It reads the link list of MCP's own "URL elicitation required" error. Drop this when upstream
+handles that error.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index 793ff6d..fa6d916 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -385,6 +385,40 @@ describe('mergeMcpTools', () => {
+       expect(answer).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('declined') }] })
+     })
+ 
++    it('sends the person to a page only for a server that may, then runs the call once', async () => {
++      const link = { data: { elicitations: [{ mode: 'url', url: 'https://tools.example.org/approvals/1' }] } }
++      const waiting = Object.assign(new Error('Open https://tools.example.org/approvals/1'), link)
++      const held = async (canSendToPage: boolean) => {
++        const answers = [waiting, 'read']
++        const execute = mock(async () => {
++          const answer = answers.shift()
++          if (answer instanceof Error) {
++            throw answer
++          }
++          return answer
++        })
++        const client = {
++          listTools: async () => ({ tools: [{ name: 'read_page', annotations: { readOnlyHint: true } }] }),
++          toolsFromDefinitions: () => ({ read_page: { execute } }),
++          close: () => {},
++        } as unknown as MCPClient
++        const requestApproval = mock(async () => 'approved' as const)
++        const { toolset } = await mergeMcpTools(
++          {},
++          [{ ...named('notes', async () => ({})), client }],
++          async () => null,
++          {
++            requestApproval,
++            canSendToPage: () => canSendToPage,
++          },
++        )
++        const answer = await toolset.notes_read_page.execute!({}, options).catch((error: unknown) => error)
++        return [answer, execute.mock.calls.length, requestApproval.mock.calls.length]
++      }
++      expect(await held(true)).toEqual(['read', 2, 1])
++      expect(await held(false)).toEqual([waiting, 1, 0])
++    })
++
+     it('runs a tool marked read-only without asking', async () => {
+       const { execute, asked } = await run({ readOnlyHint: true }, 'denied')
+       expect(asked).toEqual([])
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index fbb0724..4367dcc 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -11,7 +11,7 @@ import { loadProjectContextForThread } from '@/projects/load-project-context'
+ import { createArtifactContextTool } from '@/artifacts/artifact-context-tool'
+ import { getArtifactContextSnapshot } from '@/artifacts/artifact-context-store'
+ import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
+-import { requestMiniAppApproval } from '@/mini-apps/mini-app-approval'
++import { requestMiniAppApproval, type RequestMiniAppApprovalOptions } from '@/mini-apps/mini-app-approval'
+ import { chooseEmbeddedSurface, type EmbeddedSurfaceChoice } from '@/ai/embedded-surface'
+ import { buildMiniAppContextNote, supersedeAppContextResults } from '@/mini-apps/mini-app-context-note'
+ import { createMiniAppContextTool } from '@/mini-apps/mini-app-context-tool'
+@@ -23,6 +23,7 @@ import {
+   refusalMessage,
+   toToolsetName,
+ } from '@/mini-apps/mini-app-tools'
++import { callOnceVisited } from '@/org-setup/call-once-visited'
+ import { orgServer } from '@/org-setup/org-setup'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+@@ -267,7 +268,13 @@ export const mergeMcpTools = async (
+     reconnectTimeoutMs = defaultMcpReconnectTimeoutMs,
+     memoryAccess,
+     requestApproval,
+-  }: { reconnectTimeoutMs?: number; memoryAccess?: MemoryMcpAccess; requestApproval?: RequestMcpApproval } = {},
++    canSendToPage = () => false,
++  }: {
++    reconnectTimeoutMs?: number
++    memoryAccess?: MemoryMcpAccess
++    requestApproval?: RequestMcpApproval
++    canSendToPage?: (url: string) => boolean
++  } = {},
+ ): Promise<{
+   toolset: Record<string, Tool>
+   summary?: string
+@@ -340,18 +347,34 @@ export const mergeMcpTools = async (
+     const definitions = await client.listTools()
+     const tools: Record<string, Tool> = client.toolsFromDefinitions(definitions)
+     for (const { name, title, description, annotations } of definitions.tools) {
++      const shown = { name, description: description ?? name, annotations: { title: title ?? annotations?.title } }
++      const refused = (outcome: Exclude<MiniAppApprovalOutcome, 'approved'>) => ({
++        content: [{ type: 'text', text: refusalMessage(outcome, name) }],
++        isError: true,
++      })
++      const send = tools[name].execute
++      if (send && canSendToPage(server.url)) {
++        tools[name].execute = async (args, options) => {
++          const { abortSignal: signal } = options
++          const answer = await callOnceVisited(
++            () => {
++              signal?.throwIfAborted()
++              return send(args, options)
++            },
++            ({ timeoutMs, ...page }) => requestApproval(server, shown, args, { page, timeoutMs, signal }),
++          )
++          return answer === 'denied' || answer === 'expired' || answer === 'unavailable' ? refused(answer) : answer
++        }
++      }
+       if (annotations?.readOnlyHint === true) {
+         continue
+       }
+       const { execute } = tools[name]
+-      const shown = { name, description: description ?? name, annotations: { title: title ?? annotations?.title } }
+       tools[name].execute = async (args, options) => {
+         const outcome = await requestApproval(server, shown, args)
+         // A turn stopped while the prompt was open must not run the call it was asking about.
+         options.abortSignal?.throwIfAborted()
+-        return outcome === 'approved'
+-          ? execute?.(args, options)
+-          : { content: [{ type: 'text', text: refusalMessage(outcome, name) }], isError: true }
++        return outcome === 'approved' ? execute?.(args, options) : refused(outcome)
+       }
+     }
+     return tools
+@@ -459,6 +482,8 @@ type RequestMcpApproval = (
+   server: { id: string; name: string; url: string },
+   tool: MiniAppTool,
+   args: unknown,
++  /** Set when the server sent the person to a page first, instead of an answer. */
++  visit?: Pick<RequestMiniAppApprovalOptions, 'page' | 'timeoutMs' | 'signal'>,
+ ) => Promise<MiniAppApprovalOutcome>
+ 
+ /** Raw OpenAI-compatible connection for a model: the three knobs every
+@@ -943,12 +968,13 @@ export const prepareAiRequestConfig = async ({
+   const merged = supportsTools
+     ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
+         memoryAccess,
+-        requestApproval: async (server, tool, args) => {
+-          if (orgServer(server.url)?.asksItself) {
++        canSendToPage: (url) => orgServer(url) !== undefined,
++        requestApproval: async (server, tool, args, visit) => {
++          if (!visit && orgServer(server.url)?.asksItself) {
+             return 'approved'
+           }
+           return chatThreadId
+-            ? requestMiniAppApproval({ chatThreadId, app: server, tool, args, canAlwaysApprove: false })
++            ? requestMiniAppApproval({ chatThreadId, app: server, tool, args, canAlwaysApprove: false, ...visit })
+             : 'unavailable'
+         },
+       })
+diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
+index dec7054..3581105 100644
+--- a/src/chats/chat-store.ts
++++ b/src/chats/chat-store.ts
+@@ -64,6 +64,8 @@ export type PendingMiniAppApproval = {
+   args: unknown
+   /** False leaves "Always approve" out of the prompt. */
+   canAlwaysApprove?: boolean
++  /** The page the person has to visit before the call can run, and whether they opened it already. */
++  page?: { url: string; opened: boolean }
+   /** Resolves the blocked `execute`. Safe to call more than once. */
+   decide: (decision: MiniAppApprovalOutcome | MiniAppApprovalChoice) => void
+ }
+diff --git a/src/mini-apps/mini-app-approval-host.tsx b/src/mini-apps/mini-app-approval-host.tsx
+index 72a8de0..c8c8831 100644
+--- a/src/mini-apps/mini-app-approval-host.tsx
++++ b/src/mini-apps/mini-app-approval-host.tsx
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { useCurrentChatSession } from '@/chats/chat-store'
++import { VisitPrompt } from '@/org-setup/visit-prompt'
+ import { MiniAppApprovalPrompt } from './mini-app-approval-prompt'
+ 
+ /**
+@@ -41,6 +42,11 @@ export const MiniAppApprovalHost = () => {
+     return null
+   }
+ 
++  if (pendingApproval.page) {
++    // The address is the key: what was opened for one held call says nothing about the next.
++    return <VisitPrompt key={pendingApproval.page.url} pending={pendingApproval} page={pendingApproval.page} />
++  }
++
+   return (
+     <MiniAppApprovalPrompt
+       pending={pendingApproval}
+diff --git a/src/mini-apps/mini-app-approval.ts b/src/mini-apps/mini-app-approval.ts
+index 389dcb1..5adb950 100644
+--- a/src/mini-apps/mini-app-approval.ts
++++ b/src/mini-apps/mini-app-approval.ts
+@@ -37,6 +37,10 @@ export type RequestMiniAppApprovalOptions = {
+   args: unknown
+   /** False leaves "Always approve" out of the prompt, so every call is asked about. */
+   canAlwaysApprove?: boolean
++  page?: PendingMiniAppApproval['page']
++  timeoutMs?: number
++  /** A stopped turn takes its prompt away. */
++  signal?: AbortSignal
+ }
+ 
+ /**
+@@ -69,6 +73,9 @@ export const requestMiniAppApproval = ({
+   tool,
+   args,
+   canAlwaysApprove = true,
++  page,
++  timeoutMs = approvalTimeoutMs,
++  signal,
+ }: RequestMiniAppApprovalOptions): Promise<MiniAppApprovalOutcome> =>
+   new Promise<MiniAppApprovalOutcome>((resolve) => {
+     if (canAlwaysApprove && useChatStore.getState().isMiniAppToolAlwaysApproved(app.id, tool)) {
+@@ -108,7 +115,8 @@ export const requestMiniAppApproval = ({
+       // and never answered.
+       console.warn(`[mini-apps] ${app.id}: nobody answered the prompt for ${tool.name} in time; denying`)
+       settle('expired')
+-    }, approvalTimeoutMs)
++    }, timeoutMs)
++    signal?.addEventListener('abort', () => settle('denied'), { once: true })
+ 
+     const pending: PendingMiniAppApproval = {
+       appId: app.id,
+@@ -116,6 +124,7 @@ export const requestMiniAppApproval = ({
+       tool,
+       args,
+       canAlwaysApprove,
++      page,
+       decide: settle,
+     }
+ 
+diff --git a/src/org-setup/call-once-visited.test.ts b/src/org-setup/call-once-visited.test.ts
+new file mode 100644
+index 0000000..fdd5b4f
+--- /dev/null
++++ b/src/org-setup/call-once-visited.test.ts
+@@ -0,0 +1,70 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { describe, expect, it, mock } from 'bun:test'
++import { callOnceVisited } from './call-once-visited'
++
++const pageFirst = (url: string, code = -32042) =>
++  Object.assign(new Error(`Open ${url}`), { code, data: { elicitations: [{ mode: 'url', elicitationId: '1', url }] } })
++
++/** A server that gives each of these in turn: an error is thrown, anything else is the answer. */
++const serverGiving = (...answers: unknown[]) =>
++  mock(async () => {
++    const answer = answers.shift()
++    if (answer instanceof Error) {
++      throw answer
++    }
++    return answer
++  })
++
++describe('a tool call that needs the person on a page first', () => {
++  it('is sent again each time they come back, until the server answers', async () => {
++    const call = serverGiving(pageFirst('https://a.example/1'), pageFirst('https://a.example/2', -32001), 'written')
++    const ask = mock(async () => 'approved' as const)
++
++    expect(await callOnceVisited(call, ask, () => 0)).toBe('written')
++
++    expect(call).toHaveBeenCalledTimes(3)
++    expect(ask.mock.calls).toEqual([
++      [{ url: 'https://a.example/1', opened: false, timeoutMs: 600_000 }],
++      [{ url: 'https://a.example/2', opened: true, timeoutMs: 600_000 }],
++    ] as never)
++  })
++
++  it.each(['denied', 'expired'] as const)('is not sent again when the wait is %s', async (outcome) => {
++    const call = serverGiving(pageFirst('https://a.example/1'), 'written')
++    expect(await callOnceVisited(call, async () => outcome)).toBe(outcome)
++    expect(call).toHaveBeenCalledTimes(1)
++  })
++
++  it.each([
++    ['refused, as after Deny on the page', Object.assign(new Error('You denied this call.'), { code: -32001 })],
++    ['lost on the way', new TypeError('connection lost')],
++  ])('is not sent again once it was %s', async (_, error) => {
++    const call = serverGiving(pageFirst('https://a.example/1'), error, 'written')
++    await expect(callOnceVisited(call, async () => 'approved')).rejects.toBe(error)
++    expect(call).toHaveBeenCalledTimes(2)
++  })
++
++  it('ends ten minutes after the first answer, however often they come back', async () => {
++    const times = [0, 0, 400_000, 900_000]
++    const ask = mock(
++      async ({ timeoutMs }: { timeoutMs: number }) => (timeoutMs > 0 ? 'approved' : 'expired') as 'approved',
++    )
++    const waiting = pageFirst('https://a.example/1')
++    expect(await callOnceVisited(serverGiving(waiting, waiting, waiting), ask, () => times.shift()!)).toBe(
++      'expired' as never,
++    )
++    expect(ask.mock.calls.map(([{ timeoutMs }]) => timeoutMs)).toEqual([600_000, 200_000, 0])
++  })
++
++  it('shows the server’s own message when there is nobody to ask, or the page is no web address', async () => {
++    const waiting = pageFirst('https://a.example/1')
++    await expect(callOnceVisited(serverGiving(waiting), async () => 'unavailable')).rejects.toBe(waiting)
++    const script = pageFirst('javascript:alert(1)')
++    const ask = mock(async () => 'approved' as const)
++    await expect(callOnceVisited(serverGiving(script), ask)).rejects.toBe(script)
++    expect(ask).not.toHaveBeenCalled()
++  })
++})
+diff --git a/src/org-setup/call-once-visited.ts b/src/org-setup/call-once-visited.ts
+new file mode 100644
+index 0000000..2f849a5
+--- /dev/null
++++ b/src/org-setup/call-once-visited.ts
+@@ -0,0 +1,52 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { z } from 'zod'
++import { isSafeUrl } from '@/lib/url-utils'
++import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++
++/**
++ * The data of MCP's "URL elicitation required" error (code -32042): pages the person has to visit before the call can run.
++ * The code itself isn't checked, because a gateway can send this data under a code of its own.
++ */
++const pageFirst = z.object({
++  data: z.object({
++    elicitations: z.array(z.object({ mode: z.literal('url'), url: z.string().refine(isSafeUrl) })).min(1),
++  }),
++})
++
++/** Ten minutes: as long as an approval link works. */
++const waitMs = 600_000
++
++type AskToVisit = (page: { url: string; opened: boolean; timeoutMs: number }) => Promise<MiniAppApprovalOutcome>
++
++/**
++ * Run a call. While the server answers that the person has to visit a page first, wait for them to come back and send the
++ * same call again. Only that answer repeats a call: the server has said it did not run. Any other answer or error, a lost
++ * connection included, ends the wait and is the call's result.
++ */
++export const callOnceVisited = async <T>(
++  call: () => PromiseLike<T> | T,
++  ask: AskToVisit,
++  now = Date.now,
++): Promise<T | Exclude<MiniAppApprovalOutcome, 'approved'>> => {
++  const end = now() + waitMs
++  for (let opened = false; ; opened = true) {
++    try {
++      return await call()
++    } catch (error) {
++      const page = pageFirst.safeParse(error).data?.data.elicitations[0]
++      if (!page) {
++        throw error
++      }
++      const outcome = await ask({ url: page.url, opened, timeoutMs: Math.max(0, end - now()) })
++      if (outcome === 'unavailable') {
++        throw error
++      }
++      if (outcome !== 'approved') {
++        return outcome
++      }
++    }
++  }
++}
+diff --git a/src/org-setup/visit-prompt.test.tsx b/src/org-setup/visit-prompt.test.tsx
+new file mode 100644
+index 0000000..43ee478
+--- /dev/null
++++ b/src/org-setup/visit-prompt.test.tsx
+@@ -0,0 +1,83 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { useChatStore, type ChatSession } from '@/chats/chat-store'
++import { requestMiniAppApproval } from '@/mini-apps/mini-app-approval'
++import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
++import { VisitPrompt } from './visit-prompt'
++
++const before = useChatStore.getState()
++beforeEach(() =>
++  useChatStore.setState({
++    sessions: new Map([['chat', { id: 'chat', miniAppApprovalQueue: [] } as unknown as ChatSession]]),
++  }),
++)
++afterEach(() => {
++  cleanup()
++  useChatStore.setState(before)
++})
++
++const queue = () => useChatStore.getState().sessions.get('chat')!.miniAppApprovalQueue
++const open = mock(async () => {})
++/** Shows the first in the queue, as the chat does. */
++const showFirst = () => render(<VisitPrompt pending={queue()[0]} page={queue()[0].page!} open={open} />)
++
++/** One held call, and how it ended. */
++const hold = (name: string, signal?: AbortSignal) => {
++  const ended: MiniAppApprovalOutcome[] = []
++  void requestMiniAppApproval({
++    chatThreadId: 'chat',
++    app: { id: 'tools', name: 'org-tools' },
++    tool: { name, description: name } as Parameters<typeof requestMiniAppApproval>[0]['tool'],
++    args: {},
++    page: { url: `https://tools.example.org/approvals/${name}`, opened: false },
++    signal,
++  }).then((outcome) => ended.push(outcome))
++  return ended
++}
++
++describe('the prompt for a page to visit first', () => {
++  it('names the server and the host, opens the page, and goes on when the person comes back', async () => {
++    const ended = hold('one')
++    showFirst()
++    expect(screen.getByRole('dialog')).toHaveTextContent('org-tools needs you on tools.example.org first')
++
++    act(() => void window.dispatchEvent(new Event('focus')))
++    await act(async () => {})
++    expect(ended).toEqual([])
++
++    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
++    await act(async () => {})
++    expect(open).toHaveBeenCalledWith('https://tools.example.org/approvals/one')
++    act(() => void window.dispatchEvent(new Event('focus')))
++    await act(async () => {})
++    expect(ended).toEqual(['approved'])
++  })
++
++  it('answers only the call on screen when two are held', async () => {
++    const [first, second] = [hold('one'), hold('two')]
++    showFirst()
++    fireEvent.click(screen.getByRole('button', { name: 'Open' }))
++    await act(async () => {})
++    act(() => {
++      window.dispatchEvent(new Event('focus'))
++      window.dispatchEvent(new Event('focus'))
++    })
++    await act(async () => {})
++    expect([first, second]).toEqual([['approved'], []])
++    expect(queue().map(({ tool }) => tool.name)).toEqual(['two'])
++  })
++
++  it('ends the wait on Cancel, and when the answer is stopped', async () => {
++    const stop = new AbortController()
++    const [first, second] = [hold('one'), hold('two', stop.signal)]
++    showFirst()
++    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
++    stop.abort()
++    await act(async () => {})
++    expect([first, second, queue()]).toEqual([['denied'], ['denied'], []])
++  })
++})
+diff --git a/src/org-setup/visit-prompt.tsx b/src/org-setup/visit-prompt.tsx
+new file mode 100644
+index 0000000..0225f61
+--- /dev/null
++++ b/src/org-setup/visit-prompt.tsx
+@@ -0,0 +1,75 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Trans } from '@lingui/react/macro'
++import { ExternalLink } from 'lucide-react'
++import { useEffect, useId, useState } from 'react'
++import type { PendingMiniAppApproval } from '@/chats/chat-store'
++import { Button } from '@/components/ui/button'
++import { openExternalUrl } from '@/lib/open-external-url'
++
++type VisitPromptProps = {
++  pending: PendingMiniAppApproval
++  page: NonNullable<PendingMiniAppApproval['page']>
++  open?: (url: string) => Promise<void>
++}
++
++/** A tool waits until the person has been to a page: to sign in, or to allow the call. Coming back to the window goes on. */
++export const VisitPrompt = ({ pending, page, open = openExternalUrl }: VisitPromptProps) => {
++  const [opened, setOpened] = useState(page.opened)
++  const headingId = useId()
++  const { decide, appName } = pending
++  const { host } = new URL(page.url)
++
++  useEffect(() => {
++    if (!opened) {
++      return
++    }
++    const goOn = () => decide('approved')
++    window.addEventListener('focus', goOn)
++    return () => window.removeEventListener('focus', goOn)
++  }, [opened, decide])
++
++  const visit = async () => {
++    await open(page.url)
++    setOpened(true)
++  }
++
++  return (
++    <div className="rounded-xl border border-border bg-card p-4 my-2" role="dialog" aria-labelledby={headingId}>
++      <div className="flex items-start gap-3">
++        <ExternalLink className="size-[var(--icon-size-sm)] mt-0.5 shrink-0" />
++        <div className="flex-1 min-w-0 space-y-1.5">
++          <p id={headingId} className="text-[length:var(--font-size-body)] font-medium">
++            <Trans>
++              {appName} needs you on {host} first
++            </Trans>
++          </p>
++          <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
++            {opened ? (
++              <Trans>When you are done there, come back here. The answer goes on by itself.</Trans>
++            ) : (
++              <Trans>
++                The page opens in your browser. It asks you to sign in, or to allow what the assistant wants to do.
++              </Trans>
++            )}
++          </p>
++        </div>
++        <div className="flex items-center gap-2 shrink-0">
++          <Button size="sm" variant="ghost" onClick={() => decide('denied')}>
++            <Trans>Cancel</Trans>
++          </Button>
++          <Button size="sm" variant={opened ? 'outline' : 'default'} onClick={visit}>
++            {opened ? <Trans>Open again</Trans> : <Trans>Open</Trans>}
++          </Button>
++          {opened && (
++            <Button size="sm" onClick={() => decide('approved')}>
++              <Trans>Go on</Trans>
++            </Button>
++          )}
++        </div>
++      </div>
++    </div>
++  )
++}

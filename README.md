@@ -23,6 +23,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - It reads only web pages whose address you typed or a search in that chat returned.
 - A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
   lists for that tool. Otherwise the app shows the address first.
+- When one of your organisation's tools needs you to sign in or allow something on a page, the app offers to open it, and the answer
+  goes on once you are back.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A check for a new version that can't get through shows only under Settings.
@@ -69,6 +71,9 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
   `linksTo` lists where links in that server's answers may lead and open with one press: a host, or a host and the start of a
   path, such as `["linear.app", "docs.google.com/document"]`. List only the service's own pages, never a place where a stranger
   can put up a form or a site.
+  One of these servers can send a person to a page before a tool runs. It answers the call with a JSON-RPC error whose
+  `data` is MCP's `{"elicitations": [{"mode": "url", "elicitationId": "…", "url": "…", "message": "…"}]}`, for as long as
+  the call waits for the person. The app repeats the call only after that answer, so send it only when nothing has run.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool
