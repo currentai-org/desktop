@@ -26,19 +26,44 @@ menu = Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs")
 with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments") as key:
     winreg.SetValueEx(key, app.name, 0, winreg.REG_SZ, "--remote-debugging-port=9222")
 
-late = threading.Timer(240, lambda: (print("::error::the app didn't open in four minutes", flush=True), os._exit(1)))
-late.start()
-running = subprocess.Popen([str(app)])
+STATE = r"""
+Get-CimInstance Win32_Process | ? { $_.Name -in 'currentai-desktop.exe', 'msedgewebview2.exe' } |
+  % { "process $($_.ProcessId), started by $($_.ParentProcessId): $($_.Name)" }
+Get-Process | ? MainWindowTitle | % { "window of $($_.ProcessName): $($_.MainWindowTitle)" }
+Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2; StartTime=(Get-Date).AddMinutes(-10)} -ErrorAction Ignore |
+  ? Message -match 'currentai-desktop|msedgewebview2' | % { "event: $($_.Message)" }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$p = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+[System.Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+$p.Save("$PWD\screen.png")
+"""
+
+
+def state():
+    """What Windows itself says of the app: its processes, its window and any crash, with a picture of the whole screen."""
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", STATE], capture_output=True, text=True, timeout=60)
+    print((r.stdout + r.stderr)[:6000], Path("app.log").read_text(errors="replace")[-3000:], sep="\n", flush=True)
+    return r.stdout
+
+
+def too_late():
+    print("::error::no driver reached the app's window in four minutes; what Windows says of the app is above", flush=True)
+    os._exit(1)
+
+
+running = subprocess.Popen([str(app)], stdout=open("app.log", "w"), stderr=subprocess.STDOUT)
+time.sleep(45)
+said = state()  # before any driver, so a crash isn't taken for a driver's trouble
+if running.poll() is not None:
+    sys.exit(f"::error::the app stopped by itself with {running.returncode}")
+threading.Timer(240, too_late).start()
 while True:  # the timer above ends it
-    if running.poll() is not None:
-        print(f"::error::the app stopped by itself with {running.returncode}", flush=True)
-        os._exit(1)
     try:
         socket.create_connection(("127.0.0.1", 9222), 1).close()
         break
     except OSError:
         time.sleep(0.5)
-time.sleep(45)
 options = webdriver.EdgeOptions()
 options.debugger_address = "127.0.0.1:9222"
 d = webdriver.Edge(options=options, service=Service(str(Path(os.environ["EDGEWEBDRIVER"], "msedgedriver.exe"))))
@@ -48,6 +73,8 @@ d.save_screenshot("first-screen.png")
 wrong = []
 if not list(menu.rglob(f"{name}.lnk")):
     wrong.append("the Start menu doesn't show the name")
+if f"window of currentai-desktop: {name}" not in said:
+    wrong.append("Windows shows no window with the name")
 if title != name:
     wrong.append(f"the window's page is called {title!r}")
 if name not in text:

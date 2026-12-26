@@ -125,4 +125,6 @@ jobs:
         if: always()
         with:
           name: first-screen-${{ matrix.system }}
-          path: first-screen.png
+          path: |
+            first-screen.png
+            screen.png
