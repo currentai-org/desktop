@@ -32,6 +32,9 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
+- A tool server that was down is tried again at your next question, and when your sign-in to one has ended, the chat says so and
+  has a button to sign in again.
+- A question keeps three web calls for opening pages, so that searching can't use them all up.
 - A check for a new version that can't get through shows only under Settings.
 
 Each file in `patches/` starts with why it is there and when it can go. The aim is to own as little as possible.

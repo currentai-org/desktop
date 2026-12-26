@@ -1,0 +1,153 @@
+A tool server that couldn't be reached when the app last dialed it is tried again for the next question. Upstream dials only
+when the app starts, when a setting changes or on "Retry connection", so after the organisation's server had restarted, the
+assistant answered without its tools until the person found that button. One that wants a sign-in is left alone. Drop this
+when upstream dials such a server again by itself.
+
+diff --git a/src/chats/use-hydrate-chat-store.ts b/src/chats/use-hydrate-chat-store.ts
+index 25490026..6512c8af 100644
+--- a/src/chats/use-hydrate-chat-store.ts
++++ b/src/chats/use-hydrate-chat-store.ts
+@@ -118,7 +118,7 @@ export const useHydrateChatStore = ({
+ 
+   const [isReady, setIsReady] = useState(false)
+ 
+-  const { getEnabledClients, reconnectClient } = useMCP()
++  const { getClientsForSend, reconnectClient } = useMCP()
+ 
+   const updateThreadTitle = async (messages: ThunderboltUIMessage[], threadId: string) => {
+     const firstUserMessage = messages.find((msg) => msg.role === 'user')
+@@ -237,7 +237,7 @@ export const useHydrateChatStore = ({
+       setCurrentSessionId(id)
+       // Store the provider's getter (not a snapshot) so each send reads the
+       // current connected clients, including any swapped in by a reconnect.
+-      setGetMcpClients(getEnabledClients)
++      setGetMcpClients(getClientsForSend)
+       setReconnectClient(reconnectClient)
+       setModels(models)
+ 
+@@ -368,7 +368,7 @@ export const useHydrateChatStore = ({
+ 
+     // Store the provider's getter (not a snapshot) so each send reads the
+     // current connected clients, including any swapped in by a reconnect.
+-    setGetMcpClients(getEnabledClients)
++    setGetMcpClients(getClientsForSend)
+     setReconnectClient(reconnectClient)
+     setModels(models)
+ 
+diff --git a/src/lib/mcp-provider.test.tsx b/src/lib/mcp-provider.test.tsx
+index 401021ab..004b2ac7 100644
+--- a/src/lib/mcp-provider.test.tsx
++++ b/src/lib/mcp-provider.test.tsx
+@@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
+ import { getClock } from '@/testing-library'
+ import { createElement, type ReactNode } from 'react'
+ import { z } from 'zod'
+-import type { ensureValidMcpOAuthToken } from './mcp-auth/ensure-valid-token'
++import { McpOAuthNeedsReauthError, type ensureValidMcpOAuthToken } from './mcp-auth/ensure-valid-token'
+ import { MCPProvider, useMCP, type MCPClient as ProviderMCPClient } from './mcp-provider'
+ import { resolveMcpAccessToken } from './mcp-client'
+ import { getMcpClientEndpoint } from './mcp-client-identity'
+@@ -490,6 +490,63 @@ describe('MCPProvider reconnect', () => {
+     }
+   })
+ 
++  it('dials a server that was down again for the next question, and gives that question its tools', async () => {
++    const tool = { description: 'A tool', inputSchema: z.object({}) }
++    const back = Object.assign(fakeClient(), { tools: async () => ({ search: tool }) })
++    let up = false
++    let dials = 0
++    const { result } = renderProvider(async () => {
++      dials++
++      if (!up) {
++        throw new Error('Failed to fetch')
++      }
++      return back
++    })
++    const error = spyOn(console, 'error').mockImplementation(() => {})
++    try {
++      await act(async () => {
++        await result.current.addServer(server)
++      })
++      expect(result.current.getEnabledClients()).toEqual([])
++      expect(dials).toBe(1)
++
++      up = true
++      await act(async () => {
++        const clients = result.current.getClientsForSend()
++        expect(clients).toEqual([expect.objectContaining({ id: server.id, connecting: expect.any(Promise) })])
++        expect((await mergeMcpTools({}, clients, result.current.reconnectClient)).toolset).toEqual({
++          server_1_search: tool,
++        })
++      })
++      expect(result.current.servers[0]).toMatchObject({ isConnected: true, client: back, error: null })
++      expect(result.current.getClientsForSend()).toEqual([expect.objectContaining({ client: back })])
++      expect(dials).toBe(2)
++    } finally {
++      error.mockRestore()
++    }
++  })
++
++  it.each([
++    ['refuses the sign-in', Object.assign(new Error('no'), { status: 401 })],
++    ['needs a new sign-in', new McpOAuthNeedsReauthError(server.id)],
++  ])('leaves a server alone that %s', async (_, refusal) => {
++    let dials = 0
++    const { result } = renderProvider(async () => {
++      dials++
++      throw refusal
++    })
++    const quiet = [spyOn(console, 'error'), spyOn(console, 'warn')].map((spy) => spy.mockImplementation(() => {}))
++    try {
++      await act(async () => {
++        await result.current.addServer(server)
++      })
++      expect(result.current.getClientsForSend()).toEqual([])
++      expect(dials).toBe(1)
++    } finally {
++      quiet.forEach((spy) => spy.mockRestore())
++    }
++  })
++
+   it('fails a reconnect that never settles, so later sends stop waiting on it', async () => {
+     const late = fakeClient()
+     const gate = deferred<void>()
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index 5e47d806..4b4252f6 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -63,6 +63,8 @@ type NamedMCPClient = { id: string; name: string; url: string } & (
+ type MCPContextType = {
+   servers: MCPServerConnection[]
+   getEnabledClients: () => NamedMCPClient[]
++  /** The same for a question about to be sent, which also tries again a server that couldn't be reached last time. */
++  getClientsForSend: () => NamedMCPClient[]
+   /** The servers as of now, past any commit React hasn't rendered yet: for code that awaits between reads. */
+   getServers: () => MCPServerConnection[]
+   reconnectServer: (serverId: string) => Promise<MCPClient | null>
+@@ -472,6 +474,18 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+       return server.isConnected && server.client ? [{ ...identity, client: server.client }] : []
+     })
+ 
++  // A server that was down when the app last dialed it has no client, and nothing else dials it again. One that wants a
++  // sign-in is left alone: only the person can give it one.
++  const getClientsForSend = (): NamedMCPClient[] => {
++    serversRef.current
++      .filter(({ id, enabled, isConnected, error }) => {
++        const signInNeeded = isUnauthorizedError(error) || error?.name === 'McpOAuthNeedsReauthError'
++        return enabled && !isConnected && error && !signInNeeded && !connectsInFlight.current.has(id)
++      })
++      .forEach(({ id }) => void reconnectServer(id))
++    return getEnabledClients()
++  }
++
+   // Cleanup on unmount
+   useEffect(() => {
+     const clientsRef = clientRefs
+@@ -495,6 +509,7 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+       value={{
+         servers,
+         getEnabledClients,
++        getClientsForSend,
+         getServers: () => serversRef.current,
+         reconnectServer,
+         redialServer,
