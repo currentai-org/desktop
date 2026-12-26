@@ -47,6 +47,10 @@ jobs:
           release=$tag-$number needed=true
           releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName --jq '.[].tagName')
           if [ "$GITHUB_EVENT_NAME" != pull_request ] && grep -qxF "$release" <<< "$releases"; then needed=false; fi
+          if [ ! -e update.pub ]; then
+            echo "::notice::no build yet: this repository has no update key (README, \"The update key\")"
+            needed=false
+          fi
           { echo "tag=$tag"; echo "version=${tag#v}+$number"; echo "release=$release"; echo "needed=$needed"; } >> "$GITHUB_OUTPUT"
           echo "Thunderbolt $tag, our build $release, needed: $needed" | tee -a "$GITHUB_STEP_SUMMARY"
 
