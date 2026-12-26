@@ -1,6 +1,5 @@
 The app reads a web page only when the person wrote its address or a search returned it in this chat, and tells the model
-that the page's text is untrusted. Otherwise text planted in a page could make the model send the chat to an address of its
-choice. A site may still redirect to another page. Drop this when upstream limits page reading the same way.
+that the page's text is untrusted. Drop this when upstream limits page reading the same way.
 
 diff --git a/src/integrations/thunderbolt-pro/known-addresses.test.ts b/src/integrations/thunderbolt-pro/known-addresses.test.ts
 new file mode 100644

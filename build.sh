@@ -11,7 +11,8 @@ jq --arg version "$version" --arg key "$key" --arg url "$UPDATE_URL" --arg name 
     version: $version,
     app: { windows: (.app.windows | map(.title = $name)) },
     bundle: { targets: ["deb", "appimage"], createUpdaterArtifacts: false, publisher: "Current AI",
-              shortDescription: $name, linux: { deb: { desktopTemplate: "our.desktop" } } },
+              shortDescription: $name, longDescription: "An AI assistant for organisations. It is a changed build of Thunderbolt.",
+              linux: { deb: { desktopTemplate: "our.desktop" } } },
     plugins: { updater: { pubkey: $key, endpoints: [$url], requireSignedVersion: true,
                           dangerousInsecureTransportProtocol: ($url | startswith("http://")) } } }
   ' src-tauri/tauri.linux.conf.json > our-tauri.json

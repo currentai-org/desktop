@@ -18,6 +18,9 @@ done
 [ "$failed" = 0 ] || exit 1
 grep -rlE "@APP_(NAME|REPO)@" index.html src src-tauri/src | xargs sed -i "s|@APP_NAME@|$name|g; s|@APP_REPO@|$repo|g"
 
+# The package takes its maintainer from here. It has to be us: Thunderbolt's author should get no mail about this app.
+sed -i 's|^authors = .*|authors = ["Current AI"]|' src-tauri/Cargo.toml
+
 # The app's own texts name it in every language. Texts about Thunderbolt's command line, servers, accounts and
 # search keep its name: those are still Thunderbolt's.
 NAME=$name perl -i -pe '
@@ -28,5 +31,5 @@ NAME=$name perl -i -pe '
 cp "$here/brand/icon.svg" src/assets/logo.svg
 cp "$here/brand/icon.svg" public/favicon.svg
 cp "$here/brand/icon.svg" src-tauri/our-icon.svg
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Categories={{categories}}' 'Exec={{exec}}' 'StartupWMClass={{exec}}' \
+printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Categories=Utility;' 'Exec={{exec}}' 'StartupWMClass={{exec}}' \
   'Icon={{icon}}' "Name=$name" 'Terminal=false' > src-tauri/our.desktop

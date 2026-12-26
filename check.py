@@ -46,7 +46,11 @@ d.save_screenshot("first-screen.png")
 subprocess.run(["sudo", "pkill", "-x", "tcpdump"])
 asked = Path("dns.txt").read_text()
 
+maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
+
 wrong = []
+if maintainer != "Current AI":
+    wrong.append(f"the package names {maintainer} as its maintainer")
 if f"Name={name}\n" not in entry:
     wrong.append("the menu entry doesn't show the name")
 if title != name:
