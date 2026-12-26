@@ -1,0 +1,289 @@
+A question asked without /search or /research gets five web calls, and searches and page reads share them. A model that
+searches five times could no longer open the page it had found, and answered from the snippets. Three more calls are now
+kept for opening pages, which a search can't use, on top of each kind of question's own limit. When the searches are spent
+the model is told so and may open a page; after six refused searches, or the third page, the web is closed for that
+question as before. Which pages may be read doesn't change. Drop this when upstream counts page reads apart from searches.
+
+diff --git a/src/ai/web-tool-budget.test.ts b/src/ai/web-tool-budget.test.ts
+index b7dc357..2ec3e42 100644
+--- a/src/ai/web-tool-budget.test.ts
++++ b/src/ai/web-tool-budget.test.ts
+@@ -7,7 +7,9 @@ import {
+   budgetExhaustedResult,
+   createWebToolBudget,
+   normalizeWebToolKey,
++  pagesKeptForReading,
+   resolveWebBudgetPromotion,
++  searchesSpentMessage,
+   webToolCaps,
+   type WebToolIntent,
+ } from './web-tool-budget'
+@@ -54,6 +56,44 @@ describe('createWebToolBudget', () => {
+   })
+ })
+ 
++describe('pages kept for reading', () => {
++  const spent = async () => {
++    const budget = createWebToolBudget('auto', true, 'answer now', [], pagesKeptForReading)
++    for (let call = 0; call < webToolCaps.auto; call++) {
++      await budget.execute('search', { query: String(call) }, async () => call)
++    }
++    return budget
++  }
++  const search = (budget: Awaited<ReturnType<typeof spent>>, query: string) =>
++    budget.execute('search', { query }, async () => 'found')
++  const open = (budget: Awaited<ReturnType<typeof spent>>, page: number) =>
++    budget.execute('fetch_content', { url: `https://page.test/${page}` }, async () => 'read')
++
++  it('opens a page after the searches are spent, refuses another search, and ends after the last page', async () => {
++    const budget = await spent()
++    expect(await search(budget, 'one more')).toEqual({ status: 'budget_exhausted', message: searchesSpentMessage })
++    expect(budget.probe.isExhausted).toBe(false)
++    for (let page = 0; page < pagesKeptForReading; page++) {
++      expect(budget.pagesLeft()).toBe(pagesKeptForReading - page)
++      expect(await open(budget, page)).toBe('read')
++    }
++    expect(budget.probe.isExhausted).toBe(true)
++    expect(await open(budget, 99)).toEqual({ status: 'budget_exhausted', message: 'answer now' })
++  })
++
++  it('ends when the model only asks for more searches, and research opens it again', async () => {
++    const budget = await spent()
++    for (let call = 0; call <= webToolCaps.auto; call++) {
++      await search(budget, `refused ${call}`)
++    }
++    expect(budget.probe.isExhausted).toBe(true)
++    expect(await open(budget, 1)).toEqual({ status: 'budget_exhausted', message: 'answer now' })
++    budget.promote('research')
++    expect(budget.probe.isExhausted).toBe(false)
++    expect(await search(budget, 'after research')).toBe('found')
++  })
++})
++
+ describe('normalizeWebToolKey', () => {
+   it('normalizes search query casing and whitespace while retaining other params', () => {
+     expect(normalizeWebToolKey('search', { query: ' Foo  Bar ', limit: 3 })).toBe(
+diff --git a/src/ai/web-tool-budget.ts b/src/ai/web-tool-budget.ts
+index 5d1ad5c..2c8a4c2 100644
+--- a/src/ai/web-tool-budget.ts
++++ b/src/ai/web-tool-budget.ts
+@@ -13,6 +13,9 @@ export const webToolCaps: Record<WebToolIntent, number> = {
+   research: 30,
+ }
+ 
++/** Page reads a chat's question keeps for itself: searches can't spend them. */
++export const pagesKeptForReading = 3
++
+ export type WebToolBudgetProbe = {
+   readonly isExhausted: boolean
+   readonly exhaustedAttempts: number
+@@ -23,6 +26,8 @@ export type WebToolBudget = {
+   readonly cap: number
+   readonly consumed: number
+   readonly promoted: boolean
++  /** Pages that can still be opened once no search is left. */
++  pagesLeft: () => number
+   promote: (intent: WebToolIntent) => void
+   execute: (toolName: string, input: unknown, run: () => Promise<unknown>) => Promise<unknown>
+   probe: WebToolBudgetProbe
+@@ -58,14 +63,21 @@ export const createWebToolBudget = (
+   ),
+   exhaustedMessage?: string,
+   priorSources: readonly SourceMetadata[] = [],
++  pagesOnTop = 0,
+ ): WebToolBudget => {
+   let cap = webToolCaps[intent]
+   let consumed = 0
+   let exhaustedAttempts = 0
++  let refusedSinceCap = 0
+   const dedupe = new Map<string, Promise<unknown>>()
+ 
+-  const tryConsume = (): boolean => {
+-    if (consumed >= cap) {
++  const pagesLeft = (): number => Math.min(pagesOnTop, Math.max(0, cap + pagesOnTop - consumed))
++  // A model that keeps asking for searches it can't have is stopped too, so that a question always ends.
++  const isExhausted = (): boolean => consumed >= cap && (pagesLeft() === 0 || refusedSinceCap > webToolCaps.auto)
++
++  const tryConsume = (toolName: string): boolean => {
++    if (consumed >= cap && (toolName === 'search' || isExhausted())) {
++      refusedSinceCap++
+       exhaustedAttempts++
+       return false
+     }
+@@ -85,9 +97,11 @@ export const createWebToolBudget = (
+     get promoted() {
+       return cap !== webToolCaps[intent]
+     },
++    pagesLeft,
+     promote: (nextIntent) => {
+       if (promotionEnabled && intent === 'auto' && nextIntent === 'research') {
+         cap = webToolCaps[nextIntent]
++        refusedSinceCap = 0
+       }
+     },
+     sourceCollector: [],
+@@ -98,8 +112,8 @@ export const createWebToolBudget = (
+       if (cached) {
+         return cached
+       }
+-      if (!tryConsume()) {
+-        return Promise.resolve(budgetExhaustedResult(exhaustedMessage))
++      if (!tryConsume(toolName)) {
++        return Promise.resolve(budgetExhaustedResult(isExhausted() ? exhaustedMessage : searchesSpentMessage))
+       }
+       const result = run()
+       dedupe.set(key, result)
+@@ -108,7 +122,7 @@ export const createWebToolBudget = (
+     },
+     probe: {
+       get isExhausted() {
+-        return consumed >= cap
++        return isExhausted()
+       },
+       get exhaustedAttempts() {
+         return exhaustedAttempts
+@@ -139,6 +153,10 @@ export const normalizeWebToolKey = (toolName: string, input: unknown): string =>
+   return toolCallKey(toolName, { ...params, url: normalizeUrl(params.url as string) })
+ }
+ 
++/** Said while no search is left and a page can still be opened. */
++export const searchesSpentMessage =
++  'No searches left this turn. If the results do not settle the question and fetch_content is available, open the page most likely to; otherwise answer now.'
++
+ /** Return the structured result used when a turn's web-tool budget is spent. */
+ export const budgetExhaustedResult = (
+   message = 'Per-turn web tool budget reached. Answer now from the results already gathered.',
+diff --git a/src/chats/chat-instance.test.ts b/src/chats/chat-instance.test.ts
+index 99b41dd..1712d29 100644
+--- a/src/chats/chat-instance.test.ts
++++ b/src/chats/chat-instance.test.ts
+@@ -10,7 +10,7 @@
+ 
+ import { ContextWindowTooSmallError } from '@shared/agent-core/compaction-errors'
+ import { createTurnBudget, maxRequestsPerTurn, type TurnBudget } from '@/ai/retry-budget'
+-import { webToolCaps } from '@/ai/web-tool-budget'
++import { pagesKeptForReading, webToolCaps } from '@/ai/web-tool-budget'
+ import { createTurnTelemetry, type TurnTelemetryPayload } from '@/ai/turn-telemetry'
+ import { setDebugTranscriptCaptureEnabled } from '@/debug-transcript/recorder'
+ import { builtInAgent } from '@/defaults/agents'
+@@ -555,6 +555,9 @@ describe('createAgentRoutingFetch — connection status', () => {
+         for (let call = 0; call < cap; call++) {
+           await budget.execute('search', { query: String(call) }, async () => call)
+         }
++        for (let page = 0; page < pagesKeptForReading; page++) {
++          await budget.execute('fetch_content', { url: `https://page.test/${page}` }, async () => page)
++        }
+         const denial = await budget.execute('search', { query: 'denied' }, async () => 'must not execute')
+         return Response.json({
+           intent: budget.intent,
+@@ -2075,6 +2078,9 @@ const createWebRetryChat = (webCalls: number, errorText = '503: temporarily unav
+         for (let call = 0; call < webCalls; call++) {
+           await budget.execute('search', { query: `query ${call}` }, async () => ({ title: `source ${call}` }))
+         }
++        for (let page = 0; webCalls === webToolCaps.auto && page < pagesKeptForReading; page++) {
++          await budget.execute('fetch_content', { url: `https://page.test/${page}` }, async () => 'page')
++        }
+       }
+       const chunks = [
+         { type: 'start', messageId: `attempt-${attempts.length}` },
+@@ -2283,6 +2289,10 @@ describe('logical-turn web retry state through the SDK', () => {
+       for (let call = 1; call < webToolCaps.auto; call++) {
+         await attempts[1]!.execute('search', { query: `remaining ${call}` }, async () => 'source')
+       }
++      for (let page = 0; page < pagesKeptForReading; page++) {
++        expect(attempts[1]!.probe.isExhausted).toBe(false)
++        await attempts[1]!.execute('fetch_content', { url: `https://page.test/${page}` }, async () => 'page')
++      }
+       expect(attempts[1]!.probe.isExhausted).toBe(true)
+       await instance.sendMessage({ text: 'A new question' })
+       expect(attempts[2]).not.toBe(attempts[0])
+diff --git a/src/chats/chat-instance.ts b/src/chats/chat-instance.ts
+index 645b475..9991f3b 100644
+--- a/src/chats/chat-instance.ts
++++ b/src/chats/chat-instance.ts
+@@ -20,7 +20,7 @@ import {
+   type TurnBudget,
+ } from '@/ai/retry-budget'
+ import { createTurnTelemetry as defaultCreateTurnTelemetry, type TurnTelemetry } from '@/ai/turn-telemetry'
+-import { createWebToolBudget, type WebToolBudget } from '@/ai/web-tool-budget'
++import { createWebToolBudget, pagesKeptForReading, type WebToolBudget } from '@/ai/web-tool-budget'
+ import { resolveWebToolIntent, webBudgetExhaustedMessage } from '@/ai/turn-web-budget'
+ import { updateChatThread as defaultUpdateChatThread } from '@/dal/chat-threads'
+ import { getAllSkills as defaultGetAllSkills, getAvailableModels as defaultGetAvailableModels } from '@/dal'
+@@ -348,6 +348,7 @@ export const createAgentRoutingFetch = (
+       undefined,
+       webBudgetExhaustedMessage,
+       collectThreadSources(messages),
++      pagesKeptForReading,
+     )
+     routingState.webToolBudgetState = { key, budget }
+     return budget
+diff --git a/src/lib/tools.test.ts b/src/lib/tools.test.ts
+index a7dc89d..073de35 100644
+--- a/src/lib/tools.test.ts
++++ b/src/lib/tools.test.ts
+@@ -21,7 +21,7 @@ import type { ToolCallOptions } from 'ai'
+ import { z } from 'zod'
+ import type { HttpClient } from '@/contexts'
+ import type { ToolConfig } from '@/types'
+-import { createWebToolBudget, webToolCaps } from '@/ai/web-tool-budget'
++import { createWebToolBudget, searchesSpentMessage, webToolCaps } from '@/ai/web-tool-budget'
+ import {
+   createTool,
+   createToolset,
+@@ -285,6 +285,19 @@ test('web results expose live remaining calls through the real Pi bridge without
+   expect(budget.consumed).toBe(webToolCaps.auto)
+ })
+ 
++test('the last search says how many pages can still be opened', async () => {
++  const budget = createWebToolBudget('auto', true, undefined, [], 3)
++  const { config } = makeConfig({ name: 'search', execute: async () => [] })
++  const [web] = await toPiAgentTools(createToolset([config], undefined, budget))
++  for (let call = 1; call < webToolCaps.auto; call++) {
++    await web.execute(`call-${call}`, { query: `query ${call}` })
++  }
++  expect((await web.execute('last', { query: 'last' })).content).toContainEqual({
++    type: 'text',
++    text: `Page reads remaining this turn: 3. ${searchesSpentMessage}`,
++  })
++})
++
+ describe('selected connection discovery', () => {
+   beforeAll(setupTestDatabase)
+   afterAll(teardownTestDatabase)
+diff --git a/src/lib/tools.ts b/src/lib/tools.ts
+index d41e5f2..4c1dd34 100644
+--- a/src/lib/tools.ts
++++ b/src/lib/tools.ts
+@@ -22,7 +22,7 @@ import type { ReadWorkspaceFile } from '@/office/script-inputs'
+ import { loadThreadFiles } from '@/office/thread-files'
+ import { useSearchProviderStore } from '@/stores/search-provider-store'
+ import { toolCallKey } from '@/lib/stable-stringify'
+-import type { WebToolBudget } from '@/ai/web-tool-budget'
++import { searchesSpentMessage, type WebToolBudget } from '@/ai/web-tool-budget'
+ import type { ToolConfig } from '@/types'
+ import type { SourceMetadata } from '@/types/source'
+ import { tool, type Tool, type UIMessage } from 'ai'
+@@ -189,6 +189,13 @@ const dedupedExecute =
+     return result
+   }
+ 
++const webCallsLeft = ({ cap, consumed, pagesLeft, probe }: WebToolBudget): string => {
++  if (consumed >= cap && !probe.isExhausted) {
++    return `Page reads remaining this turn: ${pagesLeft()}. ${searchesSpentMessage}`
++  }
++  return `Web calls remaining this turn: ${Math.max(0, cap - consumed)}.${probe.isExhausted ? ' Synthesize now from the available evidence; do not call web tools again.' : ''}`
++}
++
+ const budgetedWebExecute =
+   (config: ToolConfig, webToolBudget: WebToolBudget, execute: (input: unknown) => Promise<unknown>) =>
+   (input: unknown): Promise<unknown> =>
+@@ -213,7 +220,7 @@ export const createTool = (config: ToolConfig, cache?: ToolCallCache, webToolBud
+               { type: 'text', text: JSON.stringify(output) },
+               {
+                 type: 'text',
+-                text: `Web calls remaining this turn: ${Math.max(0, webToolBudget.cap - webToolBudget.consumed)}.${webToolBudget.probe.isExhausted ? ' Synthesize now from the available evidence; do not call web tools again.' : ''}`,
++                text: webCallsLeft(webToolBudget),
+               },
+             ],
+           })
