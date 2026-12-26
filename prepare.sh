@@ -21,6 +21,9 @@ grep -rlE "@APP_(NAME|REPO)@" index.html src src-tauri/src | xargs sed -i "s|@AP
 # The package takes its maintainer from here. It has to be us: Thunderbolt's author should get no mail about this app.
 sed -i 's|^authors = .*|authors = ["Current AI"]|' src-tauri/Cargo.toml
 
+# The page the browser ends on after a sign-in.
+sed -i "s|Thunderbolt|$name|g" src-tauri/src/oauth_complete.html
+
 # The app's own texts name it in every language. Texts about Thunderbolt's command line, servers, accounts and
 # search keep its name: those are still Thunderbolt's.
 NAME=$name perl -i -pe '
