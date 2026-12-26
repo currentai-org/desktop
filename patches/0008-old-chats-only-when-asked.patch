@@ -1,0 +1,17 @@
+The app looks in a person's old chats when they mention those, not whenever they ask about a decision. A question like
+"What did we decide about the leaflet?" went to old chats and never to the organisation's notes. Drop this when upstream's
+description no longer claims decisions.
+
+diff --git a/src/session-history/tools.ts b/src/session-history/tools.ts
+index 94be5e3..86d5a4e 100644
+--- a/src/session-history/tools.ts
++++ b/src/session-history/tools.ts
+@@ -276,7 +276,7 @@ export const createSessionHistoryTools = (context: SessionHistoryContext) => {
+   return {
+     search_sessions: tool({
+       description:
+-        'Search the user’s other saved conversations when they refer to earlier chats, previous decisions, or information missing from this chat. This is local KEYWORD search, not the web. Prefer distinctive words; retry synonyms after no matches. Results give session and message IDs for read_session, and a url to link to the source chat. Do not search for generic questions already answerable here.',
++        'Search the user’s other saved conversations when they refer to earlier chats with you. This is local KEYWORD search, not the web. Prefer distinctive words; retry synonyms after no matches. Results give session and message IDs for read_session, and a url to link to the source chat. Do not search for generic questions already answerable here.',
+       inputSchema: searchInput,
+       execute: (input, options) =>
+         execute(
