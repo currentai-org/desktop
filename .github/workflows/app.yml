@@ -174,7 +174,10 @@ jobs:
           ./sign.sh app "$VERSION" "$RUNNER_TEMP/update.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE"
           rm "$RUNNER_TEMP/update.key"
           for f in app/*.deb app/*.AppImage; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
-          printf '%s\n' "Thunderbolt $TAG with this repository's patches at $GITHUB_SHA." \
+          printf '%s\n' "**Ubuntu or Debian:** take \`currentai-desktop.deb\`." "" \
+            "**Another Linux:** take \`currentai-desktop.AppImage\`, make it executable and open it." "" \
+            "[How to install and set it up](https://github.com/$GITHUB_REPOSITORY#install). The app uses the other files to update itself." "" \
+            "Thunderbolt $TAG with this repository's patches at $GITHUB_SHA." \
             "Source: https://github.com/thunderbird/thunderbolt/tree/$TAG and \`prepare.sh\` here." > notes.md
           gh release create "$RELEASE" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
