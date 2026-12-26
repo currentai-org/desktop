@@ -17,6 +17,9 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - Help and privacy links lead here.
 - It sets itself up. On its first screen you type your organisation's address and sign in, and your models, tools and
   skills are there. Without an organisation, you set it up yourself, as in Thunderbolt.
+- Before a connected tool server changes anything, the app shows what it would send and asks you.
+- It opens only web pages whose address you typed or a search in that chat returned.
+- An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 
 Each file in `patches/` starts with why it is there and when it can go. The aim is to own as little as possible.
 

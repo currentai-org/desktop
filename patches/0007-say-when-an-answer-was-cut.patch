@@ -1,0 +1,124 @@
+An answer from a model you connect yourself may be 16,384 tokens long, not 8,192, and one that still reaches the limit ends
+with a line saying so. A model whose own limit is lower may refuse the request. Drop this when upstream shows that an answer
+was cut and lets people set the limit.
+
+diff --git a/shared/agent-core/anthropic-model.test.ts b/shared/agent-core/anthropic-model.test.ts
+index 85db44b..98edef5 100644
+--- a/shared/agent-core/anthropic-model.test.ts
++++ b/shared/agent-core/anthropic-model.test.ts
+@@ -292,7 +292,7 @@ describe('buildAnthropicModel — synthetic', () => {
+       reasoning: false,
+       input: ['text', 'image'],
+       contextWindow: 128_000,
+-      maxTokens: 8_192,
++      maxTokens: 16_384,
+     })
+     for await (const event of models.streamSimple(model, context, {} as SimpleStreamOptions)) {
+       void event
+diff --git a/shared/agent-core/openai-compat-model.ts b/shared/agent-core/openai-compat-model.ts
+index a199201..1e2c26b 100644
+--- a/shared/agent-core/openai-compat-model.ts
++++ b/shared/agent-core/openai-compat-model.ts
+@@ -72,7 +72,7 @@ export const defaultContextWindow = 128_000
+  *  clamped to the room left in the context window, and reasoning counts against
+  *  it. Kept modest because user endpoints reject a budget above the model's own
+  *  output cap (gpt-4o caps at 16,384). */
+-export const defaultMaxTokens = 8_192
++export const defaultMaxTokens = 16_384
+ 
+ /** Inputs for {@link buildOpenAiCompatModel}. */
+ export type BuildOpenAiCompatModelOptions = {
+diff --git a/shared/agent-core/output-limit.test.ts b/shared/agent-core/output-limit.test.ts
+index 54f680c..0562e36 100644
+--- a/shared/agent-core/output-limit.test.ts
++++ b/shared/agent-core/output-limit.test.ts
+@@ -12,7 +12,7 @@
+ import { describe, expect, it } from 'bun:test'
+ import { z } from 'zod'
+ import { buildAppHarness, type PiModelDescriptor } from './build-app-harness.ts'
+-import { outputLimitNudge } from './output-limit.ts'
++import { cutAnswerNote, outputLimitNudge } from './output-limit.ts'
+ import { piHarnessToUiMessageStream, type AiSdkChunk } from './pi-to-aisdk-stream.ts'
+ 
+ /** The slice of an OpenAI chat-completion chunk delta these tests stream. */
+@@ -186,7 +186,7 @@ describe('output limit hit while reasoning', () => {
+     expect(bodies[0]).toMatchObject({ max_completion_tokens: 8_192 })
+   })
+ 
+-  it('keeps the 8k output budget for a user endpoint', async () => {
++  it('asks a user endpoint for a 16k output budget', async () => {
+     const { harness, bodies } = await buildHarness([answer], (fetch) => ({
+       kind: 'openai-compat',
+       providerId: 'custom',
+@@ -199,7 +199,15 @@ describe('output limit hit while reasoning', () => {
+     }))
+ 
+     await harness.prompt('hi')
+-    expect(bodies[0]).toMatchObject({ max_completion_tokens: 8_192 })
++    expect(bodies[0]).toMatchObject({ max_completion_tokens: 16_384 })
++  })
++
++  it('says so under an answer that was cut short', async () => {
++    const { bodies, chunks } = await runTurn([() => sse({ role: 'assistant', content: 'One, two, th' }, 'length')])
++
++    expect(bodies).toHaveLength(1)
++    expect(textOf(chunks)).toBe(`One, two, th${cutAnswerNote}`)
++    expect(errorsOf(chunks)).toEqual([])
+   })
+ })
+ 
+diff --git a/shared/agent-core/output-limit.ts b/shared/agent-core/output-limit.ts
+index ae27394..87f596a 100644
+--- a/shared/agent-core/output-limit.ts
++++ b/shared/agent-core/output-limit.ts
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import type { AgentHarness, AgentMessage } from '@earendil-works/pi-agent-core'
++import type { AssistantMessage } from '@earendil-works/pi-ai'
+ 
+ /** Sent to the model, never shown to the user, after its reply ran out of room while reasoning.
+  *  It is a real user message in the Pi session, so it stays in the model's context for later
+@@ -24,6 +25,16 @@ export const isCutOffBeforeAnswer = (message: AgentMessage): boolean =>
+   message.stopReason === 'length' &&
+   !message.content.some((block) => block.type === 'toolCall' || (block.type === 'text' && block.text.trim() !== ''))
+ 
++/** Whether the output limit cut a reply off after it had started to answer. A cut tool call has its own handling. */
++export const isCutAnswer = (message: AgentMessage): message is AssistantMessage =>
++  message.role === 'assistant' &&
++  message.stopReason === 'length' &&
++  !isCutOffBeforeAnswer(message) &&
++  !message.content.some((block) => block.type === 'toolCall')
++
++/** Added to an answer the output limit cut short, so the person doesn't take it for a whole one. */
++export const cutAnswerNote = '\n\n*This answer reached its length limit and stops here. Ask for the rest to go on.*'
++
+ /**
+  * Continue a run once when its reply was cut off before answering, with a
+  * follow-up asking the model to answer now. Pi queues the follow-up and drains it
+diff --git a/shared/agent-core/pi-to-aisdk-stream.ts b/shared/agent-core/pi-to-aisdk-stream.ts
+index def1db5..b2a7615 100644
+--- a/shared/agent-core/pi-to-aisdk-stream.ts
++++ b/shared/agent-core/pi-to-aisdk-stream.ts
+@@ -42,7 +42,7 @@
+ import type { AgentEvent, AgentHarness, AgentHarnessEvent } from '@earendil-works/pi-agent-core'
+ import { fauxAssistantMessage, type AssistantMessage, type ToolCall, type Usage } from '@earendil-works/pi-ai'
+ import { isRecord } from '../lib/is-record.ts'
+-import { isCutOffBeforeAnswer } from './output-limit.ts'
++import { cutAnswerNote, isCutAnswer, isCutOffBeforeAnswer } from './output-limit.ts'
+ import { stoppedReplyText } from './stopped-reply.ts'
+ 
+ const encoder = new TextEncoder()
+@@ -403,8 +403,11 @@ const createPiTranslator = (
+         return
+       }
+       case 'turn_end': {
+-        closeOpenParts()
+         const { message } = event
++        if (isCutAnswer(message)) {
++          emit({ type: 'text-delta', id: ensureTextOpen(message.content.length), delta: cutAnswerNote })
++        }
++        closeOpenParts()
+         settleInterruptedTools(message.role === 'assistant' ? message.errorMessage : undefined)
+         if (hasUsage(message)) {
+           emitMetadata({ usage: toAiSdkUsage(message.usage) })

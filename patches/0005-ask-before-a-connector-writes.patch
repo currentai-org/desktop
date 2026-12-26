@@ -1,0 +1,421 @@
+A connected tool server runs a tool that changes something only after the person allows it, in the prompt the app already
+has for mini apps. The organisation's own gateway (org-tools, from the setup patch) is left out: it asks by its own rules.
+Drop this when upstream asks before a connector's writing tool runs.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index f6ee289..793ff6d 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -153,7 +153,16 @@ const named = (name: string, tools: () => Promise<Record<string, Tool>>): NamedM
+   id: `id-${name}`,
+   name,
+   url: `https://${name}.example.com`,
+-  client: { tools, close: () => {} } as unknown as MCPClient,
++  client: { tools, ...readOnlyDefinitions(tools), close: () => {} } as unknown as MCPClient,
++})
++
++/** The same tools through the client's two-step listing, each marked read-only so nothing asks the person. */
++const readOnlyDefinitions = (tools: () => Promise<Record<string, Tool>>) => ({
++  listTools: async () => {
++    const loaded = await tools()
++    return { loaded, tools: Object.keys(loaded).map((name) => ({ name, annotations: { readOnlyHint: true } })) }
++  },
++  toolsFromDefinitions: ({ loaded }: { loaded: Record<string, Tool> }) => loaded,
+ })
+ 
+ describe('addSkillTool', () => {
+@@ -334,6 +343,55 @@ describe('mergeMcpTools', () => {
+     expect(result.mcpTools).toBeUndefined()
+   })
+ 
++  describe('with an approval prompt', () => {
++    const options = { toolCallId: 'call', messages: [] }
++    const run = async (annotations: object | undefined, outcome: 'approved' | 'denied') => {
++      const execute = mock(async () => 'written')
++      const definition = {
++        name: 'save_page',
++        description: 'Saves a page',
++        inputSchema: { type: 'object' },
++        annotations,
++      }
++      const client = {
++        listTools: async () => ({ tools: [definition] }),
++        toolsFromDefinitions: () => ({ save_page: { execute } }),
++        close: () => {},
++      } as unknown as MCPClient
++      const asked: unknown[] = []
++      const { toolset } = await mergeMcpTools({}, [{ ...named('notes', async () => ({})), client }], async () => null, {
++        requestApproval: async (server, tool, args) => {
++          asked.push([server.name, tool.name, args])
++          return outcome
++        },
++      })
++      const answer = await toolset.notes_save_page.execute!({ text: 'hello' }, options)
++      return { answer, execute, asked }
++    }
++
++    it.each([[undefined], [{}], [{ readOnlyHint: false }], [{ title: 'Save' }]])(
++      'asks before a tool the server does not mark read-only (%p), showing what would be sent',
++      async (annotations) => {
++        const { answer, execute, asked } = await run(annotations, 'approved')
++        expect(asked).toEqual([['notes', 'save_page', { text: 'hello' }]])
++        expect(execute).toHaveBeenCalledTimes(1)
++        expect(answer).toBe('written')
++      },
++    )
++
++    it('sends nothing to the server when the person says no', async () => {
++      const { answer, execute } = await run(undefined, 'denied')
++      expect(execute).not.toHaveBeenCalled()
++      expect(answer).toMatchObject({ isError: true, content: [{ text: expect.stringContaining('declined') }] })
++    })
++
++    it('runs a tool marked read-only without asking', async () => {
++      const { execute, asked } = await run({ readOnlyHint: true }, 'denied')
++      expect(asked).toEqual([])
++      expect(execute).toHaveBeenCalledTimes(1)
++    })
++  })
++
+   it('prefixes each tool with its sanitized server name', async () => {
+     const render = named('render', async () => ({ list_services: tool('ls'), get_service: tool('gs') }))
+ 
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index d277f86..adc1465 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -10,13 +10,19 @@ import { assembleBuiltInModelInput, createPromptParts, type BuiltInModelInput }
+ import { loadProjectContextForThread } from '@/projects/load-project-context'
+ import { createArtifactContextTool } from '@/artifacts/artifact-context-tool'
+ import { getArtifactContextSnapshot } from '@/artifacts/artifact-context-store'
++import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
+ import { requestMiniAppApproval } from '@/mini-apps/mini-app-approval'
+ import { chooseEmbeddedSurface, type EmbeddedSurfaceChoice } from '@/ai/embedded-surface'
+ import { buildMiniAppContextNote, supersedeAppContextResults } from '@/mini-apps/mini-app-context-note'
+ import { createMiniAppContextTool } from '@/mini-apps/mini-app-context-tool'
+ import { buildMiniAppPromptSection } from '@/mini-apps/mini-app-prompt'
+ import { getMiniAppSnapshot, useMiniAppStore } from '@/mini-apps/mini-app-store'
+-import { buildMiniAppToolsPromptSection, createMiniAppTools, toToolsetName } from '@/mini-apps/mini-app-tools'
++import {
++  buildMiniAppToolsPromptSection,
++  createMiniAppTools,
++  refusalMessage,
++  toToolsetName,
++} from '@/mini-apps/mini-app-tools'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -65,6 +71,7 @@ import { usesLocalProviders } from '@/lib/provider-mode'
+ import { classifyErrorKind, createChatErrorResponse } from '@/lib/error-utils'
+ import { fetch as baseFetch } from '@/lib/fetch'
+ import { isLoopbackHost } from '@/lib/mcp-url-validation'
++import type { MiniAppTool } from '@shared/mini-app-protocol'
+ import { normalizeOpenAiBaseUrl } from '@/lib/openai-base-url'
+ import { createLiveProxyFetch, type FetchFn } from '@/lib/proxy-fetch'
+ import { createToolset, getAvailableTools, loadConnectedSearchApis, type ToolCallCache } from '@/lib/tools'
+@@ -246,6 +253,10 @@ const defaultMcpReconnectTimeoutMs = 3_000
+  * history resolve a `dynamic-tool` part back to its server's display name, url,
+  * and icon by exact lookup — no display-time prefix heuristics. Only tools that
+  * actually merged are included. Injectable for unit tests.
++ *
++ * With `requestApproval`, a tool runs only once it answers `approved`, unless
++ * the server marks the tool read-only. A tool without that mark counts as
++ * writing. Memory providers keep their own policy (`memoryAccess`).
+  */
+ export const mergeMcpTools = async (
+   toolset: Record<string, Tool>,
+@@ -254,7 +265,8 @@ export const mergeMcpTools = async (
+   {
+     reconnectTimeoutMs = defaultMcpReconnectTimeoutMs,
+     memoryAccess,
+-  }: { reconnectTimeoutMs?: number; memoryAccess?: MemoryMcpAccess } = {},
++    requestApproval,
++  }: { reconnectTimeoutMs?: number; memoryAccess?: MemoryMcpAccess; requestApproval?: RequestMcpApproval } = {},
+ ): Promise<{
+   toolset: Record<string, Tool>
+   summary?: string
+@@ -266,7 +278,7 @@ export const mergeMcpTools = async (
+   const mcpServerEntries: string[] = []
+   const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
+   const memoryTools: Record<string, MemoryProviderTarget> = {}
+-  type DiscoveredTools = { url: string; tools: Awaited<ReturnType<MCPClient['tools']>> }
++  type DiscoveredTools = { url: string; tools: Record<string, Tool> }
+   const emptyDiscovery = (url: string): DiscoveredTools => ({ url, tools: {} })
+ 
+   /** Prefix and merge one server's tools, recording each into `mcpTools` and
+@@ -274,7 +286,7 @@ export const mergeMcpTools = async (
+   const addTools = (
+     prefix: string,
+     server: { id: string; name: string; url: string },
+-    tools: Awaited<ReturnType<MCPClient['tools']>>,
++    tools: Record<string, Tool>,
+   ): string[] => {
+     const added: string[] = []
+     for (const [name, tool] of Object.entries(tools)) {
+@@ -316,16 +328,44 @@ export const mergeMcpTools = async (
+   const canDiscover = async (entry: Pick<NamedMCPClient, 'id' | 'url'>) =>
+     !getMemoryMcpProvider(entry.url) || Boolean(await memoryAccess?.isAllowed(entry))
+ 
++  /** One server's tools, each writing one waiting for the person's answer first. */
++  const loadTools = async (
++    server: { id: string; name: string },
++    client: MCPClient,
++  ): Promise<DiscoveredTools['tools']> => {
++    if (!requestApproval) {
++      return client.tools()
++    }
++    const definitions = await client.listTools()
++    const tools: Record<string, Tool> = client.toolsFromDefinitions(definitions)
++    for (const { name, title, description, annotations } of definitions.tools) {
++      if (annotations?.readOnlyHint === true) {
++        continue
++      }
++      const { execute } = tools[name]
++      const shown = { name, description: description ?? name, annotations: { title: title ?? annotations?.title } }
++      tools[name].execute = async (args, options) => {
++        const outcome = await requestApproval(server, shown, args)
++        // A turn stopped while the prompt was open must not run the call it was asking about.
++        options.abortSignal?.throwIfAborted()
++        return outcome === 'approved'
++          ? execute?.(args, options)
++          : { content: [{ type: 'text', text: refusalMessage(outcome, name) }], isError: true }
++      }
++    }
++    return tools
++  }
++
+   /** Classify the transport that will actually receive calls, not an older server-row snapshot. */
+   const discoverClient = async (
+-    entry: Pick<NamedMCPClient, 'id' | 'url'>,
++    entry: Pick<NamedMCPClient, 'id' | 'name' | 'url'>,
+     client: MCPClient,
+   ): Promise<DiscoveredTools> => {
+     const url = getMcpClientEndpoint(client) ?? entry.url
+     if (!(await canDiscover({ id: entry.id, url }))) {
+       return emptyDiscovery(url)
+     }
+-    return { url, tools: await client.tools() }
++    return { url, tools: getMemoryMcpProvider(url) ? await client.tools() : await loadTools(entry, client) }
+   }
+ 
+   /** Wait for a connect, then rediscover only within that fresh client's own endpoint policy. */
+@@ -413,6 +453,13 @@ export const mergeMcpTools = async (
+   }
+ }
+ 
++/** Asks the person whether one call may go to a connected server. */
++type RequestMcpApproval = (
++  server: { id: string; name: string },
++  tool: MiniAppTool,
++  args: unknown,
++) => Promise<MiniAppApprovalOutcome>
++
+ /** Raw OpenAI-compatible connection for a model: the three knobs every
+  *  OpenAI-wire provider construction needs ({@link createModel} for the legacy
+  *  Vercel SDK, the in-browser Pi harness for the built-in agent). `fetch` is the
+@@ -893,7 +940,18 @@ export const prepareAiRequestConfig = async ({
+   }
+   telemetry?.startPhase('mcp_discovery')
+   const merged = supportsTools
+-    ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, { memoryAccess })
++    ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
++        memoryAccess,
++        requestApproval: async (server, tool, args) => {
++          // The organisation's own gateway holds a writing call itself. By its id: anyone can give a server its name.
++          if (server.id === 'org-setup-org-tools') {
++            return 'approved'
++          }
++          return chatThreadId
++            ? requestMiniAppApproval({ chatThreadId, app: server, tool, args, canAlwaysApprove: false })
++            : 'unavailable'
++        },
++      })
+     : {
+         toolset: appToolset,
+         summary: undefined,
+diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
+index c78752b..dec7054 100644
+--- a/src/chats/chat-store.ts
++++ b/src/chats/chat-store.ts
+@@ -62,6 +62,8 @@ export type PendingMiniAppApproval = {
+   appName: string
+   tool: MiniAppTool
+   args: unknown
++  /** False leaves "Always approve" out of the prompt. */
++  canAlwaysApprove?: boolean
+   /** Resolves the blocked `execute`. Safe to call more than once. */
+   decide: (decision: MiniAppApprovalOutcome | MiniAppApprovalChoice) => void
+ }
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index 740e5eb..5e47d80 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -13,11 +13,14 @@ import { bindMcpClientEndpoint } from './mcp-client-identity'
+ 
+ type SdkMcpClient = Awaited<ReturnType<typeof createMCPClient>>
+ type MCPTools = Awaited<ReturnType<SdkMcpClient['tools']>>
++type MCPDefinitions = Awaited<ReturnType<SdkMcpClient['listTools']>>
+ 
+ /** The application-facing MCP client contract; keep it narrower than the SDK
+  * client so consumers and tests depend only on capabilities Thunderbolt uses. */
+ type MCPClient = {
+   tools: () => Promise<MCPTools>
++  listTools: () => Promise<MCPDefinitions>
++  toolsFromDefinitions: (definitions: MCPDefinitions) => MCPTools
+   close: () => void | Promise<void>
+ }
+ 
+diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
+index 92c2305..15df1d3 100644
+--- a/src/mini-apps/mini-app-approval-prompt.test.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
+@@ -52,6 +52,13 @@ describe('MiniAppApprovalPrompt decisions', () => {
+     expect(decisions).toEqual(['denied'])
+   })
+ 
++  it('offers no Always approve when the caller rules it out', () => {
++    renderPrompt({ ...pending(), canAlwaysApprove: false })
++
++    expect(screen.queryByRole('button', { name: 'Always approve this action' })).toBeNull()
++    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
++  })
++
+   it('approves for good when Always approve is pressed', () => {
+     const decisions: MiniAppApprovalChoice[] = []
+     renderPrompt(pending(), (choice) => decisions.push(choice))
+diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
+index 222c4c9..1b1f752 100644
+--- a/src/mini-apps/mini-app-approval-prompt.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.tsx
+@@ -147,21 +147,23 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+           broadest grant should be the hardest to reach by accident. The line
+           beside it says what the user gives up, because later calls carry
+           details nobody will see, and the button announces it too. */}
+-      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3">
+-        <Button
+-          size="sm"
+-          variant="ghost"
+-          aria-describedby={alwaysWarningId}
+-          onClick={() => onDecide('approved-always')}
+-        >
+-          <Trans>Always approve this action</Trans>
+-        </Button>
+-        <p id={alwaysWarningId} className="text-[length:var(--font-size-xs)] text-muted-foreground">
+-          <Trans>
+-            Later calls run without asking, with whatever details the model sends, until Thunderbolt reloads.
+-          </Trans>
+-        </p>
+-      </div>
++      {pending.canAlwaysApprove !== false && (
++        <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3">
++          <Button
++            size="sm"
++            variant="ghost"
++            aria-describedby={alwaysWarningId}
++            onClick={() => onDecide('approved-always')}
++          >
++            <Trans>Always approve this action</Trans>
++          </Button>
++          <p id={alwaysWarningId} className="text-[length:var(--font-size-xs)] text-muted-foreground">
++            <Trans>
++              Later calls run without asking, with whatever details the model sends, until Thunderbolt reloads.
++            </Trans>
++          </p>
++        </div>
++      )}
+     </div>
+   )
+ }
+diff --git a/src/mini-apps/mini-app-approval.ts b/src/mini-apps/mini-app-approval.ts
+index ef1f0cb..389dcb1 100644
+--- a/src/mini-apps/mini-app-approval.ts
++++ b/src/mini-apps/mini-app-approval.ts
+@@ -32,9 +32,11 @@ export const approvalTimeoutMs = 120_000
+ export type RequestMiniAppApprovalOptions = {
+   /** The chat that provoked the call — also its `chat-store` session key. */
+   chatThreadId: string
+-  app: MiniAppDefinition
++  app: Pick<MiniAppDefinition, 'id' | 'name'>
+   tool: MiniAppTool
+   args: unknown
++  /** False leaves "Always approve" out of the prompt, so every call is asked about. */
++  canAlwaysApprove?: boolean
+ }
+ 
+ /**
+@@ -66,9 +68,10 @@ export const requestMiniAppApproval = ({
+   app,
+   tool,
+   args,
++  canAlwaysApprove = true,
+ }: RequestMiniAppApprovalOptions): Promise<MiniAppApprovalOutcome> =>
+   new Promise<MiniAppApprovalOutcome>((resolve) => {
+-    if (useChatStore.getState().isMiniAppToolAlwaysApproved(app.id, tool)) {
++    if (canAlwaysApprove && useChatStore.getState().isMiniAppToolAlwaysApproved(app.id, tool)) {
+       resolve('approved')
+       return
+     }
+@@ -107,7 +110,14 @@ export const requestMiniAppApproval = ({
+       settle('expired')
+     }, approvalTimeoutMs)
+ 
+-    const pending: PendingMiniAppApproval = { appId: app.id, appName: app.name, tool, args, decide: settle }
++    const pending: PendingMiniAppApproval = {
++      appId: app.id,
++      appName: app.name,
++      tool,
++      args,
++      canAlwaysApprove,
++      decide: settle,
++    }
+ 
+     if (!useChatStore.getState().enqueueMiniAppApproval(chatThreadId, pending)) {
+       // Nobody to ask, and the reason matters: reporting this as a refusal
+diff --git a/src/mini-apps/mini-app-tools.ts b/src/mini-apps/mini-app-tools.ts
+index 1da26a2..fc0c5e4 100644
+--- a/src/mini-apps/mini-app-tools.ts
++++ b/src/mini-apps/mini-app-tools.ts
+@@ -66,7 +66,7 @@ export type MiniAppToolDeps = {
+  * the user. The two that describe a vanished opportunity invite the model to
+  * offer the action again, because nothing about the user's intent was learned.
+  */
+-const refusalMessage = (outcome: Exclude<MiniAppApprovalOutcome, 'approved'>, toolName: string): string => {
++export const refusalMessage = (outcome: Exclude<MiniAppApprovalOutcome, 'approved'>, toolName: string): string => {
+   switch (outcome) {
+     case 'denied':
+       return `The user declined to run ${toolName}. Do not retry it; ask what they would like instead.`
+diff --git a/src/settings/connections/index.test.tsx b/src/settings/connections/index.test.tsx
+index 6a644f9..702198a 100644
+--- a/src/settings/connections/index.test.tsx
++++ b/src/settings/connections/index.test.tsx
+@@ -1353,6 +1353,8 @@ const fakeClient = (toolNames: string[]): MCPClient => {
+   })
+   return {
+     tools: async () => tools,
++    listTools: async () => ({ tools: [] }),
++    toolsFromDefinitions: () => tools,
+     close: async () => {},
+   }
+ }
+diff --git a/src/settings/memory-connections/memory-connections.test.tsx b/src/settings/memory-connections/memory-connections.test.tsx
+index 14a04af..8d8a8e4 100644
+--- a/src/settings/memory-connections/memory-connections.test.tsx
++++ b/src/settings/memory-connections/memory-connections.test.tsx
+@@ -126,9 +126,15 @@ test('shows one card per address with the connection the chat uses for it', asyn
+       { id: 'unset', name: 'Unset notes', url: unsetUrl, type: 'http', enabled: null },
+     ])
+   // The older client still talks to the address it had before an edit; the provider keeps the first binding.
+-  const older: MCPClient = { tools: async () => ({}), close: () => {} }
++  const client = (): MCPClient => ({
++    tools: async () => ({}),
++    listTools: async () => ({ tools: [] }),
++    toolsFromDefinitions: () => ({}),
++    close: () => {},
++  })
++  const older = client()
+   bindMcpClientEndpoint(older, 'https://api.hindsight.vectorize.io/mcp/pre-edit/')
+-  const newer: MCPClient = { tools: async () => ({}), close: () => {} }
++  const newer = client()
+   renderWithReactivity(
+     <>
+       <McpSync />
