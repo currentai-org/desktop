@@ -5,9 +5,90 @@ either sign-in, and after the answer that was running by then, the app asks the 
 server's tools, because a model that has just said it can't reach a service tends to repeat that. A sign-in link from the
 organisation's own server (Otari) opens with one press and is shown without its ticket. The app can't see that sign-in finish,
 so when the person comes back to its window it asks the question again by itself: once for each link they opened, and not over
-a draft, a running answer or a newer question. If they were too early, a button asks again. This builds on 0004 and 0010.
+a draft, a running answer or a newer question. If they were too early, a button asks again. An answer that used a tool its
+server doesn't mark read-only may have changed something, so after one the app doesn't ask by itself: the button says that
+the same change could be made twice, and the person decides. This builds on 0004, 0005 and 0010.
 Drop it when upstream offers both sign-ins in the chat.
 
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index 4cc43b5..fddea89 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -359,22 +359,22 @@ describe('mergeMcpTools', () => {
+         close: () => {},
+       } as unknown as MCPClient
+       const asked: unknown[] = []
+-      const { toolset } = await mergeMcpTools({}, [{ ...named('notes', async () => ({})), client }], async () => null, {
++      const merged = await mergeMcpTools({}, [{ ...named('notes', async () => ({})), client }], async () => null, {
+         requestApproval: async (server, tool, args) => {
+           asked.push([server.name, tool.name, args])
+           return outcome
+         },
+       })
+-      const answer = await toolset.notes_save_page.execute!({ text: 'hello' }, { ...options, abortSignal }).catch(
+-        (error: unknown) => error,
+-      )
+-      return { answer, execute, asked }
++      const { execute: call } = merged.toolset.notes_save_page
++      const answer = await call!({ text: 'hello' }, { ...options, abortSignal }).catch((error: unknown) => error)
++      return { answer, execute, asked, isReadOnly: merged.mcpTools?.notes_save_page.isReadOnly }
+     }
+ 
+     it.each([[undefined], [{}], [{ readOnlyHint: false }], [{ title: 'Save' }]])(
+       'asks before a tool the server does not mark read-only (%p), showing what would be sent',
+       async (annotations) => {
+-        const { answer, execute, asked } = await run(annotations, 'approved')
++        const { answer, execute, asked, isReadOnly } = await run(annotations, 'approved')
++        expect(isReadOnly).toBeUndefined()
+         expect(asked).toEqual([['notes', 'save_page', { text: 'hello' }]])
+         expect(execute).toHaveBeenCalledTimes(1)
+         expect(answer).toBe('written')
+@@ -428,7 +428,8 @@ describe('mergeMcpTools', () => {
+     })
+ 
+     it('runs a tool marked read-only without asking', async () => {
+-      const { execute, asked } = await run({ readOnlyHint: true }, 'denied')
++      const { execute, asked, isReadOnly } = await run({ readOnlyHint: true }, 'denied')
++      expect(isReadOnly).toBe(true)
+       expect(asked).toEqual([])
+       expect(execute).toHaveBeenCalledTimes(1)
+     })
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index d2f8438..b9978fb 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -286,6 +286,7 @@ export const mergeMcpTools = async (
+   const signIns: SignInsUnderWay = new Map()
+   const mcpServerEntries: string[] = []
+   const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
++  const readOnly = new WeakSet<Tool>()
+   const memoryTools: Record<string, MemoryProviderTarget> = {}
+   type DiscoveredTools = { url: string; tools: Record<string, Tool> }
+   const emptyDiscovery = (url: string): DiscoveredTools => ({ url, tools: {} })
+@@ -315,7 +316,12 @@ export const mergeMcpTools = async (
+       if (getMemoryMcpProvider(server.url)) {
+         memoryTools[prefixedName] = { id: server.id, url: server.url }
+       }
+-      mcpTools[prefixedName] = { name: server.name, url: server.url, toolName: name }
++      mcpTools[prefixedName] = {
++        name: server.name,
++        url: server.url,
++        toolName: name,
++        ...(readOnly.has(tool) && { isReadOnly: true }),
++      }
+       added.push(prefixedName)
+     }
+     return added
+@@ -353,6 +359,9 @@ export const mergeMcpTools = async (
+         content: [{ type: 'text', text: refusalMessage(outcome, name) }],
+         isError: true,
+       })
++      if (annotations?.readOnlyHint === true) {
++        readOnly.add(tools[name])
++      }
+       const { execute } = tools[name]
+       // A server that may not send the person to a page gets `unavailable`, which makes its error the call's result.
+       const canVisit = canSendToPage(server.url)
 diff --git a/src/components/chat/chat-ui.test.tsx b/src/components/chat/chat-ui.test.tsx
 index 901b503..4f46d70 100644
 --- a/src/components/chat/chat-ui.test.tsx
@@ -119,10 +200,10 @@ index 0000000..a709ccb
 +export const hasOrgSignIn = (answer: string) => (answer.match(/https?:[^\s#]+#ticket=[\w-]+/g) ?? []).some(isOrgSignIn)
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
 new file mode 100644
-index 0000000..b36e179
+index 0000000..d4dd4a6
 --- /dev/null
 +++ b/src/org-setup/sign-in-again.test.tsx
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,318 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -353,6 +434,29 @@ index 0000000..b36e179
 +    expect(screen.queryByRole('status')).toBeNull()
 +  })
 +
++  const used = (isReadOnly?: boolean) => ({
++    mcpTools: { t: { name: 'files', url: 'https://files.example.org/mcp', toolName: 't', isReadOnly } },
++  })
++  it('waits for the press after an answer that may have changed something, and says why', async () => {
++    join('notion')
++    const { regenerate } = await show('Save it in Files and Notion.', { notion: [unasked(), client] }, used())
++    await press('Sign in')
++    expect(regenerate).not.toHaveBeenCalled()
++    expect(screen.getByRole('status').textContent).toContain('the same change could be made twice')
++    await comeBack()
++    expect(regenerate).not.toHaveBeenCalled()
++    await press('Ask again')
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
++  it('asks again by itself after an answer that only read', async () => {
++    join()
++    const { regenerate } = await show('Is it in Files or Notion?', {}, used(true))
++    act(() => useOpenedSignIn.setState({ questionId: 'q1' }))
++    await comeBack()
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
 +  it('waits for the press when they came back too early, and the answer holds the link again', async () => {
 +    join()
 +    const { chat, regenerate } = await show('Is it in Notion?', {})
@@ -420,10 +524,10 @@ index 0000000..b36e179
 +})
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
 new file mode 100644
-index 0000000..218142a
+index 0000000..d08c3a0
 --- /dev/null
 +++ b/src/org-setup/sign-in-again.tsx
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,186 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -457,6 +561,10 @@ index 0000000..218142a
 +/** Whether a question names a service: `google-drive` by "drive" as well, `notion` by "Notion's". */
 +const names = (question: ThunderboltUIMessage | undefined, service: string) =>
 +  wordsOf(textOf(question)).includes(wordsOf(service).at(-1) ?? '')
++
++/** Whether an answer used a connected tool that may have changed something, so asking again could change it twice. */
++const mayHaveChanged = (answer: ThunderboltUIMessage | undefined) =>
++  Object.values(answer?.metadata?.mcpTools ?? {}).some(({ isReadOnly }) => !isReadOnly)
 +
 +const isTyping = () => [...document.querySelectorAll('textarea')].some(({ value }) => value.trim())
 +
@@ -512,6 +620,7 @@ index 0000000..218142a
 +    ({ enabled, error, name, url }) =>
 +      enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
 +  )
++  const mayRepeat = mayHaveChanged(messages.at(-1))
 +  const askAgain = () => {
 +    useOpenedSignIn.setState({ questionId: undefined })
 +    void regenerate()
@@ -519,6 +628,7 @@ index 0000000..218142a
 +
 +  // After a sign-in, and after the answer that was running by then: if the last question names the server and was
 +  // answered without its tools, asks it again. A model that has just said it can't reach a service tends to repeat that.
++  // After an answer that may have changed something, the person decides.
 +  useEffect(() => {
 +    if (!signedIn || isAnswering) {
 +      return
@@ -529,14 +639,19 @@ index 0000000..218142a
 +    const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).map(({ url }) => url)
 +    const last = messages.findLast(({ role }) => role === 'user')
 +    if (status === 'ready' && back && !used.includes(back.url) && names(last, back.name)) {
-+      void chatInstance.regenerate()
++      if (mayHaveChanged(messages.at(-1))) {
++        useOpenedSignIn.setState({ questionId: last?.id, hasAsked: false })
++      } else {
++        void chatInstance.regenerate()
++      }
 +    }
 +  }, [signedIn, isAnswering, chatInstance, servers])
 +
 +  // Someone who comes back from the opened link has most likely signed in, which the app can't see: asks again by itself,
-+  // once for each link opened. If it was too early, the answer holds the link again and the notice waits for the press.
++  // once for each link opened. If it was too early, the answer holds the link again and the notice waits for the press, as
++  // it does after an answer that may have changed something.
 +  useEffect(() => {
-+    if (!hasOpenedLink || opened.hasAsked) {
++    if (!hasOpenedLink || opened.hasAsked || mayRepeat) {
 +      return
 +    }
 +    const cameBack = () => {
@@ -547,7 +662,7 @@ index 0000000..218142a
 +    }
 +    window.addEventListener('focus', cameBack)
 +    return () => window.removeEventListener('focus', cameBack)
-+  }, [hasOpenedLink, opened.hasAsked, chatInstance])
++  }, [hasOpenedLink, opened.hasAsked, mayRepeat, chatInstance])
 +  const putAway = (url: string) => {
 +    const urls = [...readNotNow(), url]
 +    localStorage.setItem(notNowKey, JSON.stringify(urls))
@@ -563,7 +678,14 @@ index 0000000..218142a
 +        )}
 +      {hasOpenedLink && (
 +        <Notice action="Ask again" onPress={askAgain}>
-+          <Trans>Finish the sign-in in your browser, then come back here and ask again.</Trans>
++          {mayRepeat ? (
++            <Trans>
++              Once you've signed in, ask again. This answer used a tool that can change things, so the same change could
++              be made twice.
++            </Trans>
++          ) : (
++            <Trans>Finish the sign-in in your browser, then come back here and ask again.</Trans>
++          )}
 +        </Notice>
 +      )}
 +      {question &&
@@ -592,3 +714,16 @@ index 0000000..218142a
 +    </Button>
 +  </div>
 +)
+diff --git a/src/types.ts b/src/types.ts
+index bb26316..bf9140b 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -217,7 +217,7 @@ export type UIMessageMetadata = {
+    * `mcpTools`, so they render via the graceful fallback (prettified full tool
+    * name + generic icon + no server badge).
+    */
+-  mcpTools?: Record<string, { name: string; url: string; toolName: string }>
++  mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean }>
+   /**
+    * Which embedded surface this turn's `get_app_context` read. A Mini App and an
+    * artifact answer under that one tool name, so this is how a later send can

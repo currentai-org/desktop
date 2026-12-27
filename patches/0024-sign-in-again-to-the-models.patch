@@ -91,7 +91,7 @@ index aff54e6..a77e635 100644
  }
  
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index b36e179..3503c79 100644
+index d4dd4a6..2cc77fe 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -7,15 +7,26 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -122,7 +122,7 @@ index b36e179..3503c79 100644
  
  const origin = 'https://ai.example.org'
  const unasked = () => Object.assign(new Error('no'), { status: 401 })
-@@ -293,3 +304,88 @@ describe('a sign-in link in an answer', () => {
+@@ -316,3 +327,88 @@ describe('a sign-in link in an answer', () => {
      expect(isOrgSignIn(link)).toBe(false)
    })
  })
@@ -212,7 +212,7 @@ index b36e179..3503c79 100644
 +  })
 +})
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index 218142a..dfbfa73 100644
+index d08c3a0..9f01886 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
 @@ -5,18 +5,20 @@
@@ -238,7 +238,7 @@ index 218142a..dfbfa73 100644
  import { hasOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
  
  type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
-@@ -154,6 +156,54 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -172,6 +174,54 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
    )
  }
  

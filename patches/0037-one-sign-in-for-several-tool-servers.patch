@@ -271,7 +271,7 @@ index 0000000..29f4388
 +  return isOn ? shared : server
 +}
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index 3503c79..d11ad13 100644
+index 2cc77fe..86e27e0 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -11,7 +11,9 @@ import { useChatStore } from '@/chats/chat-store'
@@ -342,7 +342,7 @@ index 3503c79..d11ad13 100644
      join('notion')
      const { chat, regenerate, start } = await show('Is it in Notion?', { notion: [unasked(), client] })
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index dfbfa73..bdd09a7 100644
+index 9f01886..3ce40fa 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
 @@ -20,6 +20,7 @@ import { useLocalSettingsStore } from '@/stores/local-settings-store'
@@ -353,7 +353,7 @@ index dfbfa73..bdd09a7 100644
  
  type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
    useSession?: typeof useCurrentChatSession
-@@ -101,10 +102,11 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -107,10 +108,11 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
      }
      setSignedIn(undefined)
      const { messages, status } = chatInstance
@@ -364,6 +364,6 @@ index dfbfa73..bdd09a7 100644
 -    if (status === 'ready' && back && !used.includes(back.url) && names(last, back.name)) {
 +    const back = servers.filter((server) => server.url === url || sharedSignIn(server.url)?.id === signedIn)
 +    if (status === 'ready' && back.some(({ name, url }) => !used.includes(url) && names(last, name))) {
-       void chatInstance.regenerate()
-     }
-   }, [signedIn, isAnswering, chatInstance, servers])
+       if (mayHaveChanged(messages.at(-1))) {
+         useOpenedSignIn.setState({ questionId: last?.id, hasAsked: false })
+       } else {
