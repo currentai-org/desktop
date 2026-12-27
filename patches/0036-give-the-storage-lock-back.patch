@@ -1,0 +1,183 @@
+Give the database's lock back when the browser's storage fails once
+
+On Linux the chats are kept in the web view's IndexedDB, through wa-sqlite. When IndexedDB fails once while the database's
+lock is taken or given back, wa-sqlite keeps the lock and no statement ever finishes again: no chat opens until the app is
+restarted. This makes wa-sqlite's pull request 404 on the file the app ships: forget the failed work, give the lock back
+and tell SQLite, so that only the statement at hand fails.
+
+The fault was read in wa-sqlite's source. With one storage call made to fail inside the built app, New Chat stays blank and
+no question is answered until a restart; with this patch the same question is answered and kept. A new chat also stayed
+blank once in a trial of ours where nothing was made to fail. This has not been shown to be the cause of that.
+
+Drop this when Thunderbolt ships a wa-sqlite with pull request 404 or its equal. The build stops when the lock code changes.
+
+diff --git a/src/lib/storage-lock-fix.test.ts b/src/lib/storage-lock-fix.test.ts
+new file mode 100644
+index 0000000..416694e
+--- /dev/null
++++ b/src/lib/storage-lock-fix.test.ts
+@@ -0,0 +1,98 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { expect, it } from 'bun:test'
++import { readdirSync, readFileSync } from 'node:fs'
++import path from 'node:path'
++import { fixStorageLock, isIdbStorage } from './storage-lock-fix'
++
++const worker = path.resolve(import.meta.dir, '../../node_modules/@powersync/web/dist/worker')
++const [file, ...others] = readdirSync(worker).filter(isIdbStorage)
++const shipped = readFileSync(path.join(worker, file), 'utf8')
++
++const none = 0
++const shared = 1
++
++/** The shipped file's own lock methods, over a lock and a store that the test can make fail. */
++const openStorage = (code: string) => {
++  const methods = code.slice(code.lastIndexOf('async jLock(e,t){'), code.lastIndexOf('jFileControl(e,s,a){'))
++  const lock = { held: none }
++  const store = {
++    fails: false,
++    broken: false,
++    async work() {
++      this.broken ||= this.fails
++      if (this.broken) {
++        throw new Error('storage failed')
++      }
++      return { version: 0 }
++    },
++    q() {
++      return this.work()
++    },
++    sync() {
++      return this.work()
++    },
++    reset() {
++      this.broken = false
++    },
++  }
++  class Lock {
++    async jLock(_file: number, type: number) {
++      lock.held = type
++      return 0
++    }
++    async jUnlock(_file: number, type: number) {
++      lock.held = type
++      return 0
++    }
++  }
++  const file = { synchronous: 'full', changedPages: new Set([1]), rollback: {}, needsMetadataSync: true }
++  const Storage = new Function(
++    'Lock',
++    'store',
++    'file',
++    'h',
++    'i',
++    `return class extends Lock { #d = store; mapIdToFile = new Map([[1, file]]); ${methods} }`,
++  )(Lock, store, file, shared, none)
++  return { storage: new Storage() as Lock, store, lock, file }
++}
++
++it('gives the lock back and works again after storage fails once while the lock is taken', async () => {
++  const { storage, store, lock } = openStorage(fixStorageLock(shipped))
++  store.fails = true
++  expect(await storage.jLock(1, shared)).toBe(3850)
++  expect(lock.held).toBe(none)
++
++  store.fails = false
++  expect(await storage.jLock(1, shared)).toBe(0)
++  expect(lock.held).toBe(shared)
++})
++
++it('gives the lock back and forgets the unfinished write when storage fails as the lock is given back', async () => {
++  const { storage, store, lock, file } = openStorage(fixStorageLock(shipped))
++  await storage.jLock(1, shared)
++  store.fails = true
++  expect(await storage.jUnlock(1, none)).toBe(2058)
++  expect(lock.held).toBe(none)
++  expect(file).toMatchObject({ rollback: null, needsMetadataSync: false })
++  expect(file.changedPages.size).toBe(0)
++
++  store.fails = false
++  expect(await storage.jLock(1, shared)).toBe(0)
++  expect(await storage.jUnlock(1, none)).toBe(0)
++})
++
++it('is still needed: the shipped file keeps the lock after one failure', async () => {
++  const { storage, store, lock } = openStorage(shipped)
++  store.fails = true
++  await expect(storage.jLock(1, shared)).rejects.toThrow('storage failed')
++  expect(lock.held).toBe(shared)
++})
++
++it('stops the build when the file is another one', () => {
++  expect(others).toEqual([])
++  expect(() => fixStorageLock(shipped.replaceAll('this.#d.', 'this.#x.'))).toThrow('has changed')
++})
+diff --git a/src/lib/storage-lock-fix.ts b/src/lib/storage-lock-fix.ts
+new file mode 100644
+index 0000000..32dc3e5
+--- /dev/null
++++ b/src/lib/storage-lock-fix.ts
+@@ -0,0 +1,35 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/** Whether this file of `@powersync/web/dist/worker` is the one that keeps the database in IndexedDB, as on Linux. */
++export const isIdbStorage = (file: string) => /^IDBBatchAtomicVFS-[\w-]+\.js$/.test(file)
++
++/**
++ * wa-sqlite pull request 404, on the built file: when IndexedDB fails while the database lock is taken or given back,
++ * forget the failed work, give the lock back and tell SQLite. 3850 is SQLITE_IOERR_LOCK, 2058 SQLITE_IOERR_UNLOCK.
++ */
++const changes = [
++  [
++    'a=await super.jLock(e,t);return t===h&&(s.metadata=await this.#d.q(',
++    'a=await super.jLock(e,t);if(t===h)try{s.metadata=await this.#d.q(',
++  ],
++  [
++    ',"rw",s.txOptions)),a}async jUnlock(e,t){if(t===i){const t=this.mapIdToFile.get(e);' +
++      'await this.#d.sync("full"===t.synchronous)}return super.jUnlock(e,t)}',
++    ',"rw",s.txOptions)}catch(t){return this.lastError=t,this.#d.reset(),await super.jUnlock(e,i),3850}return a}' +
++      'async jUnlock(e,t){let s=!1;if(t===i){const t=this.mapIdToFile.get(e);' +
++      'try{await this.#d.sync("full"===t.synchronous)}catch(e){this.lastError=e,this.#d.reset(),s=!0}' +
++      't&&(t.rollback=null,t.changedPages.clear(),t.needsMetadataSync=!1)}' +
++      'const a=await super.jUnlock(e,t);return s?2058:a}',
++  ],
++]
++
++/** Throws when the file isn't the one the fix was written for, so the build stops. */
++export const fixStorageLock = (code: string): string =>
++  changes.reduce((fixed, [before, after]) => {
++    if (fixed.split(before).length !== 2) {
++      throw new Error('IDBBatchAtomicVFS has changed: if wa-sqlite now has pull request 404, drop storage-lock-fix.ts')
++    }
++    return fixed.replace(before, () => after)
++  }, code)
+diff --git a/vite.config.ts b/vite.config.ts
+index 4f1236e..06675ee 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -23,6 +23,7 @@ import {
+   findE2eSourceModules,
+   isE2eSourceEntry,
+ } from './scripts/e2e-source-modules'
++import { fixStorageLock, isIdbStorage } from './src/lib/storage-lock-fix'
+ import { officeSandboxScriptPlugin } from './scripts/office-sandbox-script'
+ import { stripDanglingSourceMapsPlugin } from './scripts/strip-dangling-source-maps'
+ import {
+@@ -145,7 +146,11 @@ export default defineConfig({
+           path.resolve(__dirname, 'node_modules/@powersync/web/dist/worker'),
+           path.join(publicDir, '@powersync'),
+           cacheDir,
+-          addWebKitCompatToAsset,
++          (file, content) =>
++            addWebKitCompatToAsset(
++              file,
++              isIdbStorage(file) ? Buffer.from(fixStorageLock(content.toString())) : content,
++            ),
+         )
+       },
+     },
