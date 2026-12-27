@@ -1,0 +1,73 @@
+Leave the built-in Daily Brief out
+
+It asks for the weather and the news before anything about the person's own work. An organisation that hands out a morning
+brief of its own would leave its people with two. The app already hides a built-in skill that a build no longer ships, so it
+goes from computers that have it too. A person's own skills, and copies they made of it, stay.
+
+Drop this when Thunderbolt lets an organisation's skill take the place of a built-in one.
+
+diff --git a/shared/defaults/skill-names.ts b/shared/defaults/skill-names.ts
+index 0e2d767..4288dbd 100644
+--- a/shared/defaults/skill-names.ts
++++ b/shared/defaults/skill-names.ts
+@@ -7,7 +7,6 @@
+  * built-in skill already answers to it. A parity test keeps this list equal to the shipped defaults.
+  */
+ export const reservedSkillNames: ReadonlySet<string> = new Set([
+-  'daily-brief',
+   'important-emails',
+   'search',
+   'research',
+@@ -28,7 +27,6 @@ export const reservedSkillNames: ReadonlySet<string> = new Set([
+  * hides an org skill named like one of the member's own, so it would be hidden for nearly everyone.
+  */
+ export const reservedSkillLabels: ReadonlySet<string> = new Set([
+-  'daily brief',
+   'important emails',
+   'search',
+   'research',
+diff --git a/src/defaults/skills.test.ts b/src/defaults/skills.test.ts
+index abe0ccc..755bf17 100644
+--- a/src/defaults/skills.test.ts
++++ b/src/defaults/skills.test.ts
+@@ -64,7 +64,7 @@ const computeSnapshotHash = () =>
+ 
+ const expectedSnapshot = {
+   version: 17,
+-  hash: '0:01996330-0000-7000-8000-000000000001:mfmi05|1:01996330-0000-7000-8000-000000000002:-669lkj|2:01996330-0000-7000-8000-000000000003:-30vmih|3:01996330-0000-7000-8000-000000000004:-vt9tst|4:01996330-0000-7000-8000-000000000005:-hc6mv3|5:01996330-0000-7000-8000-000000000006:-o0c0ul|6:01996330-0000-7000-8000-000000000007:-6x55ol|7:01996330-0000-7000-8000-000000000008:fhisla|8:01996330-0000-7000-8000-000000000009:-owct6t|9:01996330-0000-7000-8000-000000000010:oywjh5|10:01996330-0000-7000-8000-000000000011:l7i1mb|11:01996330-0000-7000-8000-000000000012:-v6vndz|12:01996330-0000-7000-8000-000000000013:kn8ote|13:01996330-0000-7000-8000-000000000014:nf6ohv',
++  hash: '0:01996330-0000-7000-8000-000000000002:-669lkj|1:01996330-0000-7000-8000-000000000003:-30vmih|2:01996330-0000-7000-8000-000000000004:-vt9tst|3:01996330-0000-7000-8000-000000000005:-hc6mv3|4:01996330-0000-7000-8000-000000000006:-o0c0ul|5:01996330-0000-7000-8000-000000000007:-6x55ol|6:01996330-0000-7000-8000-000000000008:fhisla|7:01996330-0000-7000-8000-000000000009:-owct6t|8:01996330-0000-7000-8000-000000000010:oywjh5|9:01996330-0000-7000-8000-000000000011:l7i1mb|10:01996330-0000-7000-8000-000000000012:-v6vndz|11:01996330-0000-7000-8000-000000000013:kn8ote|12:01996330-0000-7000-8000-000000000014:nf6ohv',
+ }
+ 
+ describe('defaultSkills version snapshot', () => {
+@@ -84,7 +84,7 @@ describe('built-ins this build does not ship (THU-1575)', () => {
+   }
+   const userSkill = { ...defaultSkillDailyBrief, id: '0198aaaa-1111-7222-8333-444455556666', name: 'mine' }
+   const userClash = { ...userSkill, id: '0198aaaa-1111-7222-8333-444455557777', name: 'future-guide' }
+-  const rows = [defaultSkillWeather, unknownBuiltIn, userSkill, userClash]
++  const rows = [defaultSkillWeather, unknownBuiltIn, defaultSkillDailyBrief, userSkill, userClash]
+ 
+   it('hides an unknown built-in from every selector and keeps shipped, user and name-clashing user rows', () => {
+     const expected = [defaultSkillWeather, userSkill, userClash]
+@@ -104,8 +104,8 @@ describe('reserved skill slugs and names', () => {
+ 
+   it('reserves exactly the shipped display names, in any case', () => {
+     expect(reservedSkillLabels).toEqual(new Set(defaultSkills.map((skill) => skillDisplayName(skill).toLowerCase())))
+-    expect(isReservedSkillLabel(' Daily BRIEF ')).toBe(true)
+-    expect(isReservedSkillLabel('Daily Briefing')).toBe(false)
++    expect(isReservedSkillLabel(' Link PREVIEW ')).toBe(true)
++    expect(isReservedSkillLabel('Link previews')).toBe(false)
+   })
+ })
+ 
+diff --git a/src/defaults/skills.ts b/src/defaults/skills.ts
+index f22a3a1..326342d 100644
+--- a/src/defaults/skills.ts
++++ b/src/defaults/skills.ts
+@@ -512,7 +512,6 @@ export const isContractSkillId = (id: string): boolean =>
+   isWidgetSkillId(id) || shippedManuals.has(id) || id === defaultSkillManageSkills.id
+ 
+ export const defaultSkills: ReadonlyArray<Skill> = [
+-  defaultSkillDailyBrief,
+   defaultSkillImportantEmails,
+   defaultSkillSearch,
+   defaultSkillResearch,
