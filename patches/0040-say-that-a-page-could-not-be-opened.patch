@@ -1,0 +1,43 @@
+Say that a page could not be opened, not that search is down
+
+The app gave one text for a failed web search and for a page it could not open: that the organisation's search needs
+checking. A model that reads this about a single page can take search to be down, stop looking, and tell the person so.
+
+A page that fails now has its own words: other searches and pages may still work, and the person should hear when the
+answer needed this page. No detail of the gateway's error is passed on.
+
+Drop this when Thunderbolt's own text tells a failed page from a failed search.
+
+diff --git a/src/integrations/otari-search/api.test.ts b/src/integrations/otari-search/api.test.ts
+index f959ccb..05050de 100644
+--- a/src/integrations/otari-search/api.test.ts
++++ b/src/integrations/otari-search/api.test.ts
+@@ -98,3 +98,13 @@ it.each([400, 401, 403, 429, 500])(
+     expect(fetch).toHaveBeenCalledTimes(1)
+   },
+ )
++
++it('says that one page could not be opened, which does not mean that search is down', async () => {
++  spyOn(globalThis, 'fetch').mockResolvedValue(new Response('secret upstream details', { status: 502 }))
++  const api = createOtariWebApi('https://gateway.example/api/v1', async () => 'key')
++  const failure = await api
++    .fetchContent({ url: 'https://example.com/page' }, http)
++    .catch((error: Error) => error.message)
++  expect(failure).toStartWith('This page could not be opened.')
++  expect(failure).not.toMatch(/search provider|secret/)
++})
+diff --git a/src/integrations/otari-search/api.ts b/src/integrations/otari-search/api.ts
+index 64dfde8..24bda54 100644
+--- a/src/integrations/otari-search/api.ts
++++ b/src/integrations/otari-search/api.ts
+@@ -56,7 +56,9 @@ export const createOtariWebApi = (
+       }
+       // eslint-disable-next-line preserve-caught-error
+       throw new Error(
+-        'Otari could not complete this web request. Check the search provider and web access settings in Otari.',
++        path === 'fetch'
++          ? 'This page could not be opened. Web search and other pages may still work. If the answer needed this page, tell the person that it could not be opened.'
++          : 'Otari could not complete this web request. Check the search provider and web access settings in Otari.',
+       )
+     }
+   }
