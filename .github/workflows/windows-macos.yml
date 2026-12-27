@@ -1,0 +1,130 @@
+name: Windows and macOS
+
+# Builds the app for Windows and macOS, opens it and keeps a picture of its first screen. These builds are unsigned and
+# nobody is offered them: this workflow holds no key and publishes nothing. app.yml releases the Linux app.
+# Budget: 30 minutes.
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Thunderbolt's release tag; empty means the newest
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Once, on Linux, so that every build starts from the same files as the Linux app.
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # our number in the version is the count of commits
+          persist-credentials: false
+      - id: prepare
+        env:
+          APP_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          tag=${TAG:-$(gh release view --repo thunderbird/thunderbolt --json tagName --jq .tagName)}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release tag: $tag"; exit 1; }
+          ./prepare.sh "$tag" src
+          [ ! -e src/admin ] || { echo "::error::admin/ is in the source"; exit 1; }
+          rm -rf src/.git src/.claude src/CLAUDE.md # links, which Windows can't unpack
+          tar -czf src.tar.gz src
+          echo "version=${tag#v}+$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          path: src.tar.gz
+          retention-days: 1
+
+  build:
+    needs: source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, runner: windows-2025, file: 'nsis/*-setup.exe', as: currentai-desktop-setup.exe }
+          - { system: macos, runner: macos-26, file: 'dmg/*.dmg', as: currentai-desktop.dmg }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 'lts/*'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Build
+        env:
+          UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          VERSION: ${{ needs.source.outputs.version }}
+          FILE: ${{ matrix.file }}
+          AS: ${{ matrix.as }}
+        run: |
+          tar -xzf src.tar.gz
+          ./build.sh src "$VERSION" update.pub
+          mkdir app
+          cp src/src-tauri/target/release/bundle/$FILE "app/$AS"
+          ls -l app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.system }}
+          path: app
+          retention-days: 7
+
+  check:
+    needs: build
+    if: ${{ !cancelled() }} # one system's failed build doesn't hide how the other does
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: windows, runner: windows-2025 }
+          - { system: macos, runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.system }}
+          path: app
+      - if: matrix.system == 'windows'
+        run: |
+          python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1
+          v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
+      - if: matrix.system == 'macos'
+        run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-screen-${{ matrix.system }}
+          path: |
+            first-screen.png
+            screen.png

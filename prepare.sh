@@ -24,6 +24,9 @@ sed -i 's|^authors = .*|authors = ["Current AI"]|' src-tauri/Cargo.toml
 # The page the browser ends on after a sign-in.
 sed -i "s|Thunderbolt|$name|g" src-tauri/src/oauth_complete.html
 
+# macOS shows these two when the app first asks for the microphone or the camera.
+sed -i "s|<string>Thunderbolt uses|<string>$name uses|" src-tauri/Info.plist
+
 # The app's own texts name it in every language. Texts about Thunderbolt's command line, servers, accounts and
 # search keep its name: those are still Thunderbolt's.
 NAME=$name perl -i -pe '
