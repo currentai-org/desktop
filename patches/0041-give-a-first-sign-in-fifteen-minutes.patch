@@ -1,0 +1,46 @@
+Give a first sign-in fifteen minutes
+
+The app stopped waiting for the browser after five minutes, and the page at the end then said that localhost refused to
+connect. A first sign-in can include a new password and an authenticator, and a careful person needs longer than that.
+
+Drop this when Thunderbolt waits ten minutes or more.
+
+diff --git a/src-tauri/src/oauth_server.rs b/src-tauri/src/oauth_server.rs
+index aa8fe7b..a3634db 100644
+--- a/src-tauri/src/oauth_server.rs
++++ b/src-tauri/src/oauth_server.rs
+@@ -129,8 +129,8 @@ fn read_request(
+     None
+ }
+ 
+-/// Five seconds beyond the frontend timeout; bounds abandoned native listeners too.
+-const ACCEPT_TIMEOUT: Duration = Duration::from_secs(305);
++/// Five seconds beyond the longest frontend timeout; bounds abandoned native listeners too.
++const ACCEPT_TIMEOUT: Duration = Duration::from_secs(905);
+ /// A local redirect sends its headers immediately; a stalled probe must yield the listener.
+ const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+ 
+diff --git a/src/lib/oauth-loopback.ts b/src/lib/oauth-loopback.ts
+index 132abd5..cb7da3b 100644
+--- a/src/lib/oauth-loopback.ts
++++ b/src/lib/oauth-loopback.ts
+@@ -17,8 +17,8 @@ import {
+ } from './auth'
+ import { generateCodeChallenge, generateCodeVerifier } from './pkce'
+ 
+-/** Timeout for the user to complete auth in the browser (5 minutes) */
+-const oauthTimeoutMs = 5 * 60 * 1000
++/** Timeout for the user to complete auth in the browser (15 minutes: a first sign-in can include a new password and an authenticator) */
++const oauthTimeoutMs = 15 * 60 * 1000
+ 
+ /** Sentinel used to distinguish timeout rejections from real errors without fragile string matching */
+ const oauthTimeout = Symbol('oauth-timeout')
+@@ -32,7 +32,7 @@ const oauthTimeout = Symbol('oauth-timeout')
+  * then validates the response and exchanges the code for tokens.
+  *
+  * @param provider - The OAuth provider to authenticate with
+- * @param timeoutMs - How long to wait for the user to complete auth (default: 5 minutes)
++ * @param timeoutMs - How long to wait for the user to complete auth (default: 15 minutes)
+  * @returns Token + user info on success, `null` on timeout/cancellation
+  * @throws On state mismatch, provider error, token exchange failure, or server start failure
+  */
