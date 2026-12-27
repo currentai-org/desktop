@@ -25,31 +25,31 @@ index 20b4406..11418e0 100644
            retryCount={retryCount}
            retriesExhausted={retriesExhausted}
 diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
-index c035131..fa5e29e 100644
+index e9705e6..49b89c3 100644
 --- a/src/components/chat/chat-ui.tsx
 +++ b/src/components/chat/chat-ui.tsx
 @@ -23,7 +23,7 @@ import { AppLogo } from '../app-logo'
  import { getGreeting } from './chat-ui-greeting'
  import { useLingui } from '@lingui/react/macro'
  import { ChatContentReady } from './chat-content-ready'
--import { SignInAgain } from '@/org-setup/sign-in-again'
-+import { ModelsSignInAgain, SignInAgain } from '@/org-setup/sign-in-again'
+-import { ServerSignIn } from '@/org-setup/sign-in-again'
++import { ModelsSignInAgain, ServerSignIn } from '@/org-setup/sign-in-again'
  import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
  
  const MiniAppApprovalHost = lazy(() =>
 @@ -227,6 +227,7 @@ export default function ChatUI() {
              <div className="w-full max-w-[696px] min-w-[268px]">
                <PermissionDialogHost />
-               <SignInAgain />
+               <ServerSignIn />
 +              <ModelsSignInAgain />
                {/* The head of the queue is on screen; the rest wait their turn. */}
                {skillDeleteQueue[0] && (
                  <Suspense fallback={null}>
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index d1ac80b..c93be8f 100644
+index aff54e6..a77e635 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
-@@ -236,12 +236,14 @@ export const refreshOrg = async (
+@@ -227,12 +227,14 @@ export const refreshOrg = async (
    return members
  }
  
@@ -68,7 +68,7 @@ index d1ac80b..c93be8f 100644
  ) => {
    const { inference } = getOtariEndpoints(org.origin)
    const attempt = await getProviderConnectionAttempt(db, 'otari')
-@@ -255,12 +257,18 @@ export const signInToModels = async (
+@@ -246,12 +248,18 @@ export const signInToModels = async (
      attempt,
      signal,
    })
@@ -91,20 +91,16 @@ index d1ac80b..c93be8f 100644
  }
  
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index 693da01..0425101 100644
+index fe6fa2b..c2517a2 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
-@@ -2,15 +2,28 @@
-  * License, v. 2.0. If a copy of the MPL was not distributed with this
-  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
- 
-+import { Chat } from '@ai-sdk/react'
- import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
- import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
+@@ -7,15 +7,26 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
  import type { ReactNode } from 'react'
+ import ReactMarkdown from 'react-markdown'
 +import { useChatStore } from '@/chats/chat-store'
 +import { ChatMessages } from '@/components/chat/chat-messages'
-+import { ExternalLinkDialogProvider } from '@/components/chat/markdown-utils'
+ import { ExternalLinkDialogProvider, markdownComponents } from '@/components/chat/markdown-utils'
 +import { ContentViewProvider } from '@/content-view/context'
  import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
  import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
@@ -119,13 +115,15 @@ index 693da01..0425101 100644
 +  resetStore,
 +} from '@/test-utils/chat-store-mocks'
  import { createTestProvider } from '@/test-utils/test-provider'
--import { SignInAgain } from './sign-in-again'
-+import { ModelsSignInAgain, SignInAgain } from './sign-in-again'
+ import type { ThunderboltUIMessage } from '@/types'
+ import { isOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
+-import { ServerSignIn } from './sign-in-again'
++import { ModelsSignInAgain, ServerSignIn } from './sign-in-again'
  
- const server = {
-   id: 's1',
-@@ -91,3 +104,91 @@ describe('a server whose sign-in has ended', () => {
-     expect(screen.queryByRole('status')).toBeNull()
+ const origin = 'https://ai.example.org'
+ const unasked = () => Object.assign(new Error('no'), { status: 401 })
+@@ -239,3 +250,88 @@ describe('a sign-in link in an answer', () => {
+     expect(isOrgSignIn(link)).toBe(false)
    })
  })
 +
@@ -152,9 +150,6 @@ index 693da01..0425101 100644
 +    })
 +    return { regenerate, renew }
 +  }
-+  const join = () =>
-+    localStorage.setItem('org-setup', JSON.stringify({ name: 'Example Shelter', origin: 'https://ai.example.org' }))
-+  const press = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Sign in' })))
 +
 +  it.each([ended, '401 Invalid API key', '{"error":"no","status":401}'])(
 +    'are named, and one press signs in and asks again: %s',
@@ -162,7 +157,7 @@ index 693da01..0425101 100644
 +      join()
 +      const { regenerate, renew } = await show(message)
 +      expect(screen.getByRole('status').textContent).toContain('Your sign-in to Example Shelter has ended.')
-+      await press()
++      await press('Sign in')
 +      expect((renew.mock.calls as unknown[][])[0]?.[1]).toMatchObject({ origin: 'https://ai.example.org' })
 +      expect(regenerate).toHaveBeenCalledTimes(1)
 +    },
@@ -175,7 +170,7 @@ index 693da01..0425101 100644
 +      throw new Error('closed')
 +    })
 +    const { regenerate } = await show(ended, failing)
-+    await press()
++    await press('Sign in')
 +    expect(screen.getByRole('status').textContent).toContain('The sign-in did not finish.')
 +    expect(regenerate).not.toHaveBeenCalled()
 +  })
@@ -217,60 +212,36 @@ index 693da01..0425101 100644
 +  })
 +})
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index 1fc39f4..3a41588 100644
+index 71e62e1..c9da88c 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
-@@ -2,15 +2,21 @@
-  * License, v. 2.0. If a copy of the MPL was not distributed with this
-  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
- 
-+import { useChat } from '@ai-sdk/react'
+@@ -5,18 +5,20 @@
+ import { useChat } from '@ai-sdk/react'
  import { Trans } from '@lingui/react/macro'
  import { KeyRound } from 'lucide-react'
+-import { type ReactNode, useState } from 'react'
 +import { type ReactNode, useEffect, useRef, useState } from 'react'
-+import { useCurrentChatSession } from '@/chats/chat-store'
+ import { useCurrentChatSession } from '@/chats/chat-store'
  import { Button } from '@/components/ui/button'
  import { useDatabase } from '@/contexts'
  import { useMcpServerOAuth, type UseMcpServerOAuthOptions } from '@/hooks/use-mcp-server-oauth'
  import { getAuthToken } from '@/lib/auth-token'
 +import { getErrorStatusCode } from '@/lib/error-utils'
 +import { createIdentityController } from '@/lib/identity-lifetime'
- import { useMCP } from '@/lib/mcp-provider'
+ import { type MCPServerConnection, useMCP } from '@/lib/mcp-provider'
+ import { isUnauthorizedError } from '@/lib/mcp-unauthorized-error'
  import { createProxyFetch } from '@/lib/proxy-fetch'
  import { useLocalSettingsStore } from '@/stores/local-settings-store'
-+import { getJoined, renewModelsKey } from './org-setup'
+ import type { ThunderboltUIMessage } from '@/types'
+-import { orgServer } from './org-setup'
++import { getJoined, orgServer, renewModelsKey } from './org-setup'
+ import { useOpenedSignIn } from './org-sign-in-link'
  
- type SignInAgainProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'>
- 
-@@ -35,19 +41,73 @@ export const SignInAgain = ({ startMcpOAuthFlow }: SignInAgainProps) => {
-   const isWaiting = card?.phase === 'authorizing'
- 
-   return (
--    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
--      <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
--      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">
--        {isWaiting ? (
--          <Trans>Sign in to {name} in your browser, then come back here.</Trans>
--        ) : (
--          <Trans>Your sign-in to {name} has ended. Until you sign in again, answers can't use its tools.</Trans>
--        )}
--        {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
--      </p>
--      <Button size="sm" disabled={isWaiting} onClick={() => startAuthorize(server)}>
--        <Trans>Sign in</Trans>
--      </Button>
--    </div>
-+    <Notice isWaiting={isWaiting} onSignIn={() => startAuthorize(server)}>
-+      {isWaiting ? (
-+        <Trans>Sign in to {name} in your browser, then come back here.</Trans>
-+      ) : (
-+        <Trans>Your sign-in to {name} has ended. Until you sign in again, answers can't use its tools.</Trans>
-+      )}
-+      {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
-+    </Notice>
+ type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
+@@ -124,6 +126,54 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
    )
  }
-+
+ 
 +type ModelsSignInAgainProps = { useSession?: typeof useCurrentChatSession; renew?: typeof renewModelsKey }
 +
 +/** The organisation's own models are the only ones from Otari, whose refusal has no body the app can read. */
@@ -310,7 +281,7 @@ index 1fc39f4..3a41588 100644
 +  }
 +
 +  return (
-+    <Notice isWaiting={status === 'waiting'} onSignIn={signIn}>
++    <Notice isWaiting={status === 'waiting'} onPress={signIn}>
 +      {status === 'waiting'
 +        ? 'Sign in in your browser, then come back here.'
 +        : `Your sign-in to ${org.name} has ended. Sign in again to get answers.`}
@@ -319,14 +290,6 @@ index 1fc39f4..3a41588 100644
 +  )
 +}
 +
-+type NoticeProps = { isWaiting: boolean; onSignIn: () => void; children: ReactNode }
-+
-+const Notice = ({ isWaiting, onSignIn, children }: NoticeProps) => (
-+  <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
-+    <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
-+    <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
-+    <Button size="sm" disabled={isWaiting} onClick={onSignIn}>
-+      <Trans>Sign in</Trans>
-+    </Button>
-+  </div>
-+)
+ type NoticeProps = { isWaiting?: boolean; action?: string; onPress: () => void; other?: ReactNode; children: ReactNode }
+ 
+ const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (

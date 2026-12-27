@@ -1,0 +1,208 @@
+Say which chat a search hit is in, and when
+
+A hit inside a message showed only the words around it. With a few weeks of chats many hits read the same, and the only
+way to tell them apart was to open each one. A message now also says the name of its chat and the day it was written, and
+a chat the day it began. The name is looked up when the search runs, so the index stays as it is.
+
+Drop this when Thunderbolt names the chat in its own search results.
+diff --git a/src/search/palette/search-result-item.test.tsx b/src/search/palette/search-result-item.test.tsx
+index 31d1a5a..10f777d 100644
+--- a/src/search/palette/search-result-item.test.tsx
++++ b/src/search/palette/search-result-item.test.tsx
+@@ -5,6 +5,8 @@
+ import { Command, CommandList } from '@/components/ui/command'
+ import { fireEvent, render, screen } from '@testing-library/react'
+ import { describe, expect, it, mock } from 'bun:test'
++import { getFormatters } from '@/i18n/format'
++import { uuidv7ToDate } from '@/lib/utils'
+ import type { SearchEntityType, SearchResult } from '../types'
+ import { SearchResultItem } from './search-result-item'
+ 
+@@ -51,6 +53,26 @@ describe('SearchResultItem', () => {
+     expect(occurrences).toBe(1)
+   })
+ 
++  it('says in which chat and on which day a message was written', () => {
++    const id = '01a22f5d-6400-7000-8000-000000000001'
++    const { container } = renderRow({
++      id,
++      entityType: 'message',
++      title: '',
++      snippet: 'the shed',
++      chatTitle: 'Garden plans',
++      to: '/chats/thread-1',
++    })
++    expect(container.textContent).toContain(`Garden plans · ${getFormatters('en').date(uuidv7ToDate(id))}`)
++  })
++
++  it('gives a chat its day, and anything else none', () => {
++    const id = '01a22f5d-6400-7000-8000-000000000001'
++    const day = getFormatters('en').date(uuidv7ToDate(id))
++    expect(renderRow({ ...chatResult, id }).container.textContent).toContain(day)
++    expect(renderRow({ ...chatResult, id, entityType: 'skill' }).container.textContent).not.toContain(day)
++  })
++
+   it('highlights the matched query token in both title and snippet', () => {
+     const { container } = renderRow(chatResult, { query: 'trip' })
+     const highlighted = Array.from(container.querySelectorAll('mark')).map((m) => m.textContent)
+diff --git a/src/search/palette/search-result-item.tsx b/src/search/palette/search-result-item.tsx
+index 2ff8104..476e703 100644
+--- a/src/search/palette/search-result-item.tsx
++++ b/src/search/palette/search-result-item.tsx
+@@ -3,6 +3,9 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { CommandItem } from '@/components/ui/command'
++import { useFormatters } from '@/i18n/use-formatters'
++import { uuidv7ToDate } from '@/lib/utils'
++import { validate as isUuid, version as uuidVersion } from 'uuid'
+ import { HighlightMatch } from '../highlight'
+ import type { SearchEntityType, SearchResult } from '../types'
+ import { entityIcons } from './entity-meta'
+@@ -24,11 +27,16 @@ export const SearchResultItem = ({
+   onSelect: (to: string, entityType: SearchEntityType, id: string) => void
+ }) => {
+   const Icon = entityIcons[result.entityType]
++  const formatters = useFormatters()
+ 
+   // Messages have no title, so the snippet is the row's primary text; everything
+   // else shows title as primary with the snippet as a muted secondary line.
+   const primaryText = result.title || result.snippet
+   const secondaryText = result.title ? result.snippet : ''
++  // Chats and messages say when, and a message says in which chat: many hits read the same without it.
++  const isDated = result.entityType === 'chat' || result.entityType === 'message'
++  const date = isDated && isUuid(result.id) && uuidVersion(result.id) === 7 && formatters.date(uuidv7ToDate(result.id))
++  const place = [result.chatTitle, date].filter(Boolean).join(' · ')
+ 
+   return (
+     <CommandItem
+@@ -48,6 +56,9 @@ export const SearchResultItem = ({
+             <HighlightMatch text={secondaryText} query={query} />
+           </span>
+         ) : null}
++        {place ? (
++          <span className="text-muted-foreground truncate text-[length:var(--font-size-xs)]">{place}</span>
++        ) : null}
+       </div>
+     </CommandItem>
+   )
+diff --git a/src/search/types.ts b/src/search/types.ts
+index ff4c83f..7304a05 100644
+--- a/src/search/types.ts
++++ b/src/search/types.ts
+@@ -11,6 +11,8 @@ export type SearchResult = {
+   entityType: SearchEntityType
+   title: string
+   snippet: string
++  /** The chat a message is in: a message has no title of its own. */
++  chatTitle?: string
+   /** Router path to navigate to when the result is selected. */
+   to: string
+ }
+diff --git a/src/search/use-search.test.ts b/src/search/use-search.test.ts
+index f8eeb65..3200ef9 100644
+--- a/src/search/use-search.test.ts
++++ b/src/search/use-search.test.ts
+@@ -64,6 +64,7 @@ describe('search statements end-to-end against real SQLite', () => {
+   const makeDb = (): Database => {
+     const db = new Database(':memory:')
+     db.run(buildCreateSql())
++    db.run('CREATE TABLE chat_threads(id TEXT PRIMARY KEY, title TEXT)')
+     const insert = db.prepare('INSERT INTO search_index(id, entity_type, parent_id, title, body) VALUES (?,?,?,?,?)')
+     insert.run(idAt('01'), 'message', 't1', '', '東京の天気はどうですか。明日は晴れです')
+     insert.run(idAt('02'), 'chat', null, 'São Paulo trip', '')
+@@ -80,6 +81,17 @@ describe('search statements end-to-end against real SQLite', () => {
+ 
+   const ids = (db: Database, query: string): string[] => search(db, query).map((row) => row.id.slice(-2))
+ 
++  it('says which chat a message is in, on both paths, by the name the chat has now', () => {
++    const db = makeDb()
++    db.run(`INSERT INTO chat_threads VALUES ('t1', 'Old name'), ('t2', 'Cancelled meeting')`)
++    db.run(`UPDATE chat_threads SET title = 'Weather talk' WHERE id = 't1'`)
++    const titles = (query: string) =>
++      search(db, query).map((row) => (row as Row & { chat_title: string | null }).chat_title)
++    expect(titles('weather')).toEqual(['Weather talk'])
++    expect(titles('キャンセル')).toEqual(['Cancelled meeting'])
++    expect(titles('paulo trip')).toEqual([null])
++  })
++
+   it('finds Japanese content, which unicode61 cannot tokenize', () => {
+     const db = makeDb()
+     // Two characters: too short for a trigram MATCH, which is why this path is
+@@ -93,6 +105,7 @@ describe('search statements end-to-end against real SQLite', () => {
+   it('hides an unshipped built-in skill but keeps shipped and user skills, on both result paths', () => {
+     const db = new Database(':memory:')
+     db.run(buildCreateSql())
++    db.run('CREATE TABLE chat_threads(id TEXT PRIMARY KEY, title TEXT)')
+     const insert = db.prepare('INSERT INTO search_index(id, entity_type, parent_id, title, body) VALUES (?,?,?,?,?)')
+     insert.run('01996330-0000-7000-8000-000000000099', 'skill', null, 'Future guide', 'zebra 天気')
+     insert.run(defaultSkillWeather.id, 'skill', null, 'Weather', 'zebra 天気')
+@@ -158,6 +171,7 @@ describe('search statements end-to-end against real SQLite', () => {
+     // unshown character and must still be marked truncated.
+     const db = new Database(':memory:')
+     db.run(buildCreateSql())
++    db.run('CREATE TABLE chat_threads(id TEXT PRIMARY KEY, title TEXT)')
+     const insert = db.prepare('INSERT INTO search_index(id, entity_type, parent_id, title, body) VALUES (?,?,?,?,?)')
+     // Hit at position 1, so S = 1 and the window covers 1…80.
+     insert.run(idAt('08'), 'message', 't4', '', `天${'あ'.repeat(79)}`) // exactly 80 — nothing cut
+@@ -172,6 +186,7 @@ describe('search statements end-to-end against real SQLite', () => {
+   it('leaves the snippet empty for a title-only substring hit', () => {
+     const db = new Database(':memory:')
+     db.run(buildCreateSql())
++    db.run('CREATE TABLE chat_threads(id TEXT PRIMARY KEY, title TEXT)')
+     db.run(`INSERT INTO search_index(id, entity_type, parent_id, title, body) VALUES (?, 'chat', NULL, ?, '')`, [
+       idAt('06'),
+       '天気タイトル',
+@@ -229,6 +244,7 @@ describe('buildSearchStatement excluded types', () => {
+   it('still returns the one visible match when more than the limit of hidden rows match', () => {
+     const db = new Database(':memory:')
+     db.run(buildCreateSql())
++    db.run('CREATE TABLE chat_threads(id TEXT PRIMARY KEY, title TEXT)')
+     for (let i = 0; i < 60; i++) {
+       db.run(insertRow, [`01900000-0000-7000-8000-${String(i).padStart(12, '0')}`, 'model', 'report model'])
+     }
+diff --git a/src/search/use-search.ts b/src/search/use-search.ts
+index e53fba0..6e57d56 100644
+--- a/src/search/use-search.ts
++++ b/src/search/use-search.ts
+@@ -19,10 +19,14 @@ type SearchRow = {
+   parent_id: string | null
+   title: string | null
+   snippet: string
++  chat_title: string | null
+ }
+ 
+ const resultLimit = 50
+ 
++/** The chat a hit is in. Looked up here, so renaming a chat needs no new index. */
++const chatTitleSql = `(SELECT title FROM chat_threads WHERE chat_threads.id = search_index.parent_id) AS chat_title`
++
+ /** Excerpt from the body column, 15 tokens wide. */
+ const matchSnippetSql = `snippet(search_index, ${bodyColumnIndex}, '', '', '…', 15)`
+ 
+@@ -92,7 +96,7 @@ export const buildSearchStatement = (
+   if (plan.match !== null || plan.substrings.length === 0) {
+     return {
+       sql:
+-        `SELECT id, entity_type, parent_id, title, ${matchSnippetSql} AS snippet ` +
++        `SELECT id, entity_type, parent_id, title, ${matchSnippetSql} AS snippet, ${chatTitleSql} ` +
+         `FROM search_index WHERE search_index MATCH ?${likeSql ? ` AND ${likeSql}` : ''}${excludeSql ? ` AND ${excludeSql}` : ''} ` +
+         `ORDER BY ${bm25Sql}, id LIMIT ${resultLimit}`,
+       parameters: [plan.match ?? '', ...likeParameters, ...excludeTypes],
+@@ -102,7 +106,7 @@ export const buildSearchStatement = (
+   const [snippetTerm] = plan.substrings
+   return {
+     sql:
+-      `SELECT id, entity_type, parent_id, title, ${substringSnippetSql} AS snippet ` +
++      `SELECT id, entity_type, parent_id, title, ${substringSnippetSql} AS snippet, ${chatTitleSql} ` +
+       `FROM search_index WHERE ${likeSql}${excludeSql ? ` AND ${excludeSql}` : ''} ` +
+       `ORDER BY id DESC LIMIT ${resultLimit}`,
+     parameters: [snippetTerm, snippetTerm, snippetTerm, ...likeParameters, ...excludeTypes],
+@@ -123,6 +127,7 @@ const toResult = (row: SearchRow): SearchResult => {
+     // than duplicating it onto both lines.
+     title: row.title ?? '',
+     snippet: row.snippet,
++    ...(row.entity_type === 'message' && row.chat_title ? { chatTitle: row.chat_title } : {}),
+     to: config.route({ id: row.id, parentId: row.parent_id }),
+   }
+ }

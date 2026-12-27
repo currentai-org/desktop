@@ -4,7 +4,7 @@ was closed and opened again lost its pictures; the newest ten now go with it. Dr
 scanned PDF (its note calls that THU-630) and keeps a chat's pictures after a restart.
 
 diff --git a/shared/agent-core/seed-history.ts b/shared/agent-core/seed-history.ts
-index 3c1f5127..996c9ff0 100644
+index 3c1f512..996c9ff 100644
 --- a/shared/agent-core/seed-history.ts
 +++ b/shared/agent-core/seed-history.ts
 @@ -9,8 +9,8 @@
@@ -49,7 +49,7 @@ index 3c1f5127..996c9ff0 100644
            : fauxAssistantMessage(turn.text),
      )
 diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
-index d2f0745e..116a70d9 100644
+index d2f0745..116a70d 100644
 --- a/src/acp/built-in-adapter.ts
 +++ b/src/acp/built-in-adapter.ts
 @@ -90,7 +90,7 @@ import {
@@ -75,7 +75,7 @@ index d2f0745e..116a70d9 100644
      () => agentCore.removeAgentWorkspace(context.threadId),
    )
 diff --git a/src/acp/built-in-conversation.ts b/src/acp/built-in-conversation.ts
-index 20791175..611481e9 100644
+index 2079117..611481e 100644
 --- a/src/acp/built-in-conversation.ts
 +++ b/src/acp/built-in-conversation.ts
 @@ -109,6 +109,11 @@ type AttachmentData = Extract<ThunderboltUIMessage['parts'][number], { type: 'da
@@ -207,7 +207,7 @@ index 20791175..611481e9 100644
    turns.reduce<SeedTurn[]>((acc, turn) => {
 diff --git a/src/acp/scans-and-earlier-pictures.test.ts b/src/acp/scans-and-earlier-pictures.test.ts
 new file mode 100644
-index 00000000..d9c3271d
+index 0000000..d9c3271
 --- /dev/null
 +++ b/src/acp/scans-and-earlier-pictures.test.ts
 @@ -0,0 +1,108 @@
@@ -320,7 +320,7 @@ index 00000000..d9c3271d
 +  })
 +})
 diff --git a/src/files/transformers/index.ts b/src/files/transformers/index.ts
-index de4a296a..8e0738b8 100644
+index de4a296..8e0738b 100644
 --- a/src/files/transformers/index.ts
 +++ b/src/files/transformers/index.ts
 @@ -19,8 +19,8 @@ import { importWhenReachable } from '@/lib/import-when-reachable'
@@ -335,7 +335,7 @@ index de4a296a..8e0738b8 100644
  export type Transformer = (file: StoredFile) => Promise<TransformOutput>
  
 diff --git a/src/files/transformers/pdf-to-images.test.ts b/src/files/transformers/pdf-to-images.test.ts
-index 23fdd54c..e54be720 100644
+index 23fdd54..e54be72 100644
 --- a/src/files/transformers/pdf-to-images.test.ts
 +++ b/src/files/transformers/pdf-to-images.test.ts
 @@ -73,7 +73,7 @@ describe('pdfToImages', () => {
@@ -348,7 +348,7 @@ index 23fdd54c..e54be720 100644
      expect(getPage).toHaveBeenCalledTimes(10)
      expect(close).toHaveBeenCalledTimes(1)
 diff --git a/src/files/transformers/pdf-to-images.ts b/src/files/transformers/pdf-to-images.ts
-index 1c7ee9b8..7e41bc46 100644
+index 1c7ee9b..7e41bc4 100644
 --- a/src/files/transformers/pdf-to-images.ts
 +++ b/src/files/transformers/pdf-to-images.ts
 @@ -59,7 +59,7 @@ const drawnOffMainThread = (task: ImageRenderTask) =>

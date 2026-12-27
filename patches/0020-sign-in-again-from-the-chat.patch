@@ -1,10 +1,13 @@
-A tool server's sign-in that has ended is said in the chat, above the message box, with a button that signs in again. Upstream
-says so only on the server's own card under Settings: in the chat the tools were simply gone. Every organisation's sign-in ends
-some day, so everybody meets this. It uses the sign-in that card uses, and says nothing of a server nobody has signed in to yet.
-Drop this when upstream says it in the chat.
+The chat offers a sign-in to a tool server, above the message box, in two cases that upstream shows only on the server's card
+under Settings. One is a sign-in that has ended, as every organisation's does some day. The other is a service the organisation
+lists and the person has never signed in to, once a question that names it was answered without it; "Not now" puts that offer
+away for good. After either sign-in the app asks the question again if its answer used none of that server's tools, because a
+model that has just said it can't reach a service tends to repeat that. A sign-in link from the organisation's own server
+(Otari) opens with one press and is shown without its ticket, and the chat then offers to ask again. This builds on 0004 and
+0010. Drop it when upstream offers both sign-ins in the chat.
 
 diff --git a/src/components/chat/chat-ui.test.tsx b/src/components/chat/chat-ui.test.tsx
-index 901b5038..4f46d709 100644
+index 901b503..4f46d70 100644
 --- a/src/components/chat/chat-ui.test.tsx
 +++ b/src/components/chat/chat-ui.test.tsx
 @@ -14,6 +14,7 @@ import { ContentViewProvider } from '@/content-view/context'
@@ -27,14 +30,14 @@ index 901b5038..4f46d709 100644
            </QueryWrapper>
          </CreateItemProvider>
 diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
-index b18cd5b1..c035131b 100644
+index b18cd5b..e9705e6 100644
 --- a/src/components/chat/chat-ui.tsx
 +++ b/src/components/chat/chat-ui.tsx
 @@ -23,6 +23,7 @@ import { AppLogo } from '../app-logo'
  import { getGreeting } from './chat-ui-greeting'
  import { useLingui } from '@lingui/react/macro'
  import { ChatContentReady } from './chat-content-ready'
-+import { SignInAgain } from '@/org-setup/sign-in-again'
++import { ServerSignIn } from '@/org-setup/sign-in-again'
  import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
  
  const MiniAppApprovalHost = lazy(() =>
@@ -42,44 +45,126 @@ index b18cd5b1..c035131b 100644
              </AnimatePresence>
              <div className="w-full max-w-[696px] min-w-[268px]">
                <PermissionDialogHost />
-+              <SignInAgain />
++              <ServerSignIn />
                {/* The head of the queue is on screen; the rest wait their turn. */}
                {skillDeleteQueue[0] && (
                  <Suspense fallback={null}>
-diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+diff --git a/src/components/chat/markdown-utils.tsx b/src/components/chat/markdown-utils.tsx
+index 6a25b0d..a8c3b84 100644
+--- a/src/components/chat/markdown-utils.tsx
++++ b/src/components/chat/markdown-utils.tsx
+@@ -29,6 +29,7 @@ import { canUseBrowserPanel } from '@/lib/browser-panel'
+ import { cameUnchanged } from '@/lib/unchanged-links'
+ import { isContactUrl, isSafeUrl } from '@/lib/url-utils'
+ import { orgServer } from '@/org-setup/org-setup'
++import { isOrgSignIn, useOpenedSignIn } from '@/org-setup/org-sign-in-link'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { CitationMap } from '@/types/citation'
+ 
+@@ -209,6 +210,11 @@ export const ExternalLinkDialogProvider = memo(
+         const action = resolveLinkAction(linkBehavior, { canUseSidebar: desktop, isSafe: isSafeUrl(url) })
+         const { sessions, currentSessionId } = useChatStore.getState()
+         const messages = sessions.get(currentSessionId ?? '')?.chatInstance.messages ?? []
++        if (action === 'dialog' && isOrgSignIn(url)) {
++          useOpenedSignIn.setState({ questionId: messages.findLast(({ role }) => role === 'user')?.id })
++          void openExternally(url)
++          return
++        }
+         if (
+           action === 'browser' ||
+           (action === 'dialog' && cameUnchanged(url, messages, (server) => orgServer(server)?.linksTo ?? []))
+@@ -324,7 +330,8 @@ const SafeLink = memo((props: ComponentProps<'a'>) => {
+ 
+   return (
+     <a {...restProps} href={href} target="_blank" rel="noopener noreferrer" onClick={handleClick}>
+-      {children}
++      {/* The ticket is for this person alone, so it stays off the screen. */}
++      {isOrgSignIn(href) && children === href ? href.split('#')[0] : children}
+     </a>
+   )
+ })
+diff --git a/src/org-setup/org-sign-in-link.ts b/src/org-setup/org-sign-in-link.ts
 new file mode 100644
-index 00000000..693da01f
+index 0000000..98ab319
 --- /dev/null
-+++ b/src/org-setup/sign-in-again.test.tsx
-@@ -0,0 +1,93 @@
++++ b/src/org-setup/org-sign-in-link.ts
+@@ -0,0 +1,20 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
++import { create } from 'zustand'
++import { getJoined } from './org-setup'
++
++/** The question whose answer held a sign-in link that the person has opened. */
++export const useOpenedSignIn = create<{ questionId?: string }>(() => ({}))
++
++/**
++ * Whether a link is the page where the organisation's own server signs a person in to a service it reads for them. The
++ * ticket stands after the #, so opening the page sends it nowhere, and the page gives it to that same server only. A link
++ * with anything else changed or added isn't one.
++ */
++export const isOrgSignIn = (link: string) => {
++  const joined = getJoined()
++  const ticket = /#ticket=[\w-]+$/.exec(link)?.[0]
++  return Boolean(joined && ticket) && link === `${joined?.origin}/api/v1/mcp-connections/sign-in${ticket}`
++}
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+new file mode 100644
+index 0000000..fe6fa2b
+--- /dev/null
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -0,0 +1,241 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Chat } from '@ai-sdk/react'
 +import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-+import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
 +import type { ReactNode } from 'react'
++import ReactMarkdown from 'react-markdown'
++import { ExternalLinkDialogProvider, markdownComponents } from '@/components/chat/markdown-utils'
 +import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
 +import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
 +import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
 +import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
 +import { createTestProvider } from '@/test-utils/test-provider'
-+import { SignInAgain } from './sign-in-again'
++import type { ThunderboltUIMessage } from '@/types'
++import { isOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
++import { ServerSignIn } from './sign-in-again'
 +
-+const server = {
-+  id: 's1',
-+  name: 'org-tools',
-+  url: 'https://tools.example.org/mcp',
-+  type: 'http' as const,
-+  enabled: true,
-+}
++const origin = 'https://ai.example.org'
++const unasked = () => Object.assign(new Error('no'), { status: 401 })
++const client = { tools: async () => ({}), close: async () => {} } as unknown as MCPClient
++const say = (id: string, role: 'user' | 'assistant', text: string): ThunderboltUIMessage => ({
++  id,
++  role,
++  parts: [{ type: 'text', text }],
++})
 +
-+/** The notice, for a server whose connects end one after the other in these ways. */
-+const show = async (connects: (MCPClient | Error)[], start?: typeof startMcpOAuthFlow) => {
++const join = (...listed: string[]) =>
++  localStorage.setItem(
++    'org-setup',
++    JSON.stringify({
++      name: 'Example Shelter',
++      origin,
++      servers: listed.map((name) => ({ name, url: `https://${name}.example.org/mcp` })),
++    }),
++  )
++
++/** The offers in a chat whose question was answered, with these servers in the app, each connecting in these ways in turn. */
++const show = async (question: string, servers: Record<string, (MCPClient | Error)[]>, metadata = {}) => {
 +  spyOn(console, 'error').mockImplementation(() => {})
 +  spyOn(console, 'warn').mockImplementation(() => {})
-+  const createClient = async () => {
-+    const next = connects.shift()!
++  const chat = new Chat<ThunderboltUIMessage>({
++    messages: [say('q1', 'user', question), { ...say('a1', 'assistant', 'No.'), metadata }],
++    transport: { sendMessages: () => new Promise(() => {}), reconnectToStream: async () => null }, // still streaming
++  })
++  const regenerate = spyOn(chat, 'regenerate').mockResolvedValue()
++  const start = mock(async () => ({ status: 'completed' as const }))
++  const createClient = async (name: string) => {
++    const next = servers[name]!.shift()!
 +    if (next instanceof Error) {
 +      throw next
 +    }
@@ -94,113 +179,324 @@ index 00000000..693da01f
 +  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
 +  const Seen = () => {
 +    seen.mcp = useMCP()
-+    return <SignInAgain startMcpOAuthFlow={start} />
++    return (
++      <ServerSignIn
++        startMcpOAuthFlow={start as unknown as typeof startMcpOAuthFlow}
++        useSession={(() => ({ chatInstance: chat })) as never}
++      />
++    )
 +  }
 +  render(<Seen />, { wrapper })
 +  await act(async () => {
-+    await seen.mcp!.addServer(server)
++    for (const name of Object.keys(servers)) {
++      await seen.mcp!.addServer({
++        id: name,
++        name,
++        url: `https://${name}.example.org/mcp`,
++        type: 'http' as const,
++        enabled: true,
++      })
++    }
 +  })
++  return { chat, regenerate, start }
 +}
++const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
 +
 +describe('a server whose sign-in has ended', () => {
 +  beforeAll(setupTestDatabase)
 +  afterAll(teardownTestDatabase)
 +  afterEach(() => {
 +    cleanup()
++    localStorage.clear()
 +    mock.restore()
 +  })
++  const ended = () => new McpOAuthNeedsReauthError('org-tools')
 +
 +  it('is named in the chat, and one press signs in and brings its tools back', async () => {
-+    const start = mock(async () => ({ status: 'completed' as const }))
-+    const client = { tools: async () => ({}), close: async () => {} } as unknown as MCPClient
-+    await show([new McpOAuthNeedsReauthError(server.id), client], start as unknown as typeof startMcpOAuthFlow)
-+    expect(screen.getByRole('status').textContent).toContain('Your sign-in to org-tools has ended.')
-+
-+    await act(async () => {
-+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-+    })
++    const { start } = await show('Hello', { 'org-tools': [ended(), client] })
++    expect(screen.getByRole('status').textContent).toContain(
++      "Your sign-in to org-tools has ended. Until you sign in again, answers can't use its tools.",
++    )
++    await press('Sign in')
 +    expect(start.mock.calls as unknown[][]).toEqual([
-+      [expect.objectContaining({ serverId: server.id, serverUrl: server.url })],
++      [expect.objectContaining({ serverId: 'org-tools', serverUrl: 'https://org-tools.example.org/mcp' })],
 +    ])
 +    expect(screen.queryByRole('status')).toBeNull()
 +  })
 +
++  const mcpTools = { t: { name: 'org-tools', url: 'https://org-tools.example.org/mcp', toolName: 't' } }
++  it.each([
++    ['is asked again when it names the server', 'Look in org-tools.', {}, 1],
++    ['is left alone when it names something else', 'What is 2 plus 2?', {}, 0],
++    ['is left alone when the server answered it', 'Look in org-tools.', { mcpTools }, 0],
++  ])('after the sign-in the last question %s', async (_, question, metadata, times) => {
++    const { regenerate } = await show(question, { 'org-tools': [ended(), client] }, metadata)
++    await press('Sign in')
++    expect(regenerate).toHaveBeenCalledTimes(times)
++  })
++
 +  it('stays, with the reason, when the sign-in fails', async () => {
-+    const start = mock(async () => {
-+      throw new Error('The browser was closed.')
-+    })
-+    await show([new McpOAuthNeedsReauthError(server.id)], start as unknown as typeof startMcpOAuthFlow)
-+    await act(async () => {
-+      fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-+    })
++    const { start } = await show('Hello', { 'org-tools': [ended()] })
++    start.mockRejectedValue(new Error('The browser was closed.'))
++    await press('Sign in')
 +    expect(screen.getByRole('status').textContent).toContain('The browser was closed.')
 +    expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false)
 +  })
 +
++  it('is still named while an answer streams, when no first sign-in is offered', async () => {
++    join('notion')
++    const { chat } = await show('Is it in Notion?', { notion: [unasked()], 'org-tools': [ended()] })
++    expect(screen.getAllByRole('status')).toHaveLength(2)
++    await act(async () => void chat.sendMessage({ text: 'And in Notion now?' }))
++    expect(screen.getByRole('status').textContent).toContain('Your sign-in to org-tools has ended.')
++  })
++})
++
++describe('a first sign-in to a service of the organisation', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(() => localStorage.clear())
++  afterEach(() => {
++    cleanup()
++    localStorage.clear()
++    useOpenedSignIn.setState({ questionId: undefined })
++    mock.restore()
++  })
++
 +  it.each([
-+    ['nobody has signed in to yet', Object.assign(new Error('no'), { status: 401 })],
-+    ['can’t be reached', new Error('Failed to fetch')],
-+  ])('is not said of one that %s', async (_, error) => {
-+    await show([error])
++    ['notion', "What is on Notion's holiday page?"],
++    ['google-drive', 'Find the rota in Drive.'],
++  ])('is offered when a question names it, and one press signs in and asks again: %s', async (name, question) => {
++    join(name)
++    const { regenerate, start } = await show(question, { [name]: [unasked(), client] })
++    expect(screen.getByRole('status').textContent).toContain(`You haven't signed in to ${name} yet.`)
++    await press('Sign in')
++    expect(start).toHaveBeenCalledTimes(1)
++    expect(regenerate).toHaveBeenCalledTimes(1)
 +    expect(screen.queryByRole('status')).toBeNull()
++  })
++
++  it('can be put away for good', async () => {
++    join('notion', 'linear')
++    await show('Is it in Notion?', { notion: [unasked()] })
++    await press('Not now')
++    expect(screen.queryByRole('status')).toBeNull()
++    cleanup()
++    await show('Look in Notion again.', { notion: [unasked()] })
++    expect(screen.queryByRole('status')).toBeNull()
++    await show('And in Linear?', { linear: [unasked()] })
++    expect(screen.getByRole('status').textContent).toContain('linear')
++  })
++
++  it.each([
++    ['the question names no service', 'What is a notional value?', ['notion'], unasked()],
++    ['the organisation does not list it', 'Is it in Notion?', [], unasked()],
++    ['the server is only out of reach', 'Is it in Notion?', ['notion'], new Error('Failed to fetch')],
++  ])('is not offered when %s', async (_, question, listed, error) => {
++    join(...listed)
++    await show(question, { notion: [error] })
++    expect(screen.queryByRole('status')).toBeNull()
++  })
++
++  it('leaves a newer question alone', async () => {
++    join('notion')
++    const { chat, regenerate, start } = await show('Is it in Notion?', { notion: [unasked(), client] })
++    start.mockImplementation(async () => {
++      chat.messages = [...chat.messages, say('q2', 'user', 'Something else'), say('a2', 'assistant', 'Yes.')]
++      return { status: 'completed' as const }
++    })
++    await press('Sign in')
++    expect(regenerate).not.toHaveBeenCalled()
++  })
++
++  it('from a link in the answer asks the same question again with one press', async () => {
++    join()
++    const { regenerate } = await show('Is it in Notion?', {})
++    expect(screen.queryByRole('status')).toBeNull()
++    act(() => useOpenedSignIn.setState({ questionId: 'q1' }))
++    await press('Ask again')
++    expect(regenerate).toHaveBeenCalledTimes(1)
++    expect(screen.queryByRole('status')).toBeNull()
++  })
++})
++
++describe('a sign-in link in an answer', () => {
++  const link = `${origin}/api/v1/mcp-connections/sign-in#ticket=gAAAAAB_x-9`
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(() => join())
++  afterEach(() => localStorage.clear())
++
++  it("is known by the organisation's own address and page", () => expect(isOrgSignIn(link)).toBe(true))
++
++  it.each([
++    ['another host', link.replace('ai.example.org', 'ai.example.org.evil.test')],
++    ['a person before the host', link.replace('https://', 'https://me@')],
++    ['another page', link.replace('sign-in#', 'sign-in/../other#')],
++    ['a query', link.replace('#', '?q=what-they-wrote#')],
++    ['more after the ticket', `${link}&note=what-they-wrote`],
++    ['no ticket', link.split('#')[0]!],
++  ])('is not one with %s', (_, changed) => expect(isOrgSignIn(changed)).toBe(false))
++
++  it('is shown without its ticket, and still opens with it', () => {
++    render(
++      <ExternalLinkDialogProvider>
++        <ReactMarkdown components={markdownComponents}>{`<${link}>`}</ReactMarkdown>
++      </ExternalLinkDialogProvider>,
++      { wrapper: createTestProvider() },
++    )
++    const shown = screen.getByRole('link')
++    expect(shown.textContent).toBe(link.split('#')[0]!)
++    expect(shown.getAttribute('href')).toBe(link)
++    cleanup()
++  })
++
++  it('is none in an app without an organisation', () => {
++    localStorage.clear()
++    expect(isOrgSignIn(link)).toBe(false)
 +  })
 +})
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
 new file mode 100644
-index 00000000..1fc39f46
+index 0000000..71e62e1
 --- /dev/null
 +++ b/src/org-setup/sign-in-again.tsx
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,138 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
++import { useChat } from '@ai-sdk/react'
 +import { Trans } from '@lingui/react/macro'
 +import { KeyRound } from 'lucide-react'
++import { type ReactNode, useState } from 'react'
++import { useCurrentChatSession } from '@/chats/chat-store'
 +import { Button } from '@/components/ui/button'
 +import { useDatabase } from '@/contexts'
 +import { useMcpServerOAuth, type UseMcpServerOAuthOptions } from '@/hooks/use-mcp-server-oauth'
 +import { getAuthToken } from '@/lib/auth-token'
-+import { useMCP } from '@/lib/mcp-provider'
++import { type MCPServerConnection, useMCP } from '@/lib/mcp-provider'
++import { isUnauthorizedError } from '@/lib/mcp-unauthorized-error'
 +import { createProxyFetch } from '@/lib/proxy-fetch'
 +import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import type { ThunderboltUIMessage } from '@/types'
++import { orgServer } from './org-setup'
++import { useOpenedSignIn } from './org-sign-in-link'
 +
-+type SignInAgainProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'>
++type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
++  useSession?: typeof useCurrentChatSession
++}
 +
-+/** A server's sign-in has ended, so the chat has none of its tools until the person signs in again: says so, and does it. */
-+export const SignInAgain = ({ startMcpOAuthFlow }: SignInAgainProps) => {
-+  const { servers, reconnectServer } = useMCP()
++const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
++
++/** Whether a question names a service: `google-drive` by "drive" as well, `notion` by "Notion's". */
++const names = (question: ThunderboltUIMessage | undefined, service: string) =>
++  wordsOf(question?.parts.map((part) => (part.type === 'text' ? part.text : '')).join(' ') ?? '').includes(
++    wordsOf(service).at(-1) ?? '',
++  )
++
++const notNowKey = 'org-setup-not-now'
++const readNotNow = (): string[] => JSON.parse(localStorage.getItem(notNowKey) ?? '[]')
++
++/**
++ * Signs in to a tool server from the chat, as Settings does: to one whose sign-in has ended, and to a service of the
++ * organisation that the person has never signed in to, once a question that names it was answered without it. "Not now"
++ * is for good; Settings keeps offering it.
++ */
++export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSession }: ServerSignInProps) => {
++  const { reconnectServer, servers } = useMCP()
++  const { chatInstance } = useSession()
++  const { messages, status, regenerate } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
 +  const db = useDatabase()
 +  const cloudUrl = useLocalSettingsStore((s) => s.cloudUrl)
++  const [notNow, setNotNow] = useState(readNotNow)
++  const opened = useOpenedSignIn((s) => s.questionId)
 +  const { cardStateFor, startAuthorize } = useMcpServerOAuth({
 +    db,
 +    buildOAuthFetch: () => createProxyFetch({ cloudUrl, getProxyAuthToken: getAuthToken }),
-+    reconnectServer,
++    // If the last question names the server and was answered without its tools, asks it again: a model that has just
++    // said it can't reach a service tends to repeat that.
++    reconnectServer: async (id) => {
++      const server = servers.find((s) => s.id === id)
++      if (!(await reconnectServer(id)) || !server || chatInstance.status !== 'ready') {
++        return
++      }
++      const { messages } = chatInstance
++      const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).some(({ url }) => url === server.url)
++      const question = messages.findLast(({ role }) => role === 'user')
++      if (!used && names(question, server.name)) {
++        void chatInstance.regenerate()
++      }
++    },
 +    clearNavState: () => {},
 +    startMcpOAuthFlow,
 +  })
-+  const server = servers.find(({ enabled, error }) => enabled && error?.name === 'McpOAuthNeedsReauthError')
-+  if (!server) {
-+    return null
++
++  const offer = (server: MCPServerConnection, why: ReactNode, other?: ReactNode) => {
++    const { id, name } = server
++    const card = cardStateFor(id)
++    const isWaiting = card?.phase === 'authorizing'
++    return (
++      <Notice isWaiting={isWaiting} onPress={() => startAuthorize(server)} other={other}>
++        {isWaiting ? <Trans>Sign in to {name} in your browser, then come back here.</Trans> : why}
++        {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
++      </Notice>
++    )
 +  }
-+  const { name } = server
-+  const card = cardStateFor(server.id)
-+  const isWaiting = card?.phase === 'authorizing'
++  const ended = servers.find(({ enabled, error }) => enabled && error?.name === 'McpOAuthNeedsReauthError')
++  // While an answer streams no question counts, so only a sign-in that has ended shows.
++  const isAnswering = status === 'submitted' || status === 'streaming'
++  const question = isAnswering ? undefined : messages.findLast(({ role }) => role === 'user')
++  const hasOpenedLink = question !== undefined && opened === question.id
++  const unused = servers.find(
++    ({ enabled, error, name, url }) =>
++      enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
++  )
++  const askAgain = () => {
++    useOpenedSignIn.setState({ questionId: undefined })
++    void regenerate()
++  }
++  const putAway = (url: string) => {
++    const urls = [...readNotNow(), url]
++    localStorage.setItem(notNowKey, JSON.stringify(urls))
++    setNotNow(urls)
++  }
 +
 +  return (
-+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
-+      <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
-+      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">
-+        {isWaiting ? (
-+          <Trans>Sign in to {name} in your browser, then come back here.</Trans>
-+        ) : (
-+          <Trans>Your sign-in to {name} has ended. Until you sign in again, answers can't use its tools.</Trans>
++    <>
++      {ended &&
++        offer(
++          ended,
++          <Trans>Your sign-in to {ended.name} has ended. Until you sign in again, answers can't use its tools.</Trans>,
 +        )}
-+        {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
-+      </p>
-+      <Button size="sm" disabled={isWaiting} onClick={() => startAuthorize(server)}>
-+        <Trans>Sign in</Trans>
-+      </Button>
-+    </div>
++      {hasOpenedLink && (
++        <Notice action="Ask again" onPress={askAgain}>
++          <Trans>Finish the sign-in in your browser, then come back here and ask again.</Trans>
++        </Notice>
++      )}
++      {question &&
++        !hasOpenedLink &&
++        unused &&
++        offer(
++          unused,
++          <Trans>You haven't signed in to {unused.name} yet. Sign in, and your question is asked again.</Trans>,
++          <Button size="sm" variant="ghost" onClick={() => putAway(unused.url)}>
++            <Trans>Not now</Trans>
++          </Button>,
++        )}
++    </>
 +  )
 +}
++
++type NoticeProps = { isWaiting?: boolean; action?: string; onPress: () => void; other?: ReactNode; children: ReactNode }
++
++const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (
++  <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
++    <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
++    <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
++    {other}
++    <Button size="sm" disabled={isWaiting} onClick={onPress}>
++      {action ?? <Trans>Sign in</Trans>}
++    </Button>
++  </div>
++)

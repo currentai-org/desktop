@@ -1,0 +1,96 @@
+List the chats without reading every message
+
+The chat list is sorted by each chat's latest message, and finding that read the text of every message in the app. On
+Linux, where each small read is slow, that held up the first screen for seconds once there were a few hundred chats. An
+index that also holds the message id answers it alone. It is made at the first start and kept.
+
+Drop this when Thunderbolt sorts the list without reading the messages.
+diff --git a/src/db/chat-activity-index.test.ts b/src/db/chat-activity-index.test.ts
+new file mode 100644
+index 0000000..9c3d812
+--- /dev/null
++++ b/src/db/chat-activity-index.test.ts
+@@ -0,0 +1,34 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Database } from 'bun:sqlite'
++import { expect, it } from 'bun:test'
++import { AppSchema } from '@/db/powersync/schema'
++import { createChatActivityIndex } from './chat-activity-index'
++
++const latestMessage = `SELECT max(id) AS id FROM chat_messages WHERE chat_thread_id = 'a' AND deleted_at IS NULL`
++
++it("finds a chat's latest message from the index alone, and can run at every start", async () => {
++  const sqlite = new Database(':memory:')
++  const internalName = AppSchema.tables.find(({ name }) => name === 'chat_messages')!.internalName
++  sqlite.run(`CREATE TABLE ${internalName} (id TEXT PRIMARY KEY NOT NULL, data TEXT)`)
++  sqlite.run(
++    `CREATE VIEW chat_messages AS SELECT id, CAST(json_extract(data, '$.chat_thread_id') as TEXT) AS chat_thread_id, ` +
++      `CAST(json_extract(data, '$.deleted_at') as TEXT) AS deleted_at FROM ${internalName}`,
++  )
++  const execute = async (sql: string) => sqlite.run(sql)
++  await createChatActivityIndex({ execute })
++  await createChatActivityIndex({ execute })
++
++  const insert = sqlite.prepare(`INSERT INTO ${internalName} VALUES (?, ?)`)
++  insert.run('1', JSON.stringify({ chat_thread_id: 'a' }))
++  insert.run('2', JSON.stringify({ chat_thread_id: 'a' }))
++  insert.run('3', JSON.stringify({ chat_thread_id: 'a', deleted_at: '2026-01-01' }))
++  insert.run('4', JSON.stringify({ chat_thread_id: 'b' }))
++
++  expect(sqlite.query(latestMessage).get()).toEqual({ id: '2' })
++  const plan = sqlite.query(`EXPLAIN QUERY PLAN ${latestMessage}`).all() as { detail: string }[]
++  expect(plan[0]?.detail).toContain('USING COVERING INDEX chat_messages_latest')
++  sqlite.close()
++})
+diff --git a/src/db/chat-activity-index.ts b/src/db/chat-activity-index.ts
+new file mode 100644
+index 0000000..a267e57
+--- /dev/null
++++ b/src/db/chat-activity-index.ts
+@@ -0,0 +1,19 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++const jsonText = (field: string): string => `CAST(json_extract(data, '$.${field}') as TEXT)`
++
++/**
++ * Lets the chat list find each chat's latest message without reading any message.
++ * PowerSync's own index can't hold `id`, so the lookup read every message body: seconds
++ * at each start where storage reads are slow (IndexedDB on Linux).
++ */
++export const createChatActivityIndex = async (powerSync: {
++  execute: (sql: string) => Promise<unknown>
++}): Promise<void> => {
++  await powerSync.execute(
++    `CREATE INDEX IF NOT EXISTS chat_messages_latest ON ps_data__chat_messages(` +
++      `${jsonText('chat_thread_id')}, ${jsonText('deleted_at')}, id)`,
++  )
++}
+diff --git a/src/hooks/use-app-initialization.ts b/src/hooks/use-app-initialization.ts
+index a8146a4..e4e74d8 100644
+--- a/src/hooks/use-app-initialization.ts
++++ b/src/hooks/use-app-initialization.ts
+@@ -16,6 +16,7 @@ import { dispatchE2eeProvisioningSettled } from '@/hooks/use-e2ee-ready'
+ import { dispatchMigrationRecoveryKey } from '@/hooks/use-migration-recovery-key'
+ import type { AnyDrizzleDatabase, InitialSyncOutcome } from '@/db/database-interface'
+ import { getPowerSyncInstance, resumeSync } from '@/db/powersync/sync-state'
++import { createChatActivityIndex } from '@/db/chat-activity-index'
+ import { createSearchIndex } from '@/search/fts-setup'
+ import { getLocalSetting, isCurrentServer } from '@/stores/local-settings-store'
+ import { createHandleError } from '@/lib/error-utils'
+@@ -408,6 +409,11 @@ const executeInitializationSteps = async (httpClient?: HttpClient): Promise<Hand
+     } catch (error) {
+       console.warn('[init] Failed to build search index:', error)
+     }
++    try {
++      await time('step2e_build_chat_activity_index', () => createChatActivityIndex(powerSyncInstance))
++    } catch (error) {
++      console.warn('[init] Failed to build the chat activity index:', error)
++    }
+   }
+ 
+   // Complete binding before trust requests or the mounted session observer run.

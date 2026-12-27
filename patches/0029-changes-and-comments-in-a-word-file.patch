@@ -10,7 +10,7 @@ A line at the top says what the marks mean. A file with no changes and no commen
 Drop this when upstream shows the model a Word file's tracked changes and comments.
 
 diff --git a/src/files/transformers/docx-to-text.test.ts b/src/files/transformers/docx-to-text.test.ts
-index 2944bf3b..caa205ff 100644
+index 2944bf3..caa205f 100644
 --- a/src/files/transformers/docx-to-text.test.ts
 +++ b/src/files/transformers/docx-to-text.test.ts
 @@ -120,3 +120,65 @@ describe('the reader in the browser build, given what the scan lets through', ()
@@ -80,7 +80,7 @@ index 2944bf3b..caa205ff 100644
 +  })
 +})
 diff --git a/src/files/transformers/docx-to-text.ts b/src/files/transformers/docx-to-text.ts
-index 9797cc43..79595c71 100644
+index 9797cc4..79595c7 100644
 --- a/src/files/transformers/docx-to-text.ts
 +++ b/src/files/transformers/docx-to-text.ts
 @@ -2,7 +2,7 @@

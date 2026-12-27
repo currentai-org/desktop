@@ -4,7 +4,7 @@ assistant answered without its tools until the person found that button. One tha
 when upstream dials such a server again by itself.
 
 diff --git a/src/chats/use-hydrate-chat-store.ts b/src/chats/use-hydrate-chat-store.ts
-index 25490026..6512c8af 100644
+index 2549002..6512c8a 100644
 --- a/src/chats/use-hydrate-chat-store.ts
 +++ b/src/chats/use-hydrate-chat-store.ts
 @@ -118,7 +118,7 @@ export const useHydrateChatStore = ({
@@ -35,7 +35,7 @@ index 25490026..6512c8af 100644
      setModels(models)
  
 diff --git a/src/lib/mcp-provider.test.tsx b/src/lib/mcp-provider.test.tsx
-index 401021ab..004b2ac7 100644
+index 401021a..004b2ac 100644
 --- a/src/lib/mcp-provider.test.tsx
 +++ b/src/lib/mcp-provider.test.tsx
 @@ -16,7 +16,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun
@@ -112,7 +112,7 @@ index 401021ab..004b2ac7 100644
      const late = fakeClient()
      const gate = deferred<void>()
 diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
-index 5e47d806..4b4252f6 100644
+index 5e47d80..4b4252f 100644
 --- a/src/lib/mcp-provider.tsx
 +++ b/src/lib/mcp-provider.tsx
 @@ -63,6 +63,8 @@ type NamedMCPClient = { id: string; name: string; url: string } & (

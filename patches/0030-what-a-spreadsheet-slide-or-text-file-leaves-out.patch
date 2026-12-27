@@ -13,7 +13,7 @@ file with none of these gives the same text as before.
 Drop this when upstream reads these, or says it doesn't.
 
 diff --git a/src/acp/built-in-conversation.test.ts b/src/acp/built-in-conversation.test.ts
-index dccb4623..ce011aef 100644
+index dccb462..ce011ae 100644
 --- a/src/acp/built-in-conversation.test.ts
 +++ b/src/acp/built-in-conversation.test.ts
 @@ -510,7 +510,9 @@ describe('prepareBuiltInConversation', () => {
@@ -28,7 +28,7 @@ index dccb4623..ce011aef 100644
  
      it('writes each spreadsheet sheet as its own TSV', async () => {
 diff --git a/src/files/transformers/pptx-to-text.test.ts b/src/files/transformers/pptx-to-text.test.ts
-index 83deb89b..0586c506 100644
+index 83deb89..0586c50 100644
 --- a/src/files/transformers/pptx-to-text.test.ts
 +++ b/src/files/transformers/pptx-to-text.test.ts
 @@ -60,7 +60,7 @@ describe('pptxToText', () => {
@@ -73,7 +73,7 @@ index 83deb89b..0586c506 100644
      const { text } = await read(
        edited({ 'ppt/slides/slide2.xml': (xml) => xml.replace('<p:sld ', '<p:sld show="0" ') }),
 diff --git a/src/files/transformers/pptx-to-text.ts b/src/files/transformers/pptx-to-text.ts
-index 10c69462..79fb7c86 100644
+index 10c6946..79fb7c8 100644
 --- a/src/files/transformers/pptx-to-text.ts
 +++ b/src/files/transformers/pptx-to-text.ts
 @@ -276,12 +276,20 @@ const slideText = (parts: Parts, path: string, index: number, notesPath?: string
@@ -101,7 +101,7 @@ index 10c69462..79fb7c86 100644
  export const pptxToText = async (file: StoredFile): Promise<{ text: string }> => {
 diff --git a/src/files/transformers/text-passthrough.test.ts b/src/files/transformers/text-passthrough.test.ts
 new file mode 100644
-index 00000000..ad2ca9c5
+index 0000000..ad2ca9c
 --- /dev/null
 +++ b/src/files/transformers/text-passthrough.test.ts
 @@ -0,0 +1,29 @@
@@ -135,7 +135,7 @@ index 00000000..ad2ca9c5
 +  })
 +})
 diff --git a/src/files/transformers/text-passthrough.ts b/src/files/transformers/text-passthrough.ts
-index 1d2820b7..be4028d7 100644
+index 1d2820b..be4028d 100644
 --- a/src/files/transformers/text-passthrough.ts
 +++ b/src/files/transformers/text-passthrough.ts
 @@ -4,6 +4,17 @@
@@ -164,7 +164,7 @@ index 1d2820b7..be4028d7 100644
 +  text: decodeText(new Uint8Array(await file.blob.arrayBuffer())),
  })
 diff --git a/src/files/transformers/xlsx-to-text.test.ts b/src/files/transformers/xlsx-to-text.test.ts
-index 9c2ac5ab..65810d3f 100644
+index 9c2ac5a..65810d3 100644
 --- a/src/files/transformers/xlsx-to-text.test.ts
 +++ b/src/files/transformers/xlsx-to-text.test.ts
 @@ -116,6 +116,70 @@ describe('reading a workbook', () => {
@@ -250,7 +250,7 @@ index 9c2ac5ab..65810d3f 100644
  
      test('reads a row with space around the = of its height as it reads one without', async () => {
 diff --git a/src/files/transformers/xlsx-to-text.ts b/src/files/transformers/xlsx-to-text.ts
-index 55c8909a..df067c7d 100644
+index 55c8909..df067c7 100644
 --- a/src/files/transformers/xlsx-to-text.ts
 +++ b/src/files/transformers/xlsx-to-text.ts
 @@ -13,6 +13,7 @@ import type { CellValue } from 'read-excel-file/browser'
@@ -328,7 +328,7 @@ index 55c8909a..df067c7d 100644
      .trim()
 diff --git a/src/files/transformers/xlsx-unsaid.ts b/src/files/transformers/xlsx-unsaid.ts
 new file mode 100644
-index 00000000..562f5ad6
+index 0000000..562f5ad
 --- /dev/null
 +++ b/src/files/transformers/xlsx-unsaid.ts
 @@ -0,0 +1,73 @@

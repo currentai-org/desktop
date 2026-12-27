@@ -68,7 +68,7 @@ index b9fe05d..052f4b6 100644
      await join()
      await updateSettings(getDb(), { memory_enabled: true })
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index c93be8f..c441d06 100644
+index a77e635..c3acc88 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
 @@ -5,6 +5,7 @@
@@ -110,10 +110,10 @@ index c93be8f..c441d06 100644
 +  return joined.readsPictures === false ? 'unsupported' : 'supported'
 +}
 +
- const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
-   const response = await fetchFn(url, {
-     headers,
-@@ -232,7 +244,12 @@ export const refreshOrg = async (
+ /** Ask for a document: no cookies, ten seconds at most. Throws on any answer but that or, if `manual`, a redirect. */
+ const request = async (url: string, init: RequestInit, fetchFn: FetchFn, signal: AbortSignal) => {
+   const limits = { credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) } as const
+@@ -223,7 +235,12 @@ export const refreshOrg = async (
          .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
      }
    })

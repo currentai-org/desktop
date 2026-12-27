@@ -4,7 +4,7 @@ from the saved search calls and is no part of the message, so the model never re
 upstream shows on the answer itself that its searches failed.
 
 diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
-index a1c2b10..66b0e4c 100644
+index a1c2b10..7afbcc4 100644
 --- a/src/components/chat/assistant-message.tsx
 +++ b/src/components/chat/assistant-message.tsx
 @@ -27,6 +27,7 @@ import { CreatedFileVersionGroup } from './created-file-version-group'
@@ -19,7 +19,7 @@ index a1c2b10..66b0e4c 100644
  
      const copyText = useMemo(() => extractTextFromParts(message.parts), [message.parts])
      const attachments = useMemo(() => getAttachments(message), [message])
-+    const notChecked = useMemo(() => (copyText ? unsearched(message.parts) : null), [copyText, message.parts])
++    const notChecked = useMemo(() => Boolean(copyText) && unsearched(message.parts), [copyText, message.parts])
  
      const hasWidgets = useMemo(
        () =>
@@ -35,16 +35,16 @@ index a1c2b10..66b0e4c 100644
          {attachments.length > 0 && <AssistantAttachments attachments={attachments} />}
          {(groupedParts.length > 0 || !activity) && partElements}
          {activity}
-+        {!isStreaming && notChecked && <UnsearchedNote why={notChecked} />}
++        {!isStreaming && notChecked && <UnsearchedNote />}
          {!isStreaming && (copyText || lastAssistantAction) && (
            <div
              className={`flex items-center gap-1.5 px-4 ${spaceBeforeActions ? 'mt-1' : '-mt-6'} ${showCopyOnHover ? 'md:pointer-events-none md:opacity-0 md:transition-opacity md:group-hover/assistant-message:pointer-events-auto md:group-hover/assistant-message:opacity-100' : ''}`}
 diff --git a/src/components/chat/unsearched-note.test.tsx b/src/components/chat/unsearched-note.test.tsx
 new file mode 100644
-index 0000000..d9b8e88
+index 0000000..4d180c3
 --- /dev/null
 +++ b/src/components/chat/unsearched-note.test.tsx
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,61 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -70,25 +70,27 @@ index 0000000..d9b8e88
 +const spent = { status: 'budget_exhausted', message: 'Answer now.' }
 +
 +it('tells an answer whose searches all came back with nothing from every other answer', () => {
-+  expect(unsearched([failed(), answer])).toBe('failed')
-+  expect(unsearched([failed(), gave(saved([])), gave(saved(spent)), answer])).toBe('failed')
-+  expect(unsearched([gave(saved([])), answer])).toBe('empty')
-+  expect(unsearched([gave([]), answer])).toBe('empty')
++  expect(unsearched([failed(), answer])).toBe(true)
++  expect(unsearched([failed(), gave(saved([])), gave(saved(spent)), answer])).toBe(true)
++  expect(unsearched([gave(saved([])), answer])).toBe(true)
++  expect(unsearched([gave([]), answer])).toBe(true)
 +
-+  expect(unsearched([answer])).toBeNull()
-+  expect(unsearched([failed(), gave(saved([hit])), answer])).toBeNull()
-+  expect(unsearched([gave(saved([hit])), failed(), answer])).toBeNull()
-+  expect(unsearched([gave([hit]), answer])).toBeNull()
-+  expect(unsearched([failed(), gave(saved({ url: hit.pageUrl, text: 'Words.' }), 'fetch_content'), answer])).toBeNull()
++  expect(unsearched([answer])).toBe(false)
++  expect(unsearched([failed(), gave(saved([hit])), answer])).toBe(false)
++  expect(unsearched([gave(saved([hit])), failed(), answer])).toBe(false)
++  expect(unsearched([gave([hit]), answer])).toBe(false)
++  expect(unsearched([failed(), gave(saved({ url: hit.pageUrl, text: 'Words.' }), 'fetch_content'), answer])).toBe(false)
 +})
 +
 +it("doesn't take another tool's failure for a failed web search", () => {
-+  expect(unsearched([failed('slack_search'), failed('search_drive_files'), failed('fetch_content'), answer])).toBeNull()
-+  expect(unsearched([call('search', { state: 'input-available' }), answer])).toBeNull()
++  expect(unsearched([failed('slack_search'), failed('search_drive_files'), failed('fetch_content'), answer])).toBe(
++    false,
++  )
++  expect(unsearched([call('search', { state: 'input-available' }), answer])).toBe(false)
 +})
 +
 +it('says so under the finished answer and leaves the message, which the model reads later, as it was', () => {
-+  const line = /Web search didn.t work, so nothing in this answer was checked on the web/
++  const line = 'No web search worked or found anything, so nothing in this answer was checked on the web.'
 +  const message: ThunderboltUIMessage = { id: 'a', role: 'assistant', parts: [failed(), answer] }
 +  const before = JSON.stringify(message)
 +  const { rerender } = render(<AssistantMessage message={message} isStreaming />, { wrapper: ContentViewProvider })
@@ -106,10 +108,10 @@ index 0000000..d9b8e88
 +})
 diff --git a/src/components/chat/unsearched-note.tsx b/src/components/chat/unsearched-note.tsx
 new file mode 100644
-index 0000000..d372cb4
+index 0000000..34f5871
 --- /dev/null
 +++ b/src/components/chat/unsearched-note.tsx
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,39 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -121,12 +123,9 @@ index 0000000..d372cb4
 +const returned = (output: unknown): unknown =>
 +  output !== null && typeof output === 'object' && 'details' in output ? output.details : output
 +
-+/**
-+ * Whether every web search in an answer came back with nothing, and no web page was read either. `failed` when at
-+ * least one of them didn't work, `empty` when they all worked and found nothing.
-+ */
-+export const unsearched = (parts: UIMessage['parts']): 'failed' | 'empty' | null => {
-+  let result: 'failed' | 'empty' | null = null
++/** Whether every web search in an answer failed or found nothing, and no web page was read either. */
++export const unsearched = (parts: UIMessage['parts']): boolean => {
++  let isUnsearched = false
 +  for (const part of parts) {
 +    if (!isToolOrDynamicToolUIPart(part)) {
 +      continue
@@ -134,28 +133,21 @@ index 0000000..d372cb4
 +    const name = getToolName(part)
 +    const value = part.state === 'output-available' ? returned(part.output) : undefined
 +    if (name === 'fetch_content' && value !== null && typeof value === 'object' && 'text' in value) {
-+      return null
++      return false
 +    }
-+    if (name === 'search' && part.state === 'output-error') {
-+      result = 'failed'
-+    }
-+    if (name === 'search' && Array.isArray(value)) {
-+      if (value.length > 0) {
-+        return null
++    if (name === 'search' && (part.state === 'output-error' || Array.isArray(value))) {
++      if (Array.isArray(value) && value.length > 0) {
++        return false
 +      }
-+      result ??= 'empty'
++      isUnsearched = true
 +    }
 +  }
-+  return result
++  return isUnsearched
 +}
 +
 +/** Drawn under the answer from its saved search calls. It is no part of the message, so the model never reads it. */
-+export const UnsearchedNote = ({ why }: { why: 'failed' | 'empty' }) => (
++export const UnsearchedNote = () => (
 +  <p role="note" className="mb-2 px-4 text-[length:var(--font-size-sm)] text-muted-foreground">
-+    {why === 'failed' ? (
-+      <Trans>Web search didn&apos;t work, so nothing in this answer was checked on the web.</Trans>
-+    ) : (
-+      <Trans>Web search found nothing, so nothing in this answer was checked on the web.</Trans>
-+    )}
++    <Trans>No web search worked or found anything, so nothing in this answer was checked on the web.</Trans>
 +  </p>
 +)

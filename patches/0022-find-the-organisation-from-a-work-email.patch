@@ -189,7 +189,7 @@ index 35bae17..b9fe05d 100644
      expect(await refresh()).toBeNull()
      expect(asked).toEqual([])
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index bc30df9..d1ac80b 100644
+index bc30df9..aff54e6 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
 @@ -5,6 +5,7 @@
@@ -200,8 +200,28 @@ index bc30df9..d1ac80b 100644
  import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
  import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
  import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
-@@ -99,9 +100,23 @@ const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?
-   return response.json()
+@@ -86,22 +87,34 @@ const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stri
+ /** What the organisation says about the tool server at this address. Nothing for a server a person added. */
+ export const orgServer = (url: string) => getJoined()?.servers?.find((server) => server.url === url)
+ 
+-const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
+-  const response = await fetchFn(url, {
+-    headers,
+-    credentials: 'omit',
+-    redirect: 'error',
+-    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+-  })
+-  if (!response.ok) {
++/** Ask for a document: no cookies, ten seconds at most. Throws on any answer but that or, if `manual`, a redirect. */
++const request = async (url: string, init: RequestInit, fetchFn: FetchFn, signal: AbortSignal) => {
++  const limits = { credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) } as const
++  const response = await fetchFn(url, { ...init, ...limits })
++  const onward = init.redirect === 'manual' && redirectStatuses.has(response.status) && response.headers.get('location')
++  if (!response.ok && !onward) {
+     throw new Error(`${url} answered ${response.status}`)
+   }
+-  return response.json()
++  return { response, onward }
  }
  
 -/** The server a typed address names. Null until the address is whole, so that a half-typed name is never looked up. */
@@ -226,7 +246,7 @@ index bc30df9..d1ac80b 100644
    try {
      const url = new URL(typed.includes('://') ? typed : `https://${typed}`)
      const origin = normalizeOtariOrigin(url.origin) // plain http only on this computer
-@@ -111,13 +126,40 @@ export const orgOrigin = (address: string): string | null => {
+@@ -111,13 +124,32 @@ export const orgOrigin = (address: string): string | null => {
    }
  }
  
@@ -246,16 +266,8 @@ index bc30df9..d1ac80b 100644
 -  return { ...orgSchema.parse(await read(`${origin}/.well-known/ai-organisation`, fetchFn, signal)), origin }
 +  let url = new URL(aboutPath, origin)
 +  for (let hop = 0; hop <= mostHops; hop += 1) {
-+    const response = await fetchFn(url.href, {
-+      credentials: 'omit',
-+      redirect: 'manual',
-+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-+    })
-+    const onward = redirectStatuses.has(response.status) && response.headers.get('location')
++    const { response, onward } = await request(url.href, { redirect: 'manual' }, fetchFn, signal)
 +    if (!onward) {
-+      if (!response.ok) {
-+        throw new Error(`${url} answered ${response.status}`)
-+      }
 +      return { ...orgSchema.parse(await response.json()), origin: url.origin }
 +    }
 +    await response.body?.cancel()
@@ -269,6 +281,16 @@ index bc30df9..d1ac80b 100644
  }
  
  /** Looks up the typed address once the typing pauses. Only an answer about the very address in the field counts. */
+@@ -156,7 +188,8 @@ export const refreshOrg = async (
+     return null
+   }
+   const url = `${joined.origin}/.well-known/ai-organisation-members`
+-  const members = membersSchema.parse(await read(url, fetchFn, signal, { 'Otari-Key': key }))
++  const { response } = await request(url, { headers: { 'Otari-Key': key }, redirect: 'error' }, fetchFn, signal)
++  const members = membersSchema.parse(await response.json())
+   // A setting is written only when the organisation changed it, so a person's own choice stays.
+   const changed = Object.entries(members.settings).filter(
+     ([key, value]) => joined.settings[key as keyof typeof joined.settings] !== value,
 diff --git a/src/org-setup/use-org-lookup.test.tsx b/src/org-setup/use-org-lookup.test.tsx
 index bae5d2c..193975a 100644
 --- a/src/org-setup/use-org-lookup.test.tsx
