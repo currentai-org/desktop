@@ -1,8 +1,8 @@
 name: App
 
 # Twice a day: tries the patches on Thunderbolt's main. When Thunderbolt has a new release, or our main has changed since
-# our last build, it also builds the app, opens it and publishes it as a prerelease. A pull request builds and opens it, and
-# publishes nothing.
+# our last build, it also builds the app for Linux and Windows, opens both and publishes them as one prerelease. A pull
+# request builds and opens them, and the macOS app too, and publishes nothing.
 # Installed apps are offered only the release marked "latest"; a person marks one (README, "Offering a build").
 # Budget: 30 minutes.
 
@@ -74,11 +74,12 @@ jobs:
           { echo "tag=$tag"; echo "version=${tag#v}+$number"; echo "release=$release"; echo "needed=$needed"; } >> "$GITHUB_OUTPUT"
           echo "Thunderbolt $tag, our build $release, needed: $needed" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  build:
+  # Once, so that every build starts from the same files.
+  source:
     needs: find
     if: needs.find.outputs.needed == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +88,29 @@ jobs:
         env:
           APP_REPO: ${{ github.repository }}
           TAG: ${{ needs.find.outputs.tag }}
-        run: ./prepare.sh "$TAG" src
+        run: |
+          ./prepare.sh "$TAG" src
+          [ ! -e src/admin ] || { echo "::error::admin/ is in the source"; exit 1; }
+          rm -rf src/.git src/.claude src/CLAUDE.md # links, which Windows can't unpack
+          tar -czf src.tar.gz src
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source
+          path: src.tar.gz
+          retention-days: 1
+
+  build:
+    needs: [find, source]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+      - run: tar -xzf src.tar.gz
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 'lts/*'
@@ -109,9 +132,8 @@ jobs:
           mkdir app
           cp src/src-tauri/target/release/bundle/deb/*.deb app/currentai-desktop.deb
           cp src/src-tauri/target/release/bundle/appimage/*.AppImage app/currentai-desktop.AppImage
-      - name: Nothing from admin/ is in the source or the app
+      - name: Nothing from admin/ is in the app
         run: |
-          [ ! -e src/admin ] || { echo "::error::admin/ is in the source"; exit 1; }
           dpkg-deb -c app/currentai-desktop.deb | tee files.txt
           if grep -i '/admin' files.txt; then echo "::error::the app holds a file from admin/"; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -144,8 +166,81 @@ jobs:
           name: first-screen
           path: '*.png'
 
+  # Windows, and on a pull request macOS too: nobody is offered that one yet.
+  build-unsigned:
+    needs: [find, source]
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "macos"]' || '["windows"]') }}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'macos-26' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: source
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 'lts/*'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Build
+        shell: bash
+        env:
+          UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
+          VERSION: ${{ needs.find.outputs.version }}
+        run: |
+          tar -xzf src.tar.gz
+          ./build.sh src "$VERSION" update.pub
+          mkdir app
+          cd src/src-tauri/target/release/bundle
+          case $RUNNER_OS in
+            Windows) cp nsis/*-setup.exe "$GITHUB_WORKSPACE/app/currentai-desktop-setup.exe" ;;
+            macOS) cp dmg/*.dmg "$GITHUB_WORKSPACE/app/currentai-desktop.dmg" ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-${{ matrix.system }}
+          path: app
+          retention-days: 7
+
+  check-unsigned:
+    needs: build-unsigned
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "macos"]' || '["windows"]') }}
+    runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'macos-26' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-${{ matrix.system }}
+          path: app
+      - if: matrix.system == 'windows'
+        shell: bash
+        run: |
+          python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1
+          v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
+      - if: matrix.system == 'macos'
+        run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: first-screen-${{ matrix.system }}
+          path: |
+            first-screen.png
+            screen.png
+
   publish:
-    needs: [find, build, check]
+    needs: [find, build, check, check-unsigned]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -160,6 +255,10 @@ jobs:
         with:
           name: app
           path: app
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-windows
+          path: app
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
       - name: Sign and publish
         env:
@@ -173,8 +272,9 @@ jobs:
           (umask 077 && printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/update.key")
           ./sign.sh app "$VERSION" "$RUNNER_TEMP/update.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE"
           rm "$RUNNER_TEMP/update.key"
-          for f in app/*.deb app/*.AppImage; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
-          printf '%s\n' "**Ubuntu or Debian:** take \`currentai-desktop.deb\`." "" \
+          for f in app/*.deb app/*.AppImage app/*.exe; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
+          printf '%s\n' "**Windows 10 or 11:** take \`currentai-desktop-setup.exe\`. Windows warns about it: see the link below." "" \
+            "**Ubuntu or Debian:** take \`currentai-desktop.deb\`." "" \
             "**Another Linux:** take \`currentai-desktop.AppImage\`, make it executable and open it." "" \
             "[How to install and set it up](https://github.com/$GITHUB_REPOSITORY#install). The app uses the other files to update itself." "" \
             "Thunderbolt $TAG with this repository's patches at $GITHUB_SHA." \
@@ -183,7 +283,7 @@ jobs:
             --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
 
   tell:
-    needs: [upstream-main, find, build, check, publish]
+    needs: [upstream-main, find, source, build, check, build-unsigned, check-unsigned, publish]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
