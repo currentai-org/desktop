@@ -17,7 +17,7 @@ jq --arg version "$version" --arg key "$key" --arg url "$UPDATE_URL" --arg name 
   --arg product "$product" --argjson targets "$targets" '
   { productName: $product, mainBinaryName: "currentai-desktop", identifier: "org.currentai.desktop",
     version: $version,
-    app: { windows: (.app.windows | map(.title = $name)) },
+    app: { windows: (.app.windows | map(.title = $name | .preventOverflow = true)) }, # 1400 by 1000 hides the message box on a small screen
     bundle: { targets: $targets, createUpdaterArtifacts: false, publisher: "Current AI",
               shortDescription: $name, longDescription: "An AI assistant for organisations. It is a changed build of Thunderbolt.",
               macOS: { signingIdentity: "-" }, # no certificate, but a Mac needs some signature
