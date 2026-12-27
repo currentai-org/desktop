@@ -210,6 +210,8 @@ jobs:
 
   check-unsigned:
     needs: build-unsigned
+    # One system's failed build doesn't stop the other's app from being opened.
+    if: ${{ !cancelled() && needs.build-unsigned.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
