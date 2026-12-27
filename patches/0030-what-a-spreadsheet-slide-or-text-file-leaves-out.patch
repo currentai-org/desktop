@@ -1,0 +1,407 @@
+Tell the model what a spreadsheet, slide or text file left out
+
+Thunderbolt gives the model a file's text. Some of what a person sees in the file never got there, and nothing said so: a
+CSV saved by a European Excel lost every accent and euro sign, "Unicode text" was unreadable, a cell in error and a
+formula saved without its result read as empty, EUR and USD amounts read as the same bare number, and a slide with a chart
+read as only its title.
+
+A text file is now read in the encoding it was saved in, and an error keeps its code. For the rest one line in the
+file's text says what is missing: which columns are a percent or a currency, and which cells when one column mixes
+currencies; the cells whose formula has no saved result; and that a sheet or slide has charts, pictures or comments. A
+file with none of these gives the same text as before.
+
+Drop this when upstream reads these, or says it doesn't.
+
+diff --git a/src/acp/built-in-conversation.test.ts b/src/acp/built-in-conversation.test.ts
+index dccb4623..ce011aef 100644
+--- a/src/acp/built-in-conversation.test.ts
++++ b/src/acp/built-in-conversation.test.ts
+@@ -510,7 +510,9 @@ describe('prepareBuiltInConversation', () => {
+         '[Attachment: "review.pptx"]\n\n## Slide 1\nQuarterly review\nPrepared for the board\n\nSpeaker notes:\nWelcome everyone.',
+       )
+       expect(prepared.prompt.text).toContain('## Slide 2\nRegions\n')
+-      expect(prepared.prompt.text).toEndWith('## Slide 3\nSummarize the deck')
++      expect(prepared.prompt.text).toEndWith(
++        '## Slide 3\n[This slide has a picture, chart or comment that is not shown here]\nSummarize the deck',
++      )
+     })
+ 
+     it('writes each spreadsheet sheet as its own TSV', async () => {
+diff --git a/src/files/transformers/pptx-to-text.test.ts b/src/files/transformers/pptx-to-text.test.ts
+index 83deb89b..0586c506 100644
+--- a/src/files/transformers/pptx-to-text.test.ts
++++ b/src/files/transformers/pptx-to-text.test.ts
+@@ -60,7 +60,7 @@ describe('pptxToText', () => {
+     )
+   })
+ 
+-  it('keeps the text of a slide with no title placeholder, its table by rows, and a slide with only a chart', async () => {
++  it('keeps the text of a slide with no title placeholder, its table by rows, and says which slides have a picture or chart', async () => {
+     const { text } = await read(await samplePptx())
+ 
+     expect(text).toBe(
+@@ -78,11 +78,13 @@ describe('pptxToText', () => {
+         'Costs stayed flat',
+         'Region\tRevenue',
+         'North\t1,200',
++        '[This slide has a picture, chart or comment that is not shown here]',
+         '',
+         'Speaker notes:',
+         'Mention the hiring plan.',
+         '',
+         '## Slide 3',
++        '[This slide has a picture, chart or comment that is not shown here]',
+       ].join('\n'),
+     )
+   })
+@@ -105,6 +107,17 @@ describe('pptxToText', () => {
+     ])
+   })
+ 
++  it('says which slide has comments', async () => {
++    const comments =
++      '<Relationship Id="rId99" Type="http://schemas.microsoft.com/office/2018/10/relationships/comments" Target="../comments/modernComment_1.xml"/></Relationships>'
++    const { text } = await read(
++      edited({ 'ppt/slides/_rels/slide1.xml.rels': (xml) => xml.replace('</Relationships>', comments) }),
++    )
++
++    expect(text.split('[This slide has a picture, chart or comment that is not shown here]')).toHaveLength(2)
++    expect(text.indexOf('[This slide has')).toBeLessThan(text.indexOf('## Slide 2'))
++  })
++
+   it('marks a slide hidden from the slide show', async () => {
+     const { text } = await read(
+       edited({ 'ppt/slides/slide2.xml': (xml) => xml.replace('<p:sld ', '<p:sld show="0" ') }),
+diff --git a/src/files/transformers/pptx-to-text.ts b/src/files/transformers/pptx-to-text.ts
+index 10c69462..79fb7c86 100644
+--- a/src/files/transformers/pptx-to-text.ts
++++ b/src/files/transformers/pptx-to-text.ts
+@@ -276,12 +276,20 @@ const slideText = (parts: Parts, path: string, index: number, notesPath?: string
+     ? `Slide ${index + 1} (hidden)`
+     : `Slide ${index + 1}`
+   const heading = title.length > 0 ? `## ${label}: ${titleText}` : `## ${label}`
+-  return [heading, ...body, ...(notes.length > 0 ? ['', 'Speaker notes:', ...notes] : [])].join('\n')
++  const unread =
++    slide?.getElementsByTagNameNS(ns.p, 'pic').length ||
++    [...(slide?.getElementsByTagNameNS(ns.a, 'graphicData') ?? [])].some(
++      (el) => !el.getAttribute('uri')?.endsWith('/table'),
++    ) ||
++    relationships(parts, path).some(({ type }) => type.endsWith('/comments'))
++      ? ['[This slide has a picture, chart or comment that is not shown here]']
++      : []
++  return [heading, ...body, ...unread, ...(notes.length > 0 ? ['', 'Speaker notes:', ...notes] : [])].join('\n')
+ }
+ 
+ /**
+  * Extracts a deck's text for the model: each slide in the order it is shown, with its title, its other text and its
+- * speaker notes. Pictures, charts and diagrams carry no text here. Each part, and each piece of text in it, is read
++ * speaker notes. Pictures, charts and comments are only mentioned. Each part, and each piece of text in it, is read
+  * once, however many times the deck lists or nests it, so the text is never longer than the XML it comes from.
+  */
+ export const pptxToText = async (file: StoredFile): Promise<{ text: string }> => {
+diff --git a/src/files/transformers/text-passthrough.test.ts b/src/files/transformers/text-passthrough.test.ts
+new file mode 100644
+index 00000000..ad2ca9c5
+--- /dev/null
++++ b/src/files/transformers/text-passthrough.test.ts
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { describe, expect, test } from 'bun:test'
++import { textPassthrough } from './text-passthrough'
++
++const read = async (...bytes: readonly number[]) => {
++  const blob = new Blob([new Uint8Array(bytes)])
++  const file = { id: 'file-1', filename: 'a.csv', mimeType: 'text/csv', size: blob.size, createdAt: 0, blob }
++  return (await textPassthrough(file)).text
++}
++
++describe('textPassthrough', () => {
++  test('reads UTF-8, with or without its mark', async () => {
++    const bytes = [...new TextEncoder().encode('Café;80 €')]
++    expect(await read(...bytes)).toBe('Café;80 €')
++    expect(await read(0xef, 0xbb, 0xbf, ...bytes)).toBe('Café;80 €')
++  })
++
++  test('reads a file that is not UTF-8 as Windows-1252, as European Excel saves a CSV', async () => {
++    expect(await read(0x43, 0x61, 0x66, 0xe9, 0x3b, 0x80)).toBe('Café;€')
++  })
++
++  test('reads UTF-16 by its mark, as Excel saves Unicode text', async () => {
++    expect(await read(0xff, 0xfe, 0xe9, 0x00, 0xac, 0x20)).toBe('é€')
++    expect(await read(0xfe, 0xff, 0x00, 0xe9, 0x20, 0xac)).toBe('é€')
++  })
++})
+diff --git a/src/files/transformers/text-passthrough.ts b/src/files/transformers/text-passthrough.ts
+index 1d2820b7..be4028d7 100644
+--- a/src/files/transformers/text-passthrough.ts
++++ b/src/files/transformers/text-passthrough.ts
+@@ -4,6 +4,17 @@
+ 
+ import type { StoredFile } from '@/lib/file-blob-storage'
+ 
++/** Text in UTF-16 if its mark says so, else in UTF-8, else in Windows-1252, as Excel in western Europe saves a CSV. */
++const decodeText = (bytes: Uint8Array): string => {
++  const mark = `${bytes[0]} ${bytes[1]}`
++  const encoding = mark === '255 254' ? 'utf-16le' : mark === '254 255' ? 'utf-16be' : 'utf-8'
++  try {
++    return new TextDecoder(encoding, { fatal: true }).decode(bytes)
++  } catch {
++    return new TextDecoder(encoding === 'utf-8' ? 'windows-1252' : encoding).decode(bytes)
++  }
++}
++
+ /**
+  * Transformer for files that are already text (CSV, plain text, Markdown, JSON).
+  * There's nothing to extract — we just decode the bytes — but routing it through
+@@ -12,5 +23,5 @@ import type { StoredFile } from '@/lib/file-blob-storage'
+  * an opaque file part a text-only endpoint can't carry.
+  */
+ export const textPassthrough = async (file: StoredFile): Promise<{ text: string }> => ({
+-  text: await file.blob.text(),
++  text: decodeText(new Uint8Array(await file.blob.arrayBuffer())),
+ })
+diff --git a/src/files/transformers/xlsx-to-text.test.ts b/src/files/transformers/xlsx-to-text.test.ts
+index 9c2ac5ab..65810d3f 100644
+--- a/src/files/transformers/xlsx-to-text.test.ts
++++ b/src/files/transformers/xlsx-to-text.test.ts
+@@ -116,6 +116,70 @@ describe('reading a workbook', () => {
+     )
+   })
+ 
++  describe('what a sheet shows in Excel beyond its values', () => {
++    const main = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
++    const relationships = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
++    const styles = `<styleSheet ${main}><numFmts><numFmt numFmtId="164" formatCode="#,##0.00 &quot;EUR&quot;"/><numFmt numFmtId="165" formatCode="[$$-409]#,##0.00"/><numFmt numFmtId="166" formatCode="[$-409]d mmm"/></numFmts><cellStyleXfs><xf numFmtId="9"/></cellStyleXfs><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/><xf numFmtId="9"/><xf numFmtId="166"/><xf numFmtId="44"/></cellXfs></styleSheet>`
++
++    /** The text of a workbook with one sheet that holds this `sheetData` markup, with these parts added or replaced. */
++    const textOf = async (sheetData: string, extra: Record<string, string> = {}) => {
++      const parts = unzipSync(workbook([['a']]))
++      const added = {
++        'xl/styles.xml': styles,
++        'xl/worksheets/sheet1.xml': `<worksheet ${main}><sheetData>${sheetData}</sheetData></worksheet>`,
++        ...extra,
++      }
++      const bytes = zipSync({
++        ...parts,
++        ...Object.fromEntries(Object.entries(added).map(([part, xml]) => [part, strToU8(xml)])),
++      })
++      return (await xlsxToText({ ...asFile(), size: bytes.byteLength, blob: new Blob([bytes]) })).text
++    }
++
++    test('keeps the code of a cell in error', async () => {
++      expect(await textOf('<row r="1"><c r="A1" t="e"><f>1/0</f><v>#DIV/0!</v></c></row>')).toBe(
++        '## Sheet: Sheet1\nRow 1: #DIV/0!',
++      )
++    })
++
++    test('names the formulas saved without a result, and not one whose result is empty text', async () => {
++      const cells =
++        '<c r="A1"><v>2</v></c><c r="B1"><f>SUM(A1:A1)</f><v></v></c><c r="C1"><f>A1</f></c><c r="D1" t="str"><f>""</f><v></v></c>'
++      expect(await textOf(`<row r="1">${cells}</row>`)).toContain(
++        '[Empty below only because the file has no result for the formula: B1, C1]\nRow 1: 2',
++      )
++    })
++
++    test('names the currency and percent format of a column, and the cells of each when a column mixes them', async () => {
++      const row = (r: number, a: number, b: number, c: number) =>
++        `<row r="${r}"><c r="A${r}" s="${a}"><v>1</v></c><c r="B${r}" s="${b}"><v>0.5</v></c><c r="C${r}" s="${c}"><v>3</v></c></row>`
++      expect(await textOf(row(1, 1, 3, 4) + row(2, 1, 3, 5) + row(3, 2, 3, 0))).toContain(
++        '[Units shown in Excel: A1, A2: EUR; A3: $; column B: percent (1 is 100%); column C: a currency the file does not name]',
++      )
++    })
++
++    test('names the cells with comments, and says when a sheet has charts or pictures', async () => {
++      const text = await textOf('<row r="1"><c r="A1"><v>1</v></c></row>', {
++        'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="${relationships}/comments" Target="../comments1.xml"/><Relationship Id="r2" Type="${relationships}/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
++        'xl/comments1.xml': `<comments ${main}><authors><author>Marta</author></authors><commentList><comment ref="A1" authorId="0"><text><t>Check this</t></text></comment></commentList></comments>`,
++        'xl/drawings/drawing1.xml': '<wsDr/>',
++      })
++      expect(text).toBe(
++        '## Sheet: Sheet1\n[This sheet has comments that are not shown here]\n[This sheet has charts or pictures that are not shown here]\nRow 1: 1',
++      )
++    })
++
++    test('still reads the cells of a workbook whose formats and comments cannot be looked up, and says so', async () => {
++      const rels = strFromU8(unzipSync(workbook([['a']]))['xl/_rels/workbook.xml.rels'])
++      const twice = rels
++        .replace('Id="rIdStyles"', 'Id="rId1"')
++        .replace(/(<Relationship Id="rId1"[^>]*worksheet"[^>]*>)(.*)(<\/Relationships>)/, '$2$1$3')
++      expect(await textOf('<row r="1"><c r="A1"><v>7</v></c></row>', { 'xl/_rels/workbook.xml.rels': twice })).toBe(
++        '## Sheet: Sheet1\n[Not checked here: units, comments, charts and pictures]\nRow 1: 7',
++      )
++    })
++  })
++
+   describe('the grid the sheet reader builds', () => {
+     /** A workbook whose sheets hold this `sheetData` markup. */
+     const withSheetData = (...sheetData: readonly string[]): StoredFile => {
+@@ -163,7 +227,9 @@ describe('reading a workbook', () => {
+       const data =
+         '<row r="1"><c r="A1"><v>42</v></c></row><row r="1048576"><c r="XFD1048576"><f>A1*2</f><v/></c></row>'
+ 
+-      expect(await xlsxToText(withSheetData(data))).toEqual({ text: '## Sheet: Sheet1\nRow 1: 42' })
++      expect(await xlsxToText(withSheetData(data))).toEqual({
++        text: '## Sheet: Sheet1\n[Empty below only because the file has no result for the formula: XFD1048576]\nRow 1: 42',
++      })
+     })
+ 
+     test('reads a row with space around the = of its height as it reads one without', async () => {
+diff --git a/src/files/transformers/xlsx-to-text.ts b/src/files/transformers/xlsx-to-text.ts
+index 55c8909a..df067c7d 100644
+--- a/src/files/transformers/xlsx-to-text.ts
++++ b/src/files/transformers/xlsx-to-text.ts
+@@ -13,6 +13,7 @@ import type { CellValue } from 'read-excel-file/browser'
+ // the app's server.
+ const xlsxDrawingsModule = importWhenReachable(() => import('@/office/xlsx-drawings'))
+ const sheetGridModule = importWhenReachable(() => import('@/office/sheet-grid'))
++const xlsxUnsaidModule = importWhenReachable(() => import('./xlsx-unsaid'))
+ 
+ /**
+  * Renders a spreadsheet date as ISO 8601: `2026-09-01`, or `2026-09-01 14:30`
+@@ -60,6 +61,8 @@ export type SpreadsheetSheet = {
+   readonly rows: string[][]
+   /** Hidden from the sheet tabs, though still in the workbook. */
+   readonly hidden?: boolean
++  /** Lines on what the sheet shows in Excel that `rows` does not say, such as a currency. */
++  readonly unsaid?: readonly string[]
+ }
+ 
+ /**
+@@ -154,16 +157,18 @@ const checkText = (sheets: readonly SpreadsheetSheet[]): void => {
+ export const readXlsxSheets = async (file: StoredFile): Promise<SpreadsheetSheet[]> => {
+   const [
+     { default: readXlsxFile },
+-    { strFromU8, unzipSync, zipSync },
++    { strFromU8, strToU8, unzipSync, zipSync },
+     { unzipWithinLimits },
+     { visitStartTags, workbookParts },
+     { readerGrids },
++    { unsaidInSheets },
+   ] = await Promise.all([
+     import('read-excel-file/browser'),
+     import('fflate'),
+     import('@/files/unzip-within-limits'),
+     xlsxDrawingsModule(),
+     sheetGridModule(),
++    xlsxUnsaidModule(),
+   ])
+   const zip = new Uint8Array(await file.blob.arrayBuffer())
+   const entries: UnzipFileInfo[] = []
+@@ -185,11 +190,21 @@ export const readXlsxSheets = async (file: StoredFile): Promise<SpreadsheetSheet
+     readerGrids(parts),
+     (part) => workbookParts(Object.fromEntries(parts)).sheets.find((sheet) => sheet.part === part)?.name ?? part,
+   )
++  // The reader returns a cell in error empty; as text it keeps its code, such as `#DIV/0!`.
++  for (const [part, bytes] of parts) {
++    if (part.startsWith('xl/worksheets/')) {
++      parts.set(part, strToU8(strFromU8(bytes).replace(/(<c\b[^<>]*\st=)"e"/g, '$1"str"')))
++    }
++  }
+   // The app's CSP blocks the `blob:` Workers the reader starts to inflate compressed sheets, so store every entry.
+   const sheets = await readXlsxFile(zipSync(Object.fromEntries(parts), { level: 0 }).buffer)
+   const hidden = hiddenSheets(strFromU8(parts.get('xl/workbook.xml') ?? new Uint8Array()), visitStartTags)
++  const unsaid = await Promise.resolve(parts)
++    .then(unsaidInSheets)
++    .catch(() => undefined)
+   const read = sheets.map(({ sheet, data }, index) => ({
+     name: sheet,
++    unsaid: unsaid ? unsaid.get(sheet) : ['[Not checked here: units, comments, charts and pictures]'],
+     hidden: hidden[index] ?? false,
+     // The reader pads a blank row to the sheet's width with null, its value for every empty cell; an empty array keeps
+     // the row one byte in a `.tsv`.
+@@ -209,11 +224,11 @@ export const readXlsxSheets = async (file: StoredFile): Promise<SpreadsheetSheet
+  */
+ export const sheetsToText = (sheets: readonly SpreadsheetSheet[]): string =>
+   sheets
+-    .map(({ name, rows, hidden }) => {
++    .map(({ name, rows, hidden, unsaid = [] }) => {
+       const lines = rows.flatMap((row, index) =>
+         row.length === 0 ? [] : [`Row ${index + 1}: ${row.map(csvField).join(', ')}`],
+       )
+-      return `## Sheet: ${name}${hidden ? ' (hidden)' : ''}\n${lines.join('\n')}`
++      return `## Sheet: ${name}${hidden ? ' (hidden)' : ''}\n${[...unsaid, ...lines].join('\n')}`
+     })
+     .join('\n\n')
+     .trim()
+diff --git a/src/files/transformers/xlsx-unsaid.ts b/src/files/transformers/xlsx-unsaid.ts
+new file mode 100644
+index 00000000..562f5ad6
+--- /dev/null
++++ b/src/files/transformers/xlsx-unsaid.ts
+@@ -0,0 +1,73 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { lastValue, relationshipsOf, scannableXml, visitStartTags, workbookParts } from '@/office/xlsx-drawings'
++import { strFromU8 } from 'fflate'
++
++/** What a number format says that its number does not: a percent sign, or a currency or unit such as `EUR`. */
++const unitOf = (format = '') => {
++  const code = format.replace(/\[\$-[^\]]*\]/g, '')
++  const [, unit, symbol] = /(?:\[\$|")([^"[\]-]*[\p{L}\p{Sc}][^"[\]-]*)|(\p{Sc})/u.exec(code) ?? []
++  return code.includes('%') ? 'percent (1 is 100%)' : (unit ?? symbol)?.trim()
++}
++
++const listed = (cells: readonly string[]) =>
++  cells.length > 20 ? `${cells.slice(0, 20).join(', ')} and ${cells.length - 20} more` : cells.join(', ')
++
++/** Lines for the model, by sheet name, on what a sheet shows in Excel that its cells' values do not say. */
++export const unsaidInSheets = (files: ReadonlyMap<string, Uint8Array>): Map<string, string[]> => {
++  const parts = Object.fromEntries(files)
++  const xmlOf = (part = '') => scannableXml(strFromU8(parts[part] ?? new Uint8Array()))
++  const { sheets, styles } = workbookParts(parts)
++  // Excel saves its own formats by number: 9 and 10 are percent, these others the currency of its computer.
++  const codes = new Map(['5', '6', '7', '8', '42', '44'].map((id) => [id, '"a currency the file does not name"']))
++  codes.set('9', '%').set('10', '%')
++  const units: (string | undefined)[] = []
++  const [formats, cellStyles = ''] = xmlOf(styles).split(/(?=<(?:\w+:)?cellXfs\b)/)
++  visitStartTags(formats, new Set(['numFmt']), (_, tag) => {
++    return Boolean(codes.set(lastValue(tag, 'numFmtId') ?? '', lastValue(tag, 'formatCode') ?? ''))
++  })
++  visitStartTags(cellStyles, new Set(['xf']), (_, tag) => {
++    return units.push(unitOf(codes.get(lastValue(tag, 'numFmtId') ?? ''))) > 0
++  })
++  return new Map(
++    sheets.map(({ name, part }): [string, string[]] => {
++      const xml = xmlOf(part)
++      const columns: Record<string, Record<string, string[]>> = {}
++      visitStartTags(xml, new Set(['c']), (_, attributes) => {
++        const unit = units[Number(lastValue(attributes, 's') ?? 0)]
++        const cell = lastValue(attributes, 'r') ?? ''
++        if (unit) {
++          ;((columns[cell.replace(/\d+$/, '')] ??= {})[unit] ??= []).push(cell)
++        }
++        return true
++      })
++      const shown = Object.entries(columns).flatMap(([column, cells]) =>
++        Object.entries(cells).map(
++          ([unit, refs], _, { length }) => `${length > 1 ? listed(refs) : `column ${column}`}: ${unit}`,
++        ),
++      )
++      // Programs other than Excel save a formula without its result. A `str` cell's empty value is its result.
++      const empty = [
++        ...xml.matchAll(
++          /<c (?![^<>]*t="str")[^<>]*?r="(\w+)"[^<>]*><f(?:[^<>]*\/>|[^<>]*>[^<]*<\/f>)(?:<v\/>|<v><\/v>)?<\/c>/g,
++        ),
++      ]
++      const types = relationshipsOf(parts, part).map(({ type }) => type.split('/').at(-1))
++      return [
++        name,
++        [
++          ...(shown.length > 0 ? [`[Units shown in Excel: ${shown.join('; ')}]`] : []),
++          ...(empty.length > 0
++            ? [
++                `[Empty below only because the file has no result for the formula: ${listed(empty.map(([, cell]) => cell))}]`,
++              ]
++            : []),
++          ...(types.includes('comments') ? ['[This sheet has comments that are not shown here]'] : []),
++          ...(types.includes('drawing') ? ['[This sheet has charts or pictures that are not shown here]'] : []),
++        ],
++      ]
++    }),
++  )
++}
