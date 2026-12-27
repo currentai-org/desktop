@@ -1,0 +1,368 @@
+Use the sign-in to the organisation's tools for each server that takes it
+
+After set-up a person is signed in to one tool server. Every other server of the organisation stays "Not connected" until
+they find Connect in Settings, even one that takes the very same sign-in, and a question that needs it is answered without
+it. The organisation's file can now say which server's sign-in another one takes. The app then keeps one sign-in, renews it
+once for all of them, and asks once when it has ended.
+
+The sign-in goes only to the same scheme, host and port it was given for, whatever the file says. While the server it
+belongs to is switched off, the others don't use it: a sign-in that can't be stored after a renewal is lost.
+
+Drop this when Thunderbolt can share a sign-in between tool servers, or when the organisation's tools are one server.
+
+diff --git a/src/hooks/use-mcp-server-oauth.ts b/src/hooks/use-mcp-server-oauth.ts
+index da1ccbc..678b93c 100644
+--- a/src/hooks/use-mcp-server-oauth.ts
++++ b/src/hooks/use-mcp-server-oauth.ts
+@@ -12,6 +12,7 @@ import { getIntegrationOAuthErrorMessage } from '@/lib/integration-oauth-client'
+ import { clearMcpOAuthState, getMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
+ import { completeMcpOAuthFlow, startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import type { FetchFn } from '@/lib/proxy-fetch'
++import { signInFor } from '@/org-setup/shared-sign-in'
+ import { useReducer, useRef } from 'react'
+ import { useAuthAttempt } from './use-auth-attempt'
+ import { useReportConnectionEvent } from '@/lib/report-connection-event'
+@@ -309,24 +310,24 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+     }
+     setCard(server.id, { phase: 'authorizing' })
+     try {
++      const { id, url } = await signInFor(db, { id: server.id, url: server.url ?? '' })
+       const result = await startFlow({
+         db,
+-        serverId: server.id,
+-        serverUrl: server.url ?? '',
++        serverId: id,
++        serverUrl: url,
+         fetchFn: attempt.fetchFn,
+         signal: attempt.signal,
+-        saveCredentials: (credentials) =>
+-          saveMcpAuthorizationCredentials(db, server.id, server.url ?? '', credentials, attempt.signal),
++        saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, id, url, credentials, attempt.signal),
+       })
+       if (result.status === 'completed') {
+-        reportAuthorized(server.id)
++        reportAuthorized(id)
+       }
+       if (attempt.isCurrent() && result.status === 'redirected') {
+-        rememberRedirect(server.id)
++        rememberRedirect(id)
+       }
+       if (attempt.isCurrent() && result.status === 'completed') {
+         setCard(server.id, null)
+-        await reconnectServer(server.id)
++        await reconnectServer(id)
+       }
+     } catch (error) {
+       if (!attempt.signal.aborted) {
+diff --git a/src/lib/mcp-client.ts b/src/lib/mcp-client.ts
+index 1f636c4..8cbc4ba 100644
+--- a/src/lib/mcp-client.ts
++++ b/src/lib/mcp-client.ts
+@@ -5,6 +5,7 @@
+ import { createMCPClient } from '@ai-sdk/mcp'
+ import { getMcpServerCredentialsFor, type McpServerCredentials } from '@/dal/mcp-secrets'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { signInFor } from '@/org-setup/shared-sign-in'
+ import { getAuthToken } from './auth-token'
+ import { getClientInfo } from './client-identity'
+ import type { HttpClient } from './http'
+@@ -52,10 +53,14 @@ type ConnectMcpClientOptions = {
+ /** Connect using freshly read credentials so reconnects pick up token rotation. A credential
+  *  saved for another URL is left out, so the server sees an unauthenticated request instead. */
+ export const connectMcpClient = async ({ db, httpClient, serverId, url, type, cloudUrl }: ConnectMcpClientOptions) => {
+-  const credentials = await getMcpServerCredentialsFor(db, serverId, url)
+-  const token = await resolveMcpAccessToken(db, serverId, url, credentials, cloudUrl)
++  const signIn = async () => {
++    const from = await signInFor(db, { id: serverId, url })
++    const credentials = await getMcpServerCredentialsFor(db, from.id, from.url)
++    return { credentials, token: await resolveMcpAccessToken(db, from.id, from.url, credentials, cloudUrl) }
++  }
++  const { credentials, token } = await signIn()
+   const headers = buildMcpHeaders(token)
+-  const renew = () => resolveMcpAccessToken(db, serverId, url, credentials, cloudUrl)
++  const renew = async () => (await signIn()).token
+   const transport = createMcpTransport(url, type, cloudUrl, headers, httpClient, {}, (send) =>
+     token && credentials?.type === 'oauth' ? withRenewedToken(send, token, renew) : send,
+   )
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index 4b4252f..74e863c 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -5,6 +5,7 @@
+ import type { createMCPClient } from '@ai-sdk/mcp'
+ import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+ import { useDatabase, useHttpClient } from '@/contexts'
++import { sharedSignIn } from '@/org-setup/shared-sign-in'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import { isUnauthorizedError } from './mcp-unauthorized-error'
+ import { withDeadline } from './timeout'
+@@ -401,6 +402,9 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+         commitServers((prev) =>
+           prev.map((s) => (s.id === serverId ? { ...s, client, isConnected: true, error: null } : s)),
+         )
++        serversRef.current
++          .filter(({ enabled, isConnected, url }) => enabled && !isConnected && sharedSignIn(url)?.id === serverId)
++          .forEach(({ id }) => void redialServer(id))
+         return client
+       } catch (err) {
+         console.error('Failed to reconnect MCP server:', server.name, err)
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index c3acc88..0700eff 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -54,10 +54,12 @@ const membersSchema = z.object({
+         asksItself: z.boolean().default(false),
+         /** Where links in this server's answers may lead and open with one press: `linear.app`, `docs.google.com/document`. */
+         linksTo: z.array(z.string()).default([]),
++        /** The name of the server whose sign-in this one takes too, so the person signs in once for both. */
++        signInWith: z.string().optional(),
+       }),
+     )
+     .default([]),
+-  /** The name of the one tool server a person signs in to during setup; the others wait until they are wanted. */
++  /** The one tool server a person signs in to during setup. A server with another sign-in waits until it is wanted. */
+   signInTo: z.string().optional(),
+   skills: z
+     .array(
+@@ -79,7 +81,7 @@ const membersSchema = z.object({
+ type Members = z.infer<typeof membersSchema>
+ export type { Members, Org }
+ 
+-const serverIdPrefix = 'org-setup-'
++export const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+ type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers']; readsPictures?: boolean }
+ 
+diff --git a/src/org-setup/shared-sign-in.test.ts b/src/org-setup/shared-sign-in.test.ts
+new file mode 100644
+index 0000000..33a07c1
+--- /dev/null
++++ b/src/org-setup/shared-sign-in.test.ts
+@@ -0,0 +1,83 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { eq } from 'drizzle-orm'
++import { createMcpServer } from '@/dal'
++import { setMcpServerCredentials } from '@/dal/mcp-secrets'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import { mcpServersTable } from '@/db/tables'
++import { http } from '@/lib/http'
++import { connectMcpClient } from '@/lib/mcp-client'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { signInFor } from './shared-sign-in'
++
++const tools = { name: 'tools', url: 'https://tools.example.org/mcp' }
++const files = { name: 'files', url: 'https://tools.example.org/files/mcp', signInWith: 'tools' }
++const own = { id: 'org-setup-files', url: files.url }
++const cloudUrl = 'https://cloud.example.com/v1'
++const realFetch = globalThis.fetch
++const settings = useLocalSettingsStore.getState()
++
++const list = (...servers: object[]) =>
++  localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', servers }))
++
++describe('one sign-in for several tool servers', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    await resetTestDatabase()
++    await createMcpServer(getDb(), { id: 'org-setup-tools', ...tools, type: 'http', enabled: 1 })
++    await setMcpServerCredentials(getDb(), 'org-setup-tools', {
++      type: 'bearer',
++      token: 'one-token',
++      approvedUrl: tools.url,
++    })
++    useLocalSettingsStore.setState({ cloudUrl, localMode: false })
++  })
++  afterEach(() => {
++    localStorage.clear()
++    globalThis.fetch = realFetch
++    useLocalSettingsStore.setState(settings)
++  })
++
++  /** What the first request to a server carries. */
++  const sentTo = async (url: string) => {
++    const sent: (string | null)[] = []
++    globalThis.fetch = Object.assign(
++      async (input: RequestInfo | URL, init?: RequestInit) => {
++        sent.push(new Request(input, init).headers.get('X-Proxy-Passthrough-Authorization'))
++        return new Response(null, { status: 503 })
++      },
++      { preconnect: realFetch.preconnect },
++    )
++    const server = { serverId: own.id, url, type: 'http' as const }
++    await connectMcpClient({ db: getDb(), httpClient: http, cloudUrl, ...server }).catch(() => {})
++    return sent[0]
++  }
++
++  it('is sent to a server the organisation says it is for', async () => {
++    list(tools, files)
++    expect(await sentTo(files.url)).toBe('Bearer one-token')
++  })
++
++  it.each([
++    ['on another origin, whatever the organisation says', { ...files, url: 'https://files.example.org/mcp' }],
++    ['on another port', { ...files, url: 'https://tools.example.org:8443/files/mcp' }],
++    ['over http', { ...files, url: 'http://tools.example.org/files/mcp' }],
++    ['the organisation does not say it is for', { ...files, signInWith: undefined }],
++    ['that names a server the organisation does not list', { ...files, signInWith: 'other' }],
++  ])('is not sent to a server %s', async (_, server) => {
++    list(tools, server)
++    expect(await sentTo(server.url)).toBeNull()
++  })
++
++  it('is left alone while its own server is switched off, since it could not be renewed', async () => {
++    list(tools, files)
++    expect(await signInFor(getDb(), own)).toEqual({ id: 'org-setup-tools', url: tools.url })
++    await getDb().update(mcpServersTable).set({ enabled: 0 }).where(eq(mcpServersTable.id, 'org-setup-tools'))
++    expect(await signInFor(getDb(), own)).toEqual(own)
++  })
++})
+diff --git a/src/org-setup/shared-sign-in.ts b/src/org-setup/shared-sign-in.ts
+new file mode 100644
+index 0000000..29f4388
+--- /dev/null
++++ b/src/org-setup/shared-sign-in.ts
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { and, eq, isNull } from 'drizzle-orm'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { mcpServersTable } from '@/db/tables'
++import { getJoined, orgServer, serverIdPrefix } from './org-setup'
++
++type Server = { id: string; url: string }
++
++/** The server whose sign-in this address takes too: the organisation has to say so, and both have to be on one origin. */
++export const sharedSignIn = (url: string): Server | undefined => {
++  const name = orgServer(url)?.signInWith
++  const owner = getJoined()?.servers?.find((server) => server.name === name)
++  return owner && new URL(owner.url).origin === new URL(url).origin
++    ? { id: serverIdPrefix + owner.name, url: owner.url }
++    : undefined
++}
++
++/**
++ * The server whose sign-in to use for this one: the shared one, or its own. A server that is switched off can't renew its
++ * sign-in, and a renewal that isn't kept ends it, so nothing shares it meanwhile.
++ */
++export const signInFor = async (db: AnyDrizzleDatabase, server: Server): Promise<Server> => {
++  const shared = sharedSignIn(server.url)
++  const isOn =
++    shared &&
++    (await db
++      .select({ id: mcpServersTable.id })
++      .from(mcpServersTable)
++      .where(
++        and(
++          eq(mcpServersTable.id, shared.id),
++          eq(mcpServersTable.url, shared.url),
++          eq(mcpServersTable.enabled, 1),
++          isNull(mcpServersTable.deletedAt),
++        ),
++      )
++      .get())
++  return isOn ? shared : server
++}
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index c2517a2..906b6b6 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -11,7 +11,9 @@ import { useChatStore } from '@/chats/chat-store'
+ import { ChatMessages } from '@/components/chat/chat-messages'
+ import { ExternalLinkDialogProvider, markdownComponents } from '@/components/chat/markdown-utils'
+ import { ContentViewProvider } from '@/content-view/context'
++import { createMcpServer } from '@/dal'
+ import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
+ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
+ import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
+@@ -48,7 +50,12 @@ const join = (...listed: string[]) =>
+   )
+ 
+ /** The offers in a chat whose question was answered, with these servers in the app, each connecting in these ways in turn. */
+-const show = async (question: string, servers: Record<string, (MCPClient | Error)[]>, metadata = {}) => {
++const show = async (
++  question: string,
++  servers: Record<string, (MCPClient | Error)[]>,
++  metadata = {},
++  filesUrl = 'https://files.example.org/mcp',
++) => {
+   spyOn(console, 'error').mockImplementation(() => {})
+   spyOn(console, 'warn').mockImplementation(() => {})
+   const chat = new Chat<ThunderboltUIMessage>({
+@@ -86,13 +93,13 @@ const show = async (question: string, servers: Record<string, (MCPClient | Error
+       await seen.mcp!.addServer({
+         id: name,
+         name,
+-        url: `https://${name}.example.org/mcp`,
++        url: name === 'files' ? filesUrl : `https://${name}.example.org/mcp`,
+         type: 'http' as const,
+         enabled: true,
+       })
+     }
+   })
+-  return { chat, regenerate, start }
++  return { chat, mcp: () => seen.mcp!, regenerate, start }
+ }
+ const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
+ 
+@@ -192,6 +199,26 @@ describe('a first sign-in to a service of the organisation', () => {
+     expect(screen.queryByRole('status')).toBeNull()
+   })
+ 
++  it('is one sign-in for every server the organisation says it is for', async () => {
++    const id = 'org-setup-tools'
++    const files = { name: 'files', url: 'https://org-setup-tools.example.org/files/mcp', signInWith: 'tools' }
++    const tools = { name: 'tools', url: `https://${id}.example.org/mcp` }
++    localStorage.setItem('org-setup', JSON.stringify({ origin, servers: [tools, files] }))
++    await createMcpServer(getDb(), { id, ...tools, type: 'http', enabled: 1 })
++    const { mcp, regenerate, start } = await show(
++      'Find the rota in Files.',
++      { [id]: [unasked(), client], files: [unasked(), client] },
++      {},
++      files.url,
++    )
++    expect(screen.getByRole('status').textContent).toContain("You haven't signed in to files yet.")
++    await press('Sign in')
++    expect(start.mock.calls as unknown[][]).toEqual([[expect.objectContaining({ serverId: id, serverUrl: tools.url })]])
++    expect(mcp().servers.map(({ isConnected }) => isConnected)).toEqual([true, true])
++    expect(regenerate).toHaveBeenCalledTimes(1)
++    expect(screen.queryByRole('status')).toBeNull()
++  })
++
+   it('leaves a newer question alone', async () => {
+     join('notion')
+     const { chat, regenerate, start } = await show('Is it in Notion?', { notion: [unasked(), client] })
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index c9da88c..91fb469 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -20,6 +20,7 @@ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { ThunderboltUIMessage } from '@/types'
+ import { getJoined, orgServer, renewModelsKey } from './org-setup'
+ import { useOpenedSignIn } from './org-sign-in-link'
++import { sharedSignIn } from './shared-sign-in'
+ 
+ type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
+   useSession?: typeof useCurrentChatSession
+@@ -60,9 +61,10 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+         return
+       }
+       const { messages } = chatInstance
+-      const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).some(({ url }) => url === server.url)
++      const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).map(({ url }) => url)
+       const question = messages.findLast(({ role }) => role === 'user')
+-      if (!used && names(question, server.name)) {
++      const back = servers.filter(({ url }) => url === server.url || sharedSignIn(url)?.id === id)
++      if (back.some(({ name, url }) => !used.includes(url) && names(question, name))) {
+         void chatInstance.regenerate()
+       }
+     },
