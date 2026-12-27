@@ -1,12 +1,17 @@
-"""Opens the built app on a clean machine: it shows our name, and asks nothing of Thunderbolt's own servers.
+"""Opens the built app on a clean machine: it shows our name, asks nothing of Thunderbolt's own servers, and finds an
+organisation from a work email.
 
   check.py <the .deb> <name>      (needs sudo, xvfb, tcpdump, qemu-user, webkit2gtk-driver, tauri-driver and selenium)
 """
+import http.server
+import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -26,7 +31,7 @@ if old.returncode == -signal.SIGILL:
 dns = subprocess.Popen(["sudo", "tcpdump", "-lni", "any", "port", "53"], stdout=open("dns.txt", "w"))
 time.sleep(2)
 
-signal.alarm(180)  # an app that dies at its start leaves the driver waiting for ever
+signal.alarm(420)  # an app that dies at its start leaves the driver waiting for ever
 driver = subprocess.Popen(["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1400x1000x24",
                            str(Path.home() / ".cargo/bin/tauri-driver")],
                           env={**os.environ, "WEBKIT_DISABLE_COMPOSITING_MODE": "1"})
@@ -39,6 +44,50 @@ while True:  # the alarm above ends it
 options = ArgOptions()
 options.set_capability("browserName", "wry")
 options.set_capability("tauri:options", {"application": app})
+
+# Made-up websites on this machine. Each answers for its own name, over https with a certificate this machine trusts.
+ABOUT = "/.well-known/ai-organisation"
+ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": "example-large", "company": "Example Models"}
+ONWARD = {"example.org": f"https://ai.example.org{ABOUT}",
+          "plain.example.org": f"http://ai.example.org{ABOUT}",
+          "loop.example.org": f"https://loop.example.org{ABOUT}"}
+websites = ["ai.example.org", "none.example.org", *ONWARD]
+received = []
+
+
+class Website(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        host = self.headers["Host"]
+        received.append((host, self.path, str(self.headers)))
+        body = json.dumps(ORGANISATION).encode() if host == "ai.example.org" else b""
+        self.send_response(301 if host in ONWARD else 200 if body else 404)
+        if host in ONWARD:
+            self.send_header("Location", ONWARD[host])
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+subprocess.run(["bash", "-euc", """
+  mkdir -p tls && cd tls
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.crt -subj "/CN=The app's check"
+  openssl req -newkey rsa:2048 -nodes -keyout site.key -out site.csr -subj /CN=example.org
+  openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -out site.crt \\
+    -extfile <(printf 'subjectAltName=DNS:example.org,DNS:*.example.org\\nextendedKeyUsage=serverAuth')
+  sudo cp ca.crt /usr/local/share/ca-certificates/the-check.crt
+  sudo update-ca-certificates
+  echo "127.0.0.1 $1" | sudo tee -a /etc/hosts
+  sudo sysctl net.ipv4.ip_unprivileged_port_start=443
+""", "-", " ".join(websites)], check=True, capture_output=True)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Website)
+tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+tls.load_cert_chain("tls/site.crt", "tls/site.key")
+server.socket = tls.wrap_socket(server.socket, server_side=True)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
 d = webdriver.Remote("http://127.0.0.1:4444", options=options)
 time.sleep(45)
 text, title = d.execute_script("return [document.body.innerText, document.title]")
@@ -46,9 +95,54 @@ d.save_screenshot("first-screen.png")
 subprocess.run(["sudo", "pkill", "-x", "tcpdump"])
 asked = Path("dns.txt").read_text()
 
-maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
+
+def reads(words, wait=20):
+    """Whether the first screen comes to say this."""
+    end = time.time() + wait
+    while time.time() < end:
+        if words in d.execute_script("return document.body.innerText"):
+            return True
+        time.sleep(0.5)
+    return False
+
+
+def types(words):
+    d.execute_script("""const el = document.getElementById("org-address")
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(el, arguments[0])
+      el.dispatchEvent(new Event("input", { bubbles: true }))""", words)
+
+
+def can_sign_in():
+    return d.execute_script("return [...document.querySelectorAll('button')].some(b => b.innerText === 'Sign in' && !b.disabled)")
+
 
 wrong = []
+FOUND = "Example Shelter, at ai.example.org. What you type in a chat goes to Example Models"
+types("ana.silva@example.org")
+if not reads(FOUND) or not can_sign_in():
+    wrong.append("a work email doesn't find the organisation")
+d.save_screenshot("work-email.png")
+for host in ("none.example.org", "plain.example.org", "loop.example.org"):
+    types(f"ana.silva@{host}")
+    if not reads(f"{host} doesn't say where its assistant is") or can_sign_in():
+        wrong.append(f"an email at {host} is not refused in plain words")
+types("ana.silva@gmail.com")
+if not reads("That is a personal email") or can_sign_in():
+    wrong.append("a personal email is not refused in plain words")
+if {host for host, *_ in received} != set(websites) or {path for _, path, _ in received} != {ABOUT}:
+    wrong.append(f"the app asked for something else: {[r[:2] for r in received]}")
+if any("silva" in "".join(r) for r in received):
+    wrong.append("the app sent the part of the email before the @")
+d.quit()
+
+subprocess.run(["sudo", "bash", "-c", "mkdir -p /etc/currentai-desktop && echo ai.example.org > /etc/currentai-desktop/organisation"], check=True)
+d = webdriver.Remote("http://127.0.0.1:4444", options=options)
+if not reads(FOUND, 60) or not can_sign_in():
+    wrong.append("the administrator's file doesn't name the organisation")
+d.save_screenshot("administrators-file.png")
+
+maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
+
 if maintainer != "Current AI":
     wrong.append(f"the package names {maintainer} as its maintainer")
 if f"Name={name}\n" not in entry:

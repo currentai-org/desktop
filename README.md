@@ -15,8 +15,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   keep Thunderbolt's name.
 - It sends no usage data to Thunderbolt's servers.
 - Help and privacy links lead here.
-- It sets itself up. On its first screen you type your organisation's address and sign in, and your models, tools and
-  skills are there. Without an organisation, you set it up yourself, as in Thunderbolt.
+- It sets itself up. On its first screen you type your work email and sign in, and your models, tools and skills are
+  there. Without an organisation, you set it up yourself, as in Thunderbolt.
 - Before a connected tool server runs a tool that changes something, the app shows what it would send and asks you. It
   believes a server that marks its own tool as read-only, and leaves the question to a server your organisation says asks
   you itself.
@@ -24,7 +24,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   the exact words and asks you.
 - It reads only web pages whose address you typed or a search in that chat returned.
 - A link opens with one press when you typed its address, a search returned it, or a tool did at a place your organisation
-  lists for that tool. Otherwise the app shows the address first.
+  lists for that tool. So does your organisation's own page for signing in to a service. Otherwise the app shows the
+  address first.
 - When one of your organisation's tools needs you to sign in or allow something on a page, the app offers to open it, and the answer
   goes on once you are back. If several tools wait for the same sign-in, it asks you once.
 - Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
@@ -33,7 +34,11 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A tool server that was down is tried again at your next question, and when your sign-in to one has ended, the chat says so and
-  has a button to sign in again.
+  has a button to sign in again. The same goes for the sign-in to your organisation's models. A question that had to do without is
+  then asked again.
+- When a question names one of your organisation's services that you have never signed in to, the chat offers the sign-in and
+  then asks the question again. **Not now** puts that offer away for good; Settings keeps it.
+- The assistant takes its research skill, which reads more pages, also for a question that wants several options with details.
 - A question keeps three web calls for opening pages, so that searching can't use them all up.
 - A check for a new version that can't get through shows only under Settings.
 
@@ -50,8 +55,19 @@ The app offers a new version when there is one.
 
 ## Set up an organisation
 
-People type the address of the organisation's [Otari](https://github.com/mozilla-ai/otari) server, which answers for its
-models. That address serves two files, and the app sets itself up from them.
+The app needs the address of the organisation's [Otari](https://github.com/mozilla-ai/otari) server, which answers for its
+models. It gets it in one of three ways:
+
+- **People type their work email.** The app asks the website of the email's domain for `/.well-known/ai-organisation`. Have
+  that website redirect this one path to the same path on the Otari server, such as
+  `https://example.org/.well-known/ai-organisation` to `https://ai.example.org/.well-known/ai-organisation`. The app follows
+  up to three redirects, over https and to that path only. It sends the domain's website nothing of the email.
+- **People type the address itself**, such as `ai.example.org`.
+- **Nobody types anything**, on a computer you manage: put the address on one line in `/etc/currentai-desktop/organisation`.
+
+In each case the app shows the organisation, its address and the company that runs the model, and waits for **Sign in**.
+
+The Otari server serves two files, and the app sets itself up from them.
 
 Anyone can read `https://<address>/.well-known/ai-organisation`. `model` is what a new person starts with, and `company` is
 who runs it: the app names them before the sign-in.
@@ -86,14 +102,15 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool
-to everyone's app. A file it can't read changes nothing. The address, and with it who gets what people type, stays as the
-person typed it.
+to everyone's app. A file it can't read changes nothing. The address, and with it who gets what people type, stays the
+one the person signed in to.
 
 ## Privacy
 
 Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what
-they keep is up to them. The app asks GitHub whether there is a new version, and asks your organisation's address, if you
-gave one, what is in its two files.
+they keep is up to them. The app asks GitHub whether there is a new version. If you type a work email, it asks the
+website of the email's domain where your organisation's server is, and sends it only that domain. It asks that server what is
+in its two files.
 
 If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
 sync, and usage data if you allow it.

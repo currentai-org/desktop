@@ -1,0 +1,194 @@
+Tell the model what was changed and commented in a Word file
+
+Thunderbolt gives the model a Word file as plain text. With tracked changes on, that text leaves out deleted words and
+rows, moved words in both places, and every comment, and inserted words look like any other. An edited contract reads as
+a final one, and can miss a clause that was only moved.
+
+Each change and comment is now written where it was made, with its author: [deleted by Ana: 400][inserted by Ana: 450].
+A line at the top says what the marks mean. A file with no changes and no comments gives the same text as before.
+
+Drop this when upstream shows the model a Word file's tracked changes and comments.
+
+diff --git a/src/files/transformers/docx-to-text.test.ts b/src/files/transformers/docx-to-text.test.ts
+index 2944bf3b..caa205ff 100644
+--- a/src/files/transformers/docx-to-text.test.ts
++++ b/src/files/transformers/docx-to-text.test.ts
+@@ -120,3 +120,65 @@ describe('the reader in the browser build, given what the scan lets through', ()
+     await expect(docx.docxToText(file)).resolves.toEqual({ text: '' })
+   })
+ })
++
++describe('a document someone has edited', () => {
++  let docx: typeof DocxToText
++
++  beforeAll(async () => {
++    docx = await bundleForBrowser<typeof DocxToText>(join(import.meta.dir, 'docx-to-text.ts'))
++  })
++
++  const by = 'w:id="1" w:author="Ana &amp; Co" w:date="2026-05-04T10:00:00Z"'
++  const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`
++  const deleted = (text: string) => `<w:del ${by}><w:r><w:delText>${text}</w:delText></w:r></w:del>`
++  const textOf = async (body: string, comments = '') =>
++    (
++      await docx.docxToText(
++        await editedSample((parts) => {
++          const xml = strFromU8(parts['word/document.xml'])
++          parts['word/document.xml'] = strToU8(xml.replace('<w:body>', `<w:body>${body}`))
++          parts['word/comments.xml'] = strToU8(
++            `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${comments}</w:comments>`,
++          )
++        }),
++      )
++    ).text
++
++  test('says what was deleted, inserted and moved, and by whom', async () => {
++    const text = await textOf(
++      `<w:p>${run('The fee is ')}${deleted('400')}<w:ins ${by}>${run('450')}</w:ins>${run(' euro.')}</w:p>` +
++        `<w:p><w:moveFrom ${by}>${run('Clause 9')}</w:moveFrom></w:p><w:p><w:moveTo ${by}>${run('Clause 9')}</w:moveTo></w:p>`,
++    )
++
++    expect(text).toStartWith('[This Word file has tracked changes or comments')
++    expect(text).toContain('The fee is [deleted by Ana & Co: 400][inserted by Ana & Co: 450] euro.')
++    expect(text).toContain('[moved away by Ana & Co: Clause 9]\n\n[moved here by Ana & Co: Clause 9]')
++  })
++
++  test('keeps the words of a deleted paragraph and of a deleted table row', async () => {
++    const text = await textOf(
++      `<w:p><w:pPr><w:rPr><w:del ${by}/></w:rPr></w:pPr>${deleted('A whole clause')}</w:p>` +
++        `<w:tbl><w:tr><w:trPr><w:del ${by}/></w:trPr><w:tc><w:p>${deleted('A whole row')}</w:p></w:tc></w:tr></w:tbl>`,
++    )
++
++    expect(text).toContain('[deleted by Ana & Co: A whole clause]\n\n')
++    expect(text).toContain('[deleted by Ana & Co: A whole row]')
++  })
++
++  test('puts a comment where it was made, once', async () => {
++    const reference = '<w:r><w:commentReference w:id="7"/></w:r>'
++    const text = await textOf(
++      `<w:p>${run('Thirty days')}${reference}${run(' to pay.')}${reference}</w:p>`,
++      `<w:comment w:id="7" w:author="Ben"><w:p>${run('Too &lt;short&gt;.')}</w:p><w:p>${run('Ask for sixty.')}</w:p></w:comment>`,
++    )
++
++    expect(text).toContain('Thirty days[comment by Ben: Too <short>. Ask for sixty.] to pay.\n')
++  })
++
++  test('is marked in one pass over many tags that never end', async () => {
++    const started = performance.now()
++    await textOf(`${'<w:del w:author="'.repeat(100_000)}`, '<w:comment w:id="1">'.repeat(50_000)).catch(() => {})
++
++    expect(performance.now() - started).toBeLessThan(3_000)
++  })
++})
+diff --git a/src/files/transformers/docx-to-text.ts b/src/files/transformers/docx-to-text.ts
+index 9797cc43..79595c71 100644
+--- a/src/files/transformers/docx-to-text.ts
++++ b/src/files/transformers/docx-to-text.ts
+@@ -2,7 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { strFromU8, zipSync } from 'fflate'
++import { strFromU8, strToU8, zipSync } from 'fflate'
+ import { unzipWithinLimits, ZipLimitError } from '@/files/unzip-within-limits'
+ import type { StoredFile } from '@/lib/file-blob-storage'
+ import { endOfSection } from './xml-sections'
+@@ -234,9 +234,79 @@ const unpackTextParts = (zip: Uint8Array) => {
+   return { parts, read }
+ }
+ 
++const author = (tagRest: string) => {
++  const name = attributesOf(tagRest).find((attribute) => attribute.name === 'w:author')?.value
++  return name ? ` by ${name}` : ''
++}
++
++/** The words of each comment, and who wrote it, by the comment's id. All text stays escaped, as it goes back into XML. */
++const commentsIn = (xml: string) =>
++  new Map(
++    xml
++      .split(/<w:comment(?=\s)/)
++      .slice(1)
++      .map((rest) => {
++        const tag = rest.slice(0, rest.indexOf('>'))
++        const [words] = rest.split('</w:comment>', 1)
++        const text = [...words.matchAll(/<w:t(?=[\s>])[^<>]*>([^<]*)|<\/w:p>/g)]
++          .map((match) => match[1] ?? ' ')
++          .join('')
++        const id = attributesOf(tag).find((attribute) => attribute.name === 'w:id')?.value
++        return [id, `[comment${author(tag)}: ${text.trim()}]`]
++      }),
++  )
++
++const editNames: Record<string, string> = {
++  del: 'deleted',
++  ins: 'inserted',
++  moveFrom: 'moved away',
++  moveTo: 'moved here',
++}
++// Tag text stops at the next `<`, so a tag that never ends is tried once.
++const editTags =
++  /<(\/?)w:(del|ins|moveFrom|moveTo|delText|commentReference)(?=[\s/>])((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>/g
++
++const editsNote =
++  '[This Word file has tracked changes or comments, marked in square brackets where they are. The current text keeps what is marked inserted or moved here, and leaves out what is marked deleted or moved away.]'
++
++/**
++ * The part with each tracked change and comment written out in its text. The reader leaves out deleted and moved text
++ * and every comment, and reads inserted text like any other, so an edited contract would read as a final one.
++ */
++const withEditsWritten = (xml: string, comments: Map<string | undefined, string>) => {
++  const text = (words: string) => `<w:t xml:space="preserve">${words}</w:t>`
++  return xml.replace(editTags, (tag, close: string, name: string, rest: string) => {
++    if (name === 'delText') {
++      return `<${close}w:t${rest}>`
++    }
++    if (name === 'commentReference') {
++      const id = attributesOf(rest).find((attribute) => attribute.name === 'w:id')?.value
++      const comment = rest.endsWith('/') ? comments.get(id) : undefined
++      // Once each, so a document that points at one comment many times cannot grow.
++      comments.delete(id)
++      return comment === undefined ? tag : text(comment)
++    }
++    if (rest.endsWith('/')) {
++      // The mark of a deleted paragraph end or table row, for which the reader would leave out the whole row.
++      return name === 'del' ? '' : tag
++    }
++    return `<w:r>${text(close ? ']' : `[${editNames[name]}${author(rest)}: `)}</w:r>`
++  })
++}
++
+ /** The document as a zip of only its {@link unpackTextParts}. Throws, with a message for the model, past the limits. */
+ const textOnlyZip = (zip: Uint8Array) => {
+   const { parts, read } = unpackTextParts(zip)
++  const comments = new Map([...parts.values()].flatMap((part) => [...commentsIn(strFromU8(part))]))
++  let edited = false
++  for (const [name, part] of parts) {
++    const xml = strFromU8(part)
++    const written = withEditsWritten(xml, comments)
++    if (written !== xml) {
++      edited = true
++      parts.set(name, strToU8(written))
++    }
++  }
+   const kinds = new Set<string>()
+   for (const part of parts.values()) {
+     addMarkupKinds(strFromU8(part), kinds)
+@@ -247,7 +317,7 @@ const textOnlyZip = (zip: Uint8Array) => {
+     )
+   }
+   // Stored, not deflated: the reader would only inflate the parts again.
+-  return zipSync(Object.fromEntries(parts), { level: 0 })
++  return { zip: zipSync(Object.fromEntries(parts), { level: 0 }), edited }
+ }
+ 
+ /**
+@@ -257,7 +327,8 @@ const textOnlyZip = (zip: Uint8Array) => {
+  */
+ export const docxToText = async (file: StoredFile): Promise<{ text: string }> => {
+   const mammoth = await import('mammoth')
+-  const zip = textOnlyZip(new Uint8Array(await file.blob.arrayBuffer()))
++  const { zip, edited } = textOnlyZip(new Uint8Array(await file.blob.arrayBuffer()))
+   const result = await mammoth.extractRawText({ arrayBuffer: zip.buffer })
+-  return { text: result.value.trim() }
++  const text = result.value.trim()
++  return { text: edited ? `${editsNote}\n\n${text}` : text }
+ }

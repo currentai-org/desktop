@@ -1,0 +1,332 @@
+When the organisation's server no longer takes the app's key for the models, the chat said "Something went wrong" with a Retry
+that sends the same key. In place of that box it now says that the sign-in has ended; one press signs in and asks the
+question again. A new key takes the place of the old one, so the person's models, chosen model and settings stay. This builds
+on 0004 and 0020: drop it with those, or when upstream offers a sign-in there.
+
+diff --git a/src/components/chat/chat-messages.tsx b/src/components/chat/chat-messages.tsx
+index 20b4406..11418e0 100644
+--- a/src/components/chat/chat-messages.tsx
++++ b/src/components/chat/chat-messages.tsx
+@@ -26,6 +26,7 @@ import type { ThunderboltUIMessage } from '@/types'
+ import { useShowCompactionSummary } from '@/content-view/context'
+ import { CompactionNotice } from '../context-usage'
+ import { isAskAnswersMessage } from '@/widgets/ask/lib'
++import { modelsKeyEnded } from '@/org-setup/sign-in-again'
+ 
+ const ShareDebugTranscriptAction = lazy(async () => {
+   const module = await import('@/components/share-debug-transcript')
+@@ -237,7 +238,7 @@ export const ChatMessages = memo(({ useChat = useChat_default }: ChatMessagesPro
+       )}
+ 
+       {/* Show error message if there's an error and remediation isn't taking over */}
+-      {hasError && !suppressError && (
++      {hasError && !suppressError && !modelsKeyEnded(chatError, selectedModel) && (
+         <ErrorMessage
+           retryCount={retryCount}
+           retriesExhausted={retriesExhausted}
+diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
+index c035131..fa5e29e 100644
+--- a/src/components/chat/chat-ui.tsx
++++ b/src/components/chat/chat-ui.tsx
+@@ -23,7 +23,7 @@ import { AppLogo } from '../app-logo'
+ import { getGreeting } from './chat-ui-greeting'
+ import { useLingui } from '@lingui/react/macro'
+ import { ChatContentReady } from './chat-content-ready'
+-import { SignInAgain } from '@/org-setup/sign-in-again'
++import { ModelsSignInAgain, SignInAgain } from '@/org-setup/sign-in-again'
+ import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
+ 
+ const MiniAppApprovalHost = lazy(() =>
+@@ -227,6 +227,7 @@ export default function ChatUI() {
+             <div className="w-full max-w-[696px] min-w-[268px]">
+               <PermissionDialogHost />
+               <SignInAgain />
++              <ModelsSignInAgain />
+               {/* The head of the queue is on screen; the rest wait their turn. */}
+               {skillDeleteQueue[0] && (
+                 <Suspense fallback={null}>
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index d1ac80b..c93be8f 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -236,12 +236,14 @@ export const refreshOrg = async (
+   return members
+ }
+ 
+-/** Sign in to the organisation's models in the browser, and start with the model it names. */
+-export const signInToModels = async (
++const signIns = { connect: connectOtari, searchStatus: loadOtariSearchStatus }
++
++/** Get a key for the organisation's models in the browser. It takes the place of an older one, whose models stay. */
++export const renewModelsKey = async (
+   db: AnyDrizzleDatabase,
+-  org: Org,
++  org: Pick<Org, 'origin'>,
+   signal: AbortSignal,
+-  deps = { connect: connectOtari, searchStatus: loadOtariSearchStatus },
++  deps = signIns,
+ ) => {
+   const { inference } = getOtariEndpoints(org.origin)
+   const attempt = await getProviderConnectionAttempt(db, 'otari')
+@@ -255,12 +257,18 @@ export const signInToModels = async (
+     attempt,
+     signal,
+   })
+-  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
+-  const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
+-  await updateSettings(db, { selected_model: selected }, { signal })
+   useSearchProviderStore
+     .getState()
+     .configureProviderSearch(connectionId, await deps.searchStatus(inference, key, signal))
++  return connectionId
++}
++
++/** Sign in to the organisation's models in the browser, and start with the model it names. */
++export const signInToModels = async (db: AnyDrizzleDatabase, org: Org, signal: AbortSignal, deps = signIns) => {
++  const connectionId = await renewModelsKey(db, org, signal, deps)
++  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
++  const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
++  await updateSettings(db, { selected_model: selected }, { signal })
+   setJoined({ ...org, settings: {} })
+ }
+ 
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index 693da01..0425101 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -2,15 +2,28 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { Chat } from '@ai-sdk/react'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
+ import type { ReactNode } from 'react'
++import { useChatStore } from '@/chats/chat-store'
++import { ChatMessages } from '@/components/chat/chat-messages'
++import { ExternalLinkDialogProvider } from '@/components/chat/markdown-utils'
++import { ContentViewProvider } from '@/content-view/context'
+ import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
+ import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
++import {
++  createMockChatInstance,
++  createMockChatThread,
++  createMockModel,
++  createMockUseChat,
++  hydrateStore,
++  resetStore,
++} from '@/test-utils/chat-store-mocks'
+ import { createTestProvider } from '@/test-utils/test-provider'
+-import { SignInAgain } from './sign-in-again'
++import { ModelsSignInAgain, SignInAgain } from './sign-in-again'
+ 
+ const server = {
+   id: 's1',
+@@ -91,3 +104,91 @@ describe('a server whose sign-in has ended', () => {
+     expect(screen.queryByRole('status')).toBeNull()
+   })
+ })
++
++describe("the organisation's models, whose key has ended", () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(() => {
++    cleanup()
++    localStorage.clear()
++    mock.restore()
++  })
++
++  const ended = '401 status code (no body)'
++  const show = async (message: string, renew = mock(async () => 'oauth:otari'), provider = 'otari') => {
++    const sendMessages = async () => {
++      throw new Error(message)
++    }
++    const chat = new Chat({ transport: { sendMessages, reconnectToStream: async () => null } })
++    await chat.sendMessage({ text: 'Hello' })
++    const regenerate = spyOn(chat, 'regenerate').mockResolvedValue()
++    const useSession = () => ({ chatInstance: chat, selectedModel: { provider } })
++    render(<ModelsSignInAgain useSession={useSession as never} renew={renew as never} />, {
++      wrapper: createTestProvider(),
++    })
++    return { regenerate, renew }
++  }
++  const join = () =>
++    localStorage.setItem('org-setup', JSON.stringify({ name: 'Example Shelter', origin: 'https://ai.example.org' }))
++  const press = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Sign in' })))
++
++  it.each([ended, '401 Invalid API key', '{"error":"no","status":401}'])(
++    'are named, and one press signs in and asks again: %s',
++    async (message) => {
++      join()
++      const { regenerate, renew } = await show(message)
++      expect(screen.getByRole('status').textContent).toContain('Your sign-in to Example Shelter has ended.')
++      await press()
++      expect((renew.mock.calls as unknown[][])[0]?.[1]).toMatchObject({ origin: 'https://ai.example.org' })
++      expect(regenerate).toHaveBeenCalledTimes(1)
++    },
++  )
++
++  it('are asked nothing again when the sign-in does not finish', async () => {
++    spyOn(console, 'error').mockImplementation(() => {})
++    join()
++    const failing = mock(async (): Promise<string> => {
++      throw new Error('closed')
++    })
++    const { regenerate } = await show(ended, failing)
++    await press()
++    expect(screen.getByRole('status').textContent).toContain('The sign-in did not finish.')
++    expect(regenerate).not.toHaveBeenCalled()
++  })
++
++  it('are not blamed for another failure, another provider or an app without an organisation', async () => {
++    await show(ended)
++    join()
++    await show('502 status code (no body)')
++    await show(ended, undefined, 'openai')
++    expect(screen.queryByRole('status')).toBeNull()
++  })
++
++  it.each([
++    [ended, 'otari', false],
++    [ended, 'openai', true],
++    ['502 status code (no body)', 'otari', true],
++  ])('take the place of the general error, and only of that one: %s, %s', (message, provider, box) => {
++    join()
++    const chatInstance = createMockChatInstance([])
++    hydrateStore({
++      chatInstance,
++      chatThread: createMockChatThread(),
++      id: 'thread-1',
++      selectedModel: createMockModel({ provider: provider as 'otari' }),
++      triggerData: null,
++    })
++    useChatStore.getState().updateSession('thread-1', { retriesExhausted: true })
++    render(
++      <ContentViewProvider>
++        <ExternalLinkDialogProvider>
++          <ChatMessages useChat={createMockUseChat(chatInstance, new Error(message))} />
++        </ExternalLinkDialogProvider>
++      </ContentViewProvider>,
++      { wrapper: createTestProvider() },
++    )
++    expect(Boolean(screen.queryByText('Retry'))).toBe(box)
++    cleanup()
++    resetStore()
++  })
++})
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index 1fc39f4..3a41588 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -2,15 +2,21 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { useChat } from '@ai-sdk/react'
+ import { Trans } from '@lingui/react/macro'
+ import { KeyRound } from 'lucide-react'
++import { type ReactNode, useEffect, useRef, useState } from 'react'
++import { useCurrentChatSession } from '@/chats/chat-store'
+ import { Button } from '@/components/ui/button'
+ import { useDatabase } from '@/contexts'
+ import { useMcpServerOAuth, type UseMcpServerOAuthOptions } from '@/hooks/use-mcp-server-oauth'
+ import { getAuthToken } from '@/lib/auth-token'
++import { getErrorStatusCode } from '@/lib/error-utils'
++import { createIdentityController } from '@/lib/identity-lifetime'
+ import { useMCP } from '@/lib/mcp-provider'
+ import { createProxyFetch } from '@/lib/proxy-fetch'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { getJoined, renewModelsKey } from './org-setup'
+ 
+ type SignInAgainProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'>
+ 
+@@ -35,19 +41,73 @@ export const SignInAgain = ({ startMcpOAuthFlow }: SignInAgainProps) => {
+   const isWaiting = card?.phase === 'authorizing'
+ 
+   return (
+-    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
+-      <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
+-      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">
+-        {isWaiting ? (
+-          <Trans>Sign in to {name} in your browser, then come back here.</Trans>
+-        ) : (
+-          <Trans>Your sign-in to {name} has ended. Until you sign in again, answers can't use its tools.</Trans>
+-        )}
+-        {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
+-      </p>
+-      <Button size="sm" disabled={isWaiting} onClick={() => startAuthorize(server)}>
+-        <Trans>Sign in</Trans>
+-      </Button>
+-    </div>
++    <Notice isWaiting={isWaiting} onSignIn={() => startAuthorize(server)}>
++      {isWaiting ? (
++        <Trans>Sign in to {name} in your browser, then come back here.</Trans>
++      ) : (
++        <Trans>Your sign-in to {name} has ended. Until you sign in again, answers can't use its tools.</Trans>
++      )}
++      {card?.phase === 'error' && <span className="block text-destructive">{card.message}</span>}
++    </Notice>
+   )
+ }
++
++type ModelsSignInAgainProps = { useSession?: typeof useCurrentChatSession; renew?: typeof renewModelsKey }
++
++/** The organisation's own models are the only ones from Otari, whose refusal has no body the app can read. */
++export const modelsKeyEnded = (error?: Error, model?: { provider: string } | null) =>
++  Boolean(getJoined()) &&
++  model?.provider === 'otari' &&
++  (getErrorStatusCode(error) === 401 || /^401 /.test(error?.message ?? ''))
++
++/** The organisation's models refused the app's key, so no question gets an answer: says so, signs in and asks again. */
++export const ModelsSignInAgain = ({
++  useSession = useCurrentChatSession,
++  renew = renewModelsKey,
++}: ModelsSignInAgainProps) => {
++  const db = useDatabase()
++  const { chatInstance, selectedModel } = useSession()
++  const { error, regenerate } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
++  const [status, setStatus] = useState<'waiting' | 'failed' | null>(null)
++  const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
++  useEffect(() => () => attempt.current?.abort(), [])
++  const org = getJoined()
++  if (!org || !modelsKeyEnded(error, selectedModel)) {
++    return null
++  }
++
++  const signIn = async () => {
++    const controller = createIdentityController()
++    attempt.current = controller
++    setStatus('waiting')
++    try {
++      await renew(db, org, controller.signal)
++      setStatus(null)
++      void regenerate()
++    } catch (reason) {
++      console.error('The sign-in to the models did not finish', reason)
++      setStatus('failed')
++    }
++  }
++
++  return (
++    <Notice isWaiting={status === 'waiting'} onSignIn={signIn}>
++      {status === 'waiting'
++        ? 'Sign in in your browser, then come back here.'
++        : `Your sign-in to ${org.name} has ended. Sign in again to get answers.`}
++      {status === 'failed' && <span className="block text-destructive">The sign-in did not finish.</span>}
++    </Notice>
++  )
++}
++
++type NoticeProps = { isWaiting: boolean; onSignIn: () => void; children: ReactNode }
++
++const Notice = ({ isWaiting, onSignIn, children }: NoticeProps) => (
++  <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
++    <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
++    <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
++    <Button size="sm" disabled={isWaiting} onClick={onSignIn}>
++      <Trans>Sign in</Trans>
++    </Button>
++  </div>
++)
