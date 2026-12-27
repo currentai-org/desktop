@@ -1,6 +1,6 @@
 # Potluck Desktop
 
-A desktop app for an organisation's own AI assistant, for Linux. It is a changed build of
+A desktop app for an organisation's own AI assistant, for Linux and Windows. It is a changed build of
 [Thunderbolt](https://github.com/thunderbird/thunderbolt), published by [Current AI](https://www.currentai.org).
 
 Thunderbolt is made by Thunderbird Technologies Corporation. Potluck Desktop isn't made, checked or supported by them,
@@ -50,6 +50,11 @@ Each file in `patches/` starts with why it is there and when it can go. The aim 
 
 Take the newest release marked **Latest** from [Releases](../../releases).
 
+- **Windows 10 and 11** on an Intel or AMD processor: `currentai-desktop-setup.exe`. No certificate signs it, so Windows can't say who
+  made it and warns: "Windows protected your PC". Go on only if the file came from this repository's Releases: click **More info**,
+  then **Run anyway**. A computer with **Smart App Control** on blocks the file, and Windows
+  [can't let a single app through](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions).
+  Updating asks for no password.
 - **Debian and Ubuntu:** the `.deb`. Updating asks for the computer's password.
 - **Other Linux:** the `.AppImage`. Make it executable and open it. It updates in place, with no password.
 
@@ -147,8 +152,9 @@ UPDATE_URL="https://github.com/$APP_REPO/releases/latest/download/latest.json" .
 the result, and publishes it as a prerelease. If a patch no longer applies, or its tests fail, the run is red, says which,
 and opens an issue. It also tries the patches and their tests on Thunderbolt's main, so a clash shows before the release.
 
-**Windows and macOS.** Each pull request also builds the app for these two and opens it. The builds are unsigned, kept with
-the run for a week, and only for trying: no release holds them.
+**Windows and macOS.** The Windows and Linux files are built from the same prepared source and go out in one release, or not at
+all: one bad entry in `latest.json` stops updates for everybody. A pull request also builds the macOS app and opens it. That
+build is kept with the run for a week and only for trying: no release holds it. Neither is signed with a certificate.
 
 **Offering a build.** Installed apps are offered only the release marked **Latest**. After trying a prerelease, mark it:
 
