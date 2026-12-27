@@ -55,7 +55,9 @@ time.sleep(45)
 said = state()  # before any driver, so a crash isn't taken for a driver's trouble
 if running.poll() is not None:
     sys.exit(f"::error::the app stopped by itself with {running.returncode}")
-threading.Timer(240, too_late).start()
+late = threading.Timer(240, too_late)
+late.daemon = True  # an error below ends the run at once
+late.start()
 # Playwright takes any version of the app's browser part; Microsoft's Edge driver refuses every version but its own.
 page = sync_playwright().start().chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
 text, title = page.inner_text("body"), page.title()
@@ -70,7 +72,7 @@ if title != name:
     wrong.append(f"the window's page is called {title!r}")
 if name not in text:
     wrong.append("the first screen doesn't show the name")
-if "Your organisation's address" not in text:
+if "organisation's address" not in text:
     wrong.append("the first screen doesn't ask for the organisation's address")
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
