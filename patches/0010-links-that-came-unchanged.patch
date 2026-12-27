@@ -302,19 +302,19 @@ index 0000000..0116240
 +  return known.has(spelled(link)?.href ?? '')
 +}
 diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
-index 270d46b..35bae17 100644
+index 2da2c8b..b9fe05d 100644
 --- a/src/org-setup/org-setup.test.ts
 +++ b/src/org-setup/org-setup.test.ts
 @@ -8,7 +8,7 @@ import { getOrgSkills } from '@/dal/org-skills'
  import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
  import { getDb } from '@/db/database'
  import type { FetchFn } from '@/lib/proxy-fetch'
--import { asksItself, fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
-+import { fetchOrg, getJoined, orgServer, refreshOrg, signInToModels } from './org-setup'
+-import { asksItself, fetchOrg, getJoined, isPersonalEmail, refreshOrg, signInToModels } from './org-setup'
++import { fetchOrg, getJoined, isPersonalEmail, orgServer, refreshOrg, signInToModels } from './org-setup'
  
  const signal = new AbortController().signal
  const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
-@@ -96,12 +96,12 @@ describe('organisation setup', () => {
+@@ -150,12 +150,12 @@ describe('organisation setup', () => {
  
    it('leaves the question to a server only while the organisation says so, by its address', async () => {
      await join()
@@ -333,10 +333,10 @@ index 270d46b..35bae17 100644
  
    it("keeps a person's own choice until the organisation changes that setting", async () => {
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index d34533b..37fbf27 100644
+index 6200417..aff54e6 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
-@@ -47,6 +47,8 @@ const membersSchema = z.object({
+@@ -51,6 +51,8 @@ const membersSchema = z.object({
          url: httpsUrl,
          /** This server asks the person itself before it changes something, so the app needn't. */
          asksItself: z.boolean().default(false),
@@ -345,7 +345,7 @@ index d34533b..37fbf27 100644
        }),
      )
      .default([]),
-@@ -72,14 +74,14 @@ export type { Members, Org }
+@@ -76,14 +78,14 @@ export type { Members, Org }
  
  const serverIdPrefix = 'org-setup-'
  const storageKey = 'org-setup'
@@ -361,9 +361,9 @@ index d34533b..37fbf27 100644
 +/** What the organisation says about the tool server at this address. Nothing for a server a person added. */
 +export const orgServer = (url: string) => getJoined()?.servers?.find((server) => server.url === url)
  
- const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
-   const response = await fetchFn(url, {
-@@ -149,8 +151,7 @@ export const refreshOrg = async (
+ /** Ask for a document: no cookies, ten seconds at most. Throws on any answer but that or, if `manual`, a redirect. */
+ const request = async (url: string, init: RequestInit, fetchFn: FetchFn, signal: AbortSignal) => {
+@@ -221,8 +223,7 @@ export const refreshOrg = async (
          .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
      }
    })

@@ -385,19 +385,19 @@ index 1da26a2..fc0c5e4 100644
      case 'denied':
        return `The user declined to run ${toolName}. Do not retry it; ask what they would like instead.`
 diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
-index 207db9e..270d46b 100644
+index a657d9c..2da2c8b 100644
 --- a/src/org-setup/org-setup.test.ts
 +++ b/src/org-setup/org-setup.test.ts
 @@ -8,7 +8,7 @@ import { getOrgSkills } from '@/dal/org-skills'
  import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
  import { getDb } from '@/db/database'
  import type { FetchFn } from '@/lib/proxy-fetch'
--import { fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
-+import { asksItself, fetchOrg, getJoined, refreshOrg, signInToModels } from './org-setup'
+-import { fetchOrg, getJoined, isPersonalEmail, refreshOrg, signInToModels } from './org-setup'
++import { asksItself, fetchOrg, getJoined, isPersonalEmail, refreshOrg, signInToModels } from './org-setup'
  
  const signal = new AbortController().signal
  const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
-@@ -94,6 +94,16 @@ describe('organisation setup', () => {
+@@ -148,6 +148,16 @@ describe('organisation setup', () => {
      expect(getJoined()?.name).toBe('Example')
    })
  
@@ -415,10 +415,10 @@ index 207db9e..270d46b 100644
      await join()
      await updateSettings(getDb(), { memory_enabled: true })
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index 6f40e8c..d34533b 100644
+index 0d4154f..6200417 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
-@@ -40,7 +40,16 @@ type Org = z.infer<typeof orgSchema> & { origin: string }
+@@ -44,7 +44,16 @@ type Org = z.infer<typeof orgSchema> & { origin: string }
  /** What it tells only someone with a key, because a tool's address or a skill can be private. */
  const membersSchema = z.object({
    schemaVersion: z.literal(1),
@@ -436,7 +436,7 @@ index 6f40e8c..d34533b 100644
    /** The name of the one tool server a person signs in to during setup; the others wait until they are wanted. */
    signInTo: z.string().optional(),
    skills: z
-@@ -63,12 +72,15 @@ export type { Members, Org }
+@@ -67,12 +76,15 @@ export type { Members, Org }
  
  const serverIdPrefix = 'org-setup-'
  const storageKey = 'org-setup'
@@ -450,10 +450,10 @@ index 6f40e8c..d34533b 100644
 +/** Whether the organisation says that the tool server at this address asks the person itself. */
 +export const asksItself = (url: string) => getJoined()?.askThemselves?.includes(url) ?? false
 +
- const read = async (url: string, fetchFn: FetchFn, signal: AbortSignal, headers?: Record<string, string>) => {
-   const response = await fetchFn(url, {
-     headers,
-@@ -137,7 +149,8 @@ export const refreshOrg = async (
+ /** Ask for a document: no cookies, ten seconds at most. Throws on any answer but that or, if `manual`, a redirect. */
+ const request = async (url: string, init: RequestInit, fetchFn: FetchFn, signal: AbortSignal) => {
+   const limits = { credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) } as const
+@@ -209,7 +221,8 @@ export const refreshOrg = async (
          .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
      }
    })
