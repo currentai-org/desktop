@@ -1,0 +1,149 @@
+Show why a question was refused, in view
+
+When a question fails, the app explains it in a line under the question. Nothing scrolled when that happened: after a
+chat's first exchange the line stayed behind the message box, and the app seemed to ignore the person. The chat now goes to
+its end when a turn fails, and again when the line changes.
+
+A spending limit that is used up also has its own words now, instead of "Something went wrong". Otari says so with a code,
+and only that code is read. The words are in English in every language of the app until they are translated.
+
+Drop the scrolling when Thunderbolt brings a failed turn's line into view, and the words when it names Otari's code.
+
+diff --git a/src/chats/use-chat-scroll-handler.test.tsx b/src/chats/use-chat-scroll-handler.test.tsx
+index 7280ee4..491edd7 100644
+--- a/src/chats/use-chat-scroll-handler.test.tsx
++++ b/src/chats/use-chat-scroll-handler.test.tsx
+@@ -7,6 +7,7 @@ import { createQueryTestWrapper } from '@/test-utils/react-query'
+ import { act, cleanup, renderHook } from '@testing-library/react'
+ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+ import type { useAutoScroll } from '@/hooks/use-auto-scroll'
++import { useChatStore } from './chat-store'
+ import { useChatScrollHandler } from './use-chat-scroll-handler'
+ 
+ type UseAutoScroll = typeof useAutoScroll
+@@ -280,6 +281,27 @@ describe('useChatScrollHandler', () => {
+     expect(result.current.scrollHandlers).toBeDefined()
+   })
+ 
++  it('brings the explanation of a failed turn into view, and again when it changes', () => {
++    const mockChatInstance = createMockChatInstance([], 'error')
++    const { mockHook, scrollToBottom } = createMockUseAutoScroll(false)
++    hydrateStore({
++      chatInstance: mockChatInstance,
++      chatThread: null,
++      id: 'thread-1',
++      mcpClients: [],
++      models: [],
++      selectedModel: null,
++      triggerData: null,
++    })
++    renderHook(() => useChatScrollHandler({ useChat: createMockUseChat(mockChatInstance), useAutoScroll: mockHook }), {
++      wrapper: createQueryTestWrapper(),
++    })
++    expect(scrollToBottom.mock.calls).toEqual([[true, true]])
++
++    act(() => useChatStore.getState().updateSession('thread-1', { retriesExhausted: true }))
++    expect(scrollToBottom).toHaveBeenCalledTimes(2)
++  })
++
+   describe('when the conversation container resizes', () => {
+     const originalResizeObserver = globalThis.ResizeObserver
+     const disconnect = mock(() => {})
+diff --git a/src/chats/use-chat-scroll-handler.ts b/src/chats/use-chat-scroll-handler.ts
+index 766c622..4ecbcab 100644
+--- a/src/chats/use-chat-scroll-handler.ts
++++ b/src/chats/use-chat-scroll-handler.ts
+@@ -63,7 +63,7 @@ export const useChatScrollHandler = ({
+   useChat = useChat_default,
+   useCurrentChatSession = useCurrentChatSession_default,
+ }: UseChatScrollHandlerProps = {}) => {
+-  const { chatInstance } = useCurrentChatSession()
++  const { chatInstance, retryCount, retriesExhausted } = useCurrentChatSession()
+   const { status, messages } = useChat({ chat: chatInstance, experimental_throttle: messageBookkeepingThrottleMs })
+   const isStreaming = status === 'streaming'
+ 
+@@ -171,6 +171,16 @@ export const useChatScrollHandler = ({
+     }
+   }, [status, onSubmitScroll])
+ 
++  const onErrorScroll = useEffectEvent(() => rawScrollToBottom(true, true))
++
++  // A failed turn is explained under the question, which is pinned or resting at the end: the explanation
++  // would stay behind the composer. It changes height as retries go on, so it is brought into view each time.
++  useEffect(() => {
++    if (status === 'error') {
++      onErrorScroll()
++    }
++  }, [status, retryCount, retriesExhausted])
++
+   // Derived once-per-stream flag: true only until the first assistant text token lands.
+   // Reading the ref during render short-circuits the parts scan after it has fired, so the
+   // scan runs only for the handful of renders before the first token (not every token).
+diff --git a/src/components/chat/error-message.test.tsx b/src/components/chat/error-message.test.tsx
+index 98adbf1..1b97c67 100644
+--- a/src/components/chat/error-message.test.tsx
++++ b/src/components/chat/error-message.test.tsx
+@@ -83,6 +83,18 @@ describe('ErrorMessage', () => {
+     }
+   })
+ 
++  it('names a spent spending limit from its code, and no other 403', () => {
++    const body = { message: 'Refused', type: 'invalid_request_error' }
++    const refusal = (code: string) => new Error(`403: ${JSON.stringify({ ...body, code })}`)
++    const { rerender } = render(
++      <ErrorMessage retryCount={0} retriesExhausted={true} error={refusal('budget_exceeded')} />,
++    )
++    expect(screen.getByText(/^The spending limit for this model is used up\. Ask your administrator/)).toBeTruthy()
++
++    rerender(<ErrorMessage retryCount={0} retriesExhausted={true} error={refusal('model_not_allowed')} />)
++    expect(screen.getByText('Something went wrong. Please try again.')).toBeTruthy()
++  })
++
+   describe('rate limit errors', () => {
+     it('keeps the generic rate-limit copy for an unrelated JSON 429', () => {
+       const error = new Error(JSON.stringify({ error: 'Rate limited', status: 429 }))
+diff --git a/src/components/chat/error-message.tsx b/src/components/chat/error-message.tsx
+index 6ef9bc3..9fb0ae1 100644
+--- a/src/components/chat/error-message.tsx
++++ b/src/components/chat/error-message.tsx
+@@ -35,6 +35,7 @@ const causeSpecificErrorMessages: Partial<Record<ChatErrorKind, MessageDescripto
+   'output-limit': msg`The model ran out of room before it could answer. Try again, or ask for something smaller.`,
+   'model-unavailable': msg`This model is no longer available. Choose another model to continue.`,
+   'model-setup': msg`This organization model isn't working. Ask your administrator to check it, or choose another model.`,
++  'budget-spent': msg`The spending limit for this model is used up. Ask your administrator to raise it, or wait until it starts again.`,
+ }
+ const inferenceQuotaMessages = {
+   '5h': msg`You've reached your AI usage limit for the current 5-hour window. Try again later.`,
+diff --git a/src/lib/error-utils.ts b/src/lib/error-utils.ts
+index de4b144..26e015c 100644
+--- a/src/lib/error-utils.ts
++++ b/src/lib/error-utils.ts
+@@ -22,6 +22,7 @@ const chatErrorKinds = [
+   'output-limit',
+   'model-unavailable',
+   'model-setup',
++  'budget-spent',
+ ] as const
+ export type ChatErrorKind = (typeof chatErrorKinds)[number]
+ const inferenceQuotaWindowSchema = z.enum(['5h', '7d'])
+@@ -37,6 +38,9 @@ const orgModelErrorSchema = z.union([
+   orgModelCodeSchema.transform(({ code }) => code),
+   z.object({ error: orgModelCodeSchema }).transform(({ error }) => error.code),
+ ])
++/** How Otari, the organization's model gateway, refuses a request once a spending limit is used up. */
++const budgetSpentSchema = z.object({ code: z.literal('budget_exceeded') })
++const budgetSpentResponseSchema = z.union([budgetSpentSchema, z.object({ error: budgetSpentSchema })])
+ const serializedErrorSchema = z.object({ error: z.string() })
+ const agentErrorBodySchema = z.object({ error: z.object({ code: z.string() }) })
+ const toolParameterErrorSchema = z.object({ param: z.literal('tools') })
+@@ -260,6 +264,10 @@ export const getChatErrorKind = (error?: Error | null): ChatErrorKind | undefine
+   if (orgKind) {
+     return orgKind
+   }
++  const { direct, nested } = errorBodies(error)
++  if ([direct, nested].some((body) => budgetSpentResponseSchema.safeParse(body).success)) {
++    return 'budget-spent'
++  }
+ 
+   const parsed = parseJson(error.message)
+   if (!parsed) {

@@ -32,6 +32,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
+- When a question fails, the line that says why comes into view, and a spending limit that is used up is named as that.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A tool server that was down is tried again at your next question, and when your sign-in to one has ended, the chat says so and
   has a button to sign in again. The same goes for the sign-in to your organisation's models. A question that had to do without is
