@@ -271,7 +271,7 @@ index 0000000..29f4388
 +  return isOn ? shared : server
 +}
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index c2517a2..906b6b6 100644
+index 3503c79..d11ad13 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -11,7 +11,9 @@ import { useChatStore } from '@/chats/chat-store'
@@ -297,8 +297,8 @@ index c2517a2..906b6b6 100644
 +) => {
    spyOn(console, 'error').mockImplementation(() => {})
    spyOn(console, 'warn').mockImplementation(() => {})
-   const chat = new Chat<ThunderboltUIMessage>({
-@@ -86,13 +93,13 @@ const show = async (question: string, servers: Record<string, (MCPClient | Error
+   let end = () => {}
+@@ -88,13 +95,13 @@ const show = async (question: string, servers: Record<string, (MCPClient | Error
        await seen.mcp!.addServer({
          id: name,
          name,
@@ -309,8 +309,8 @@ index c2517a2..906b6b6 100644
        })
      }
    })
--  return { chat, regenerate, start }
-+  return { chat, mcp: () => seen.mcp!, regenerate, start }
+-  return { chat, end: () => end(), regenerate, start }
++  return { chat, end: () => end(), mcp: () => seen.mcp!, regenerate, start }
  }
  const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
  
@@ -342,27 +342,28 @@ index c2517a2..906b6b6 100644
      join('notion')
      const { chat, regenerate, start } = await show('Is it in Notion?', { notion: [unasked(), client] })
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index c9da88c..91fb469 100644
+index dfbfa73..bdd09a7 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
 @@ -20,6 +20,7 @@ import { useLocalSettingsStore } from '@/stores/local-settings-store'
  import type { ThunderboltUIMessage } from '@/types'
  import { getJoined, orgServer, renewModelsKey } from './org-setup'
- import { useOpenedSignIn } from './org-sign-in-link'
+ import { hasOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
 +import { sharedSignIn } from './shared-sign-in'
  
  type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
    useSession?: typeof useCurrentChatSession
-@@ -60,9 +61,10 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
-         return
-       }
-       const { messages } = chatInstance
--      const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).some(({ url }) => url === server.url)
-+      const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).map(({ url }) => url)
-       const question = messages.findLast(({ role }) => role === 'user')
--      if (!used && names(question, server.name)) {
-+      const back = servers.filter(({ url }) => url === server.url || sharedSignIn(url)?.id === id)
-+      if (back.some(({ name, url }) => !used.includes(url) && names(question, name))) {
-         void chatInstance.regenerate()
-       }
-     },
+@@ -101,10 +102,11 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+     }
+     setSignedIn(undefined)
+     const { messages, status } = chatInstance
+-    const back = servers.find(({ id }) => id === signedIn)
++    const url = servers.find(({ id }) => id === signedIn)?.url
+     const used = Object.values(messages.at(-1)?.metadata?.mcpTools ?? {}).map(({ url }) => url)
+     const last = messages.findLast(({ role }) => role === 'user')
+-    if (status === 'ready' && back && !used.includes(back.url) && names(last, back.name)) {
++    const back = servers.filter((server) => server.url === url || sharedSignIn(server.url)?.id === signedIn)
++    if (status === 'ready' && back.some(({ name, url }) => !used.includes(url) && names(last, name))) {
+       void chatInstance.regenerate()
+     }
+   }, [signedIn, isAnswering, chatInstance, servers])
