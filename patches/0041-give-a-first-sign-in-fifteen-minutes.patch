@@ -3,7 +3,9 @@ Give a first sign-in fifteen minutes
 The app stopped waiting for the browser after five minutes, and the page at the end then said that localhost refused to
 connect. A first sign-in can include a new password and an authenticator, and a careful person needs longer than that.
 
-Drop this when Thunderbolt waits ten minutes or more.
+The sign-in to the models and the sign-in to the tools each have a timer of their own, and the listener has a third.
+
+Drop this when Thunderbolt waits ten minutes or more for both.
 
 diff --git a/src-tauri/src/oauth_server.rs b/src-tauri/src/oauth_server.rs
 index aa8fe7b..a3634db 100644
@@ -20,27 +22,101 @@ index aa8fe7b..a3634db 100644
  /// A local redirect sends its headers immediately; a stalled probe must yield the listener.
  const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
  
-diff --git a/src/lib/oauth-loopback.ts b/src/lib/oauth-loopback.ts
-index 132abd5..cb7da3b 100644
---- a/src/lib/oauth-loopback.ts
-+++ b/src/lib/oauth-loopback.ts
-@@ -17,8 +17,8 @@ import {
- } from './auth'
- import { generateCodeChallenge, generateCodeVerifier } from './pkce'
+diff --git a/src/lib/mcp-auth/mcp-oauth-loopback.ts b/src/lib/mcp-auth/mcp-oauth-loopback.ts
+index bca2393..07ad139 100644
+--- a/src/lib/mcp-auth/mcp-oauth-loopback.ts
++++ b/src/lib/mcp-auth/mcp-oauth-loopback.ts
+@@ -7,8 +7,8 @@ import { invoke as tauriInvoke } from '@tauri-apps/api/core'
+ import { listen as tauriListen } from '@tauri-apps/api/event'
+ import { openUrl as tauriOpenUrl } from '@tauri-apps/plugin-opener'
  
--/** Timeout for the user to complete auth in the browser (5 minutes) */
--const oauthTimeoutMs = 5 * 60 * 1000
-+/** Timeout for the user to complete auth in the browser (15 minutes: a first sign-in can include a new password and an authenticator) */
-+const oauthTimeoutMs = 15 * 60 * 1000
+-/** Timeout for the user to complete auth in the browser (5 minutes). */
+-const loopbackTimeoutMs = 5 * 60 * 1000
++/** Timeout for the user to complete auth in the browser (15 minutes). */
++const loopbackTimeoutMs = 15 * 60 * 1000
  
- /** Sentinel used to distinguish timeout rejections from real errors without fragile string matching */
- const oauthTimeout = Symbol('oauth-timeout')
-@@ -32,7 +32,7 @@ const oauthTimeout = Symbol('oauth-timeout')
-  * then validates the response and exchanges the code for tokens.
+ /** Sentinel to distinguish a timeout from a real error without fragile string matching. */
+ const loopbackTimeout = Symbol('mcp-oauth-loopback-timeout')
+@@ -48,7 +48,7 @@ type StartLoopbackArgs = {
+  * `http://localhost:PORT` redirect URI, hands that URI to `buildAuthorizationUrl`
+  * so the caller can register a client + build the PKCE authorization URL against
+  * it, registers the `"oauth-callback"` listener BEFORE opening the system browser
+- * (avoiding a race), then waits for the callback URL racing a 5-minute timeout.
++ * (avoiding a race), then waits for the callback URL racing a 15-minute timeout.
+  * The callback's `code`, `state`, `error`/`error_description`, and RFC 9207 `iss`
+  * are parsed and returned; `null` is returned on timeout.
   *
-  * @param provider - The OAuth provider to authenticate with
-- * @param timeoutMs - How long to wait for the user to complete auth (default: 5 minutes)
-+ * @param timeoutMs - How long to wait for the user to complete auth (default: 15 minutes)
-  * @returns Token + user info on success, `null` on timeout/cancellation
-  * @throws On state mismatch, provider error, token exchange failure, or server start failure
+diff --git a/src/lib/mcp-auth/mcp-oauth-state.ts b/src/lib/mcp-auth/mcp-oauth-state.ts
+index a33a4e0..05db04d 100644
+--- a/src/lib/mcp-auth/mcp-oauth-state.ts
++++ b/src/lib/mcp-auth/mcp-oauth-state.ts
+@@ -9,10 +9,10 @@ const storageKey = 'mcp_oauth_flow_state'
+ /**
+  * A pending handshake older than this is treated as abandoned (the user closed
+  * the tab mid-consent), so a new flow for a different server may replace it
+- * rather than being blocked forever. Exceeds the desktop loopback timeout (5 min)
++ * rather than being blocked forever. Exceeds the desktop loopback timeout (15 min)
+  * so a slow-but-live flow is never mistaken for abandoned.
   */
+-export const abandonedFlowMs = 10 * 60 * 1000
++export const abandonedFlowMs = 20 * 60 * 1000
+ 
+ /**
+  * MCP OAuth in-flight handshake stored in localStorage (device-local, never
+diff --git a/src/lib/mcp-auth/web-oauth-flow.test.ts b/src/lib/mcp-auth/web-oauth-flow.test.ts
+index 68fef07..c94e073 100644
+--- a/src/lib/mcp-auth/web-oauth-flow.test.ts
++++ b/src/lib/mcp-auth/web-oauth-flow.test.ts
+@@ -17,7 +17,7 @@ import {
+   type WebOAuthDeps,
+ } from './web-oauth-flow'
+ import type { LoopbackCallbackParams } from './mcp-oauth-loopback'
+-import { clearMcpOAuthState, getMcpOAuthState, setMcpOAuthState } from './mcp-oauth-state'
++import { abandonedFlowMs, clearMcpOAuthState, getMcpOAuthState, setMcpOAuthState } from './mcp-oauth-state'
+ import type { OAuthRelay } from './oauth-relay'
+ import { MisconfiguredOAuthError } from '@/lib/auth'
+ import { HttpError } from '@/lib/http'
+@@ -652,7 +652,7 @@ describe('startMcpOAuthFlow', () => {
+   it('replaces an abandoned (stale) pending flow for a different server', async () => {
+     const db = getDb()
+     // A different server's flow started long ago and was never completed.
+-    setMcpOAuthState({ serverId: 'other-server', startedAt: Date.now() - 11 * 60 * 1000 })
++    setMcpOAuthState({ serverId: 'other-server', startedAt: Date.now() - abandonedFlowMs - 1 })
+ 
+     await startMcpOAuthFlow(
+       { db, serverId, serverUrl, fetchFn: noFetch, origin, isBackendConnected: () => false },
+diff --git a/src/lib/openrouter-auth.test.ts b/src/lib/openrouter-auth.test.ts
+index 303ec6e..7cd69ac 100644
+--- a/src/lib/openrouter-auth.test.ts
++++ b/src/lib/openrouter-auth.test.ts
+@@ -316,6 +316,16 @@ describe('OpenRouter native connection', () => {
+     expect(harness.state.loopbackHandler).toBeNull()
+   })
+ 
++  it('accepts a callback after a slow first sign-in', async () => {
++    const harness = createHarness(true)
++    const { timeoutMs: _, ...withOwnTimeout } = harness.deps
++    const result = createOpenRouterAuth(withOwnTimeout).startConnection()
++    await settle()
++    await getClock().tickAsync(14 * 60 * 1000)
++    harness.state.loopbackHandler?.(successfulLoopback)
++    expect(await result).toBe('connected-api-key')
++  })
++
+   it('cleans up a native listener when authorization times out', async () => {
+     const harness = createHarness(true)
+     const result = harness.auth.startConnection().catch((error: unknown) => error)
+diff --git a/src/lib/openrouter-auth.ts b/src/lib/openrouter-auth.ts
+index 7982ee0..0f0eeed 100644
+--- a/src/lib/openrouter-auth.ts
++++ b/src/lib/openrouter-auth.ts
+@@ -20,7 +20,8 @@ export type ProviderAuthorizationConfig = {
+ const openRouterConfig: ProviderAuthorizationConfig = {
+   authorizationEndpoint: 'https://openrouter.ai/auth',
+ }
+-const connectionTimeoutMs = 5 * 60 * 1000
++/** Fifteen minutes: a first sign-in can include a new password and an authenticator. */
++const connectionTimeoutMs = 15 * 60 * 1000
+ export const oauthRequestTimeoutMs = 30_000
+ 
+ /** Token deadlines must cover body parsing, since a partial response must not hold a credential lock forever. */
