@@ -1,0 +1,157 @@
+Put the day above the chats in the list
+
+The list at the side is sorted by when a chat was last used, but said nothing about when. With a few weeks of chats, names
+alone don't tell near-identical ones apart. The first chat of each day now has that day above it, with the year once it is
+another one. It is read from the id the list is sorted by, so there is no new query and no new text to translate.
+
+Drop this when Thunderbolt groups the list by day.
+diff --git a/src/layout/sidebar/chat-list.test.tsx b/src/layout/sidebar/chat-list.test.tsx
+index abcfe72..c8e6a44 100644
+--- a/src/layout/sidebar/chat-list.test.tsx
++++ b/src/layout/sidebar/chat-list.test.tsx
+@@ -53,10 +53,12 @@ const Fixture = ({
+   isMobile,
+   isCollapsed = false,
+   onChatClick = () => {},
++  chatThreads = chats,
+ }: {
+   isMobile: boolean
+   isCollapsed?: boolean
+   onChatClick?: ChatListProps['onChatClick']
++  chatThreads?: ChatListProps['chatThreads']
+ }) => {
+   const scrollRef = useRef<HTMLDivElement>(null)
+   return (
+@@ -65,7 +67,7 @@ const Fixture = ({
+         <div ref={scrollRef}>
+           <ChatList
+             scrollRef={scrollRef}
+-            chatThreads={chats}
++            chatThreads={chatThreads}
+             isCollapsed={isCollapsed}
+             isMobile={isMobile}
+             mobileNavToggle={null}
+@@ -247,3 +249,29 @@ it('restores Recents expansion after remounting and persists both toggle directi
+   expect(restored).toHaveAttribute('aria-expanded', 'true')
+   expect(localStorage.getItem('sidebar.recents.expanded')).toBeNull()
+ })
++
++it('puts the day a chat was last used above the first chat of that day', async () => {
++  const idOn = (day: string, tail: number) => {
++    const time = new Date(day).getTime().toString(16).padStart(12, '0')
++    return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(tail).padStart(12, '0')}`
++  }
++  const dated = [
++    {
++      title: 'Old chat, used again',
++      id: idOn('2019-03-01T12:00:00', 1),
++      lastActivityId: idOn('2020-05-07T12:00:00', 4),
++    },
++    { title: 'Same day', id: idOn('2020-05-07T09:00:00', 2) },
++    { title: 'Day before', id: idOn('2020-05-06T12:00:00', 3) },
++  ].map((chat) => ({ ...chats[0], ...chat }))
++  render(<Fixture isMobile={false} chatThreads={dated} />, { wrapper: createTestProvider() })
++  await waitForElement(() => screen.queryByText('Day before'))
++  const texts = [...document.querySelectorAll('#sidebar-recent-chats-content li')].map((row) => row.textContent)
++  expect(texts).toEqual([
++    'May 7, 2020',
++    expect.stringContaining('Old chat, used again'),
++    expect.stringContaining('Same day'),
++    'May 6, 2020',
++    expect.stringContaining('Day before'),
++  ])
++})
+diff --git a/src/layout/sidebar/chat-list.tsx b/src/layout/sidebar/chat-list.tsx
+index c5e4999..51fff74 100644
+--- a/src/layout/sidebar/chat-list.tsx
++++ b/src/layout/sidebar/chat-list.tsx
+@@ -9,8 +9,10 @@ import { DeleteChatDialog } from '@/components/delete-chat-dialog'
+ import { SidebarGroup, SidebarMenu, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
+ import { useLocalStorage } from '@/hooks/use-local-storage'
+ import { useCreateNewChat } from '@/hooks/use-create-new-chat'
+-import { cn } from '@/lib/utils'
++import { useFormatters } from '@/i18n/use-formatters'
++import { cn, uuidv7ToDate } from '@/lib/utils'
+ import { type Ref, type RefObject } from 'react'
++import { validate as isUuid, version as uuidVersion } from 'uuid'
+ import { Virtualizer, type CustomContainerComponentProps, type CustomItemComponentProps } from 'virtua'
+ import { ChatListItem } from './chat-list-item'
+ import type { ChatListProps } from './types'
+@@ -58,6 +60,15 @@ export const ChatList = ({
+   const { t } = useLingui()
+   const createNewChat = useCreateNewChat()
+   const { closeMobileSidebar } = useSidebar()
++  const formatters = useFormatters()
++  /** The day a chat was last used, with the year once it is another one. The list is sorted by the same id. */
++  const lastDay = ({ id, lastActivityId = id }: ChatListProps['chatThreads'][number]) => {
++    if (!isUuid(lastActivityId) || uuidVersion(lastActivityId) !== 7) {
++      return ''
++    }
++    const date = uuidv7ToDate(lastActivityId)
++    return date.getFullYear() === new Date().getFullYear() ? formatters.weekdayDate(date) : formatters.date(date)
++  }
+   const shared = useSharedChatListMetrics(isCollapsed ? undefined : scrollRef)
+   const preview = useSidebarPreviewState(chatThreads, currentChatThreadId, recentChatsPreviewCount)
+   const [storedExpanded, setSectionExpanded] = useLocalStorage('sidebar.recents.expanded', 'true')
+@@ -139,21 +150,33 @@ export const ChatList = ({
+                 as={VirtualChatMenu}
+                 item={VirtualChatRow}
+               >
+-                {preview.items.map((thread) => (
+-                  <ChatListItem
+-                    key={thread.id}
+-                    thread={thread}
+-                    isActive={thread.id === currentChatThreadId}
+-                    isMobile={isMobile}
+-                    deleteChatMutation={deleteChatMutation}
+-                    threadIdRef={threadIdRef}
+-                    deleteChatDialogRef={deleteChatDialogRef}
+-                    onChatClick={onChatClick}
+-                    onRename={onRename}
+-                    onMoveToProject={onMoveToProject}
+-                    onExport={onExport}
+-                  />
+-                ))}
++                {preview.items.flatMap((thread, index, shown) => {
++                  const day = lastDay(thread)
++                  const startsDay = day && (index === 0 || day !== lastDay(shown[index - 1]))
++                  const row = (
++                    <ChatListItem
++                      key={thread.id}
++                      thread={thread}
++                      isActive={thread.id === currentChatThreadId}
++                      isMobile={isMobile}
++                      deleteChatMutation={deleteChatMutation}
++                      threadIdRef={threadIdRef}
++                      deleteChatDialogRef={deleteChatDialogRef}
++                      onChatClick={onChatClick}
++                      onRename={onRename}
++                      onMoveToProject={onMoveToProject}
++                      onExport={onExport}
++                    />
++                  )
++                  return startsDay
++                    ? [
++                        <div key={day} className="px-2 pt-2 text-[length:var(--font-size-xs)] text-muted-foreground">
++                          {day}
++                        </div>,
++                        row,
++                      ]
++                    : [row]
++                })}
+               </Virtualizer>
+             )}
+             {!isCollapsed && preview.hasOverflow && (
+diff --git a/src/layout/sidebar/types.ts b/src/layout/sidebar/types.ts
+index 24215d2..89fac2a 100644
+--- a/src/layout/sidebar/types.ts
++++ b/src/layout/sidebar/types.ts
+@@ -31,7 +31,7 @@ export type DeleteChatMutationType = Pick<
+ export type DeleteAllChatsMutationType = Pick<UseMutationResult<void, Error, void, unknown>, 'mutate' | 'isPending'>
+ 
+ export type ChatListProps = {
+-  chatThreads: ChatThread[]
++  chatThreads: (ChatThread & { lastActivityId?: string })[]
+   currentChatThreadId?: string
+   isCollapsed: boolean
+   isMobile: boolean

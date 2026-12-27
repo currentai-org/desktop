@@ -1,0 +1,70 @@
+Offer another try first when the app could not start
+
+When the local database takes longer than 30 seconds to open, the app shows "Failed to initialize app", and the only
+way on it offers is to delete the settings and every chat. On two overloaded Windows machines the first start took 32
+and 46 seconds to load the database's worker, and a reload then worked at once.
+
+"Try again" now comes first and starts the app over. The other two buttons stay as they were.
+
+Drop this when upstream offers another try there.
+
+diff --git a/src/components/app-error-screen.test.tsx b/src/components/app-error-screen.test.tsx
+new file mode 100644
+index 0000000..241fa68
+--- /dev/null
++++ b/src/components/app-error-screen.test.tsx
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import '@testing-library/jest-dom'
++import { fireEvent, render, screen } from '@testing-library/react'
++import { expect, it, mock } from 'bun:test'
++import { createHandleError } from '@/lib/error-utils'
++import { AppErrorScreen } from './app-error-screen'
++
++it('offers another try before it offers to delete anything', () => {
++  const tryAgain = mock(() => {})
++  const clear = mock(() => {})
++  const error = createHandleError('DATABASE_INIT_FAILED', 'Database did not become ready within 30s')
++  render(<AppErrorScreen error={error} onClearDatabase={clear} onTryAgain={tryAgain} />)
++
++  const buttons = screen.getAllByRole('button')
++  expect(buttons.map((button) => button.textContent)).toEqual(['Try again', 'Clear Local Database', 'Contact Support'])
++  fireEvent.click(buttons[0])
++  expect(tryAgain).toHaveBeenCalledTimes(1)
++  expect(clear).not.toHaveBeenCalled()
++})
+diff --git a/src/components/app-error-screen.tsx b/src/components/app-error-screen.tsx
+index 85833cf..fbf2539 100644
+--- a/src/components/app-error-screen.tsx
++++ b/src/components/app-error-screen.tsx
+@@ -43,9 +43,15 @@ const generateSupportEmail = (error: HandleError) => {
+ type AppErrorScreenProps = {
+   error: HandleError
+   onClearDatabase: () => void
++  onTryAgain?: () => void
+ }
+ 
+-export const AppErrorScreen = ({ error, onClearDatabase }: AppErrorScreenProps) => {
++export const AppErrorScreen = ({
++  error,
++  onClearDatabase,
++  // A slow computer can miss the database's time limit once; the next start then works.
++  onTryAgain = () => window.location.reload(),
++}: AppErrorScreenProps) => {
+   const isDatabaseError = error.code === 'MIGRATION_FAILED' || error.code === 'DATABASE_INIT_FAILED'
+   const links = useBrandingLinks()
+ 
+@@ -57,6 +63,10 @@ export const AppErrorScreen = ({ error, onClearDatabase }: AppErrorScreenProps)
+       <div className="text-sm text-muted-foreground text-center mb-6">{error.message}</div>
+ 
+       <div className="flex flex-col gap-3">
++        <Button onClick={onTryAgain}>
++          <Trans>Try again</Trans>
++        </Button>
++
+         {isDatabaseError && (
+           <AlertDialog>
+             <AlertDialogTrigger asChild>

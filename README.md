@@ -100,6 +100,7 @@ After the sign-in the app reads `https://<address>/.well-known/ai-organisation-m
   the call waits for the person. The app repeats the call only after that answer, so send it only when nothing has run.
   It shows `message` as plain text, cut at 300 characters.
 - `skills` are instructions everyone can use. `settings` are starting values that people can change.
+- `"readsPictures": false` tells the app that the model can't read pictures. Leave it out when the model can.
 
 The app reads the second file at each start and every five minutes while it is open, so whoever can change it can add a tool
 to everyone's app. A file it can't read changes nothing. The address, and with it who gets what people type, stays the
