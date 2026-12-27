@@ -1,0 +1,32 @@
+# A model reviews each pull request into main; its verdict is the check `Code review / Code review`.
+# The review itself is currentai-org/alpha's .github/workflows/pr-review.yml at the release commit pinned
+# below. It needs the DOPPLER_TOKEN_REVIEW secret: a Doppler token that reads REVIEW_ANTHROPIC_API_KEY alone.
+# `enforce: "true"`: a blocking or unfinished review, or a missing key, fails the check.
+# A pull request from a fork gets no secrets, so the review is skipped there and a person reads the change.
+name: Code review
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions: {}
+
+jobs:
+  review:
+    name: Code review
+    if: >-
+      github.repository_owner == 'currentai-org'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: read
+      actions: read
+    uses: currentai-org/alpha/.github/workflows/pr-review.yml@f7a7f325998a7d6deff6d8595157ba7d91effc0d # main, after v0.3.0-preview.50
+    with:
+      enforce: "true"
+      # Hold text to the rules for a public repository.
+      public_rules: "true"
+    secrets:
+      DOPPLER_TOKEN_REVIEW: ${{ secrets.DOPPLER_TOKEN_REVIEW }}
