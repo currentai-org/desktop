@@ -1,0 +1,218 @@
+Shorten a long chat after the answer, not before the next one
+
+When a chat fills four fifths of the model's window, the next question first waits 20 to 35 seconds while the model
+writes a summary. Now the summary is written once an answer is there and the chat fills 65% of the window, while the person
+reads. A question sent meanwhile drops it and is answered at once, twice at most; a chat that reaches 80% is still
+shortened before the answer, as is one that was already that long when it was opened.
+
+Drop this when Thunderbolt shortens chats between questions itself.
+---
+diff --git a/src/chats/chat-compaction.test.ts b/src/chats/chat-compaction.test.ts
+index c970191..e55ad5d 100644
+--- a/src/chats/chat-compaction.test.ts
++++ b/src/chats/chat-compaction.test.ts
+@@ -264,6 +264,73 @@ describe('chat compaction control', () => {
+     expect(useChatStore.getState().sessions.get('chat')?.compactionStatus).toBe('idle')
+   })
+ 
++  const answered = (text: string, contextTokens: number): ThunderboltUIMessage => ({
++    id: 'assistant',
++    role: 'assistant',
++    parts: [{ type: 'text', text }],
++    metadata: { contextTokens },
++  })
++  const settle = () => getClock().tickAsync(10)
++
++  it('shortens a nearly full chat after the answer, without a sign or a wait, and only once', async () => {
++    const f = fixture()
++    await f.finish(answered('Answer', 80_000))
++    await settle()
++    expect(f.adapterCompact).not.toHaveBeenCalled()
++    await f.finish(answered('Answer', 90_000))
++    expect(useChatStore.getState().sessions.get('chat')?.compactionStatus).not.toBe('compacting')
++    await settle()
++    expect(f.adapterCompact).toHaveBeenCalledTimes(1)
++    expect(f.instance.messages.at(-1)?.metadata?.contextCompaction).toEqual(checkpoint)
++    f.instance.messages = f.instance.messages.map((message) =>
++      message.id === 'assistant'
++        ? { ...message, metadata: { contextCompaction: { ...checkpoint, contextTokens: 85_000 } } }
++        : message,
++    )
++    await f.finish(answered('Answer', 90_000))
++    await settle()
++    expect(f.adapterCompact).toHaveBeenCalledTimes(1)
++  })
++
++  it('drops the shortening after an answer when the person sends the next question', async () => {
++    const entered = Promise.withResolvers<void>()
++    const f = fixture(async (init) => {
++      entered.resolve()
++      await new Promise<void>((_resolve, reject) =>
++        init.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }),
++      )
++      return checkpoint
++    })
++    await f.finish(answered('Answer', 90_000))
++    await entered.promise
++    await f.instance.sendMessage({ text: 'Next question' })
++    expect(f.adapterCompact.mock.calls[0][0].signal?.aborted).toBe(true)
++    expect(f.instance.messages.some((message) => message.metadata?.contextCompaction)).toBe(false)
++  })
++
++  it('starts no third summary for someone who keeps writing, until the chat has been shortened', async () => {
++    const f = fixture(
++      (init) =>
++        new Promise((_resolve, reject) =>
++          init.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
++            once: true,
++          }),
++        ),
++    )
++    const answerThenAsk = async (contextTokens: number) => {
++      await f.finish(answered('Answer', contextTokens))
++      await settle()
++      await f.instance.sendMessage({ text: 'Quick follow-up' })
++    }
++    for (const contextTokens of [86_000, 88_000, 90_000, 92_000]) {
++      await answerThenAsk(contextTokens)
++    }
++    expect(f.adapterCompact).toHaveBeenCalledTimes(2)
++    await answerThenAsk(20_000)
++    await answerThenAsk(86_000)
++    expect(f.adapterCompact).toHaveBeenCalledTimes(3)
++  })
++
+   it('blocks duplicate compaction, sends and regeneration until persistence finishes', async () => {
+     const saving = Promise.withResolvers<void>()
+     const enteredSave = Promise.withResolvers<void>()
+diff --git a/src/chats/chat-instance.ts b/src/chats/chat-instance.ts
+index 9991f3b..9a54774 100644
+--- a/src/chats/chat-instance.ts
++++ b/src/chats/chat-instance.ts
+@@ -769,6 +769,9 @@ const getTurnContextProperties = (
+   modelProperties: TurnModelProperties | undefined,
+ ) => ({ ...getTraceProperties(telemetry), ...modelProperties })
+ 
++/** How full the model's window may be before a chat is shortened after an answer. A question does it itself at 80%. */
++const shortenAheadShare = 0.65
++
+ /**
+  * Create one chat instance with retry state and request budget scoped to its
+  * closure. New, successful, and aborted turns replace the budget while
+@@ -1164,6 +1167,7 @@ export const createChatInstance = (
+ 
+         emitTurnCompleted(finishedTurn, 'success', completedMessage)
+         resetRetryStateIfUnswapped()
++        shortenAhead(completedMessage)
+         return
+       }
+ 
+@@ -1385,6 +1389,7 @@ export const createChatInstance = (
+ 
+   // Reset retry count on manual regenerate (Retry button) so auto-retries work again
+   instance.regenerate = async function () {
++    await dropShortenAhead()
+     assertNotCompacting()
+     await waitForSessionUpdates()
+     assertNotCompacting()
+@@ -1404,7 +1409,52 @@ export const createChatInstance = (
+     }
+   }
+ 
++  /** The shortening started after an answer, while the person reads. It shows no status, and anything the person does ends it. */
++  let ahead: { controller: AbortController; done: Promise<void> } | null = null
++  /** A dropped summary is still paid for, so someone who writes quickly makes at most two before the chat reaches 80%. */
++  let dropped = 0
++  const dropShortenAhead = async (): Promise<void> => {
++    ahead?.controller.abort()
++    await ahead?.done
++  }
++  const shortenAhead = (answer: ThunderboltUIMessage): void => {
++    const session = useChatStore.getState().sessions.get(id)
++    const tokens = answer.metadata?.contextTokens ?? answer.metadata?.usage?.totalTokens ?? 0
++    const window = session?.selectedModel?.contextWindow ?? 128_000
++    // Instructions and tools can't be shortened. Where they fill much of a small window, wait until the chat has grown.
++    const left =
++      instance.messages.findLast((m) => m.metadata?.contextCompaction)?.metadata?.contextCompaction?.contextTokens ?? 0
++    const isDue = tokens >= window * shortenAheadShare && tokens - left >= window * 0.25
++    if (!isDue) {
++      dropped = 0
++      return
++    }
++    if (ahead || dropped >= 2 || !session || !isBuiltInAgent(session.selectedAgent)) {
++      return
++    }
++    const controller = new AbortController()
++    const done = runCompaction(undefined, controller)
++      .catch((error: unknown) => {
++        // The next question shortens the chat itself once it has to.
++        if (controller.signal.aborted) {
++          dropped++
++        } else {
++          console.warn('Could not shorten the chat ahead of the next question', error)
++        }
++      })
++      .finally(() => {
++        ahead = null
++        void applySkippedSyncedMessages()
++      })
++    ahead = { controller, done }
++  }
++
+   const compactContext = async (instructions?: string): Promise<void> => {
++    await dropShortenAhead()
++    await runCompaction(instructions)
++  }
++
++  const runCompaction = async (instructions?: string, quiet?: AbortController): Promise<void> => {
+     assertNotCompacting()
+     // The SDK marks a reply ready before its final save settles. Compaction
+     // rewrites that same row. Recheck here, without another await before taking
+@@ -1416,6 +1466,7 @@ export const createChatInstance = (
+         break
+       }
+     }
++    quiet?.signal.throwIfAborted()
+     assertNotCompacting()
+     if (instance.status === 'streaming' || instance.status === 'submitted' || retryTimeout) {
+       throw new Error('Wait for the current response to finish before compacting')
+@@ -1452,9 +1503,11 @@ export const createChatInstance = (
+     if (!lastMessage) {
+       throw new NothingToCompactError()
+     }
+-    const controller = new AbortController()
++    const controller = quiet ?? new AbortController()
+     compaction.controller = controller
+-    useChatStore.getState().updateSession(id, { compactionStatus: 'compacting' })
++    if (!quiet) {
++      useChatStore.getState().updateSession(id, { compactionStatus: 'compacting' })
++    }
+     try {
+       const checkpoint = await customFetch.compact(messagesToCompact, instructions, controller.signal)
+       controller.signal.throwIfAborted()
+@@ -1480,6 +1533,7 @@ export const createChatInstance = (
+ 
+   // Override sendMessage to start a fresh turn and check that the selected model can still run
+   instance.sendMessage = async function (message, options) {
++    await dropShortenAhead()
+     assertNotCompacting()
+     await waitForSessionUpdates()
+     assertNotCompacting()
+@@ -1545,6 +1599,7 @@ export const createChatInstance = (
+    * leaves the user message trailing, exactly the shape that hook auto-runs.
+    */
+   instance.stop = async function () {
++    ahead?.controller.abort()
+     compaction.controller?.abort()
+     stopRequested = true
+     // Mirrored into the store for the two reactive consumers: the composer's
+@@ -1599,7 +1654,8 @@ export const createChatInstance = (
+       instance.status === 'streaming' ||
+       pendingFinishes.size > 0 ||
+       isRetrying ||
+-      session?.compactionStatus === 'compacting'
++      session?.compactionStatus === 'compacting' ||
++      compaction.controller !== null
+     )
+   }
+ 
