@@ -1,0 +1,40 @@
+The hint of the + button stays away while its menu is open
+
+The desktop draws the button's hint, "Add to chat", above everything. With the menu open, a small move of the pointer on
+the button brought it back over "Upload file" or "Connections". The button now has no hint while its menu is open; its
+name for screen readers stays.
+
+Drop this when the hint no longer shows over the open menu.
+
+diff --git a/src/components/chat/chat-add-menu.test.tsx b/src/components/chat/chat-add-menu.test.tsx
+index 289390c..797a189 100644
+--- a/src/components/chat/chat-add-menu.test.tsx
++++ b/src/components/chat/chat-add-menu.test.tsx
+@@ -40,6 +40,14 @@ describe('ChatAddMenu', () => {
+     expect(screen.getByRole('menuitem', { name: 'Connections' })).toBeInTheDocument()
+   })
+ 
++  it('has no hint of its own while its menu is open, where the hint would cover the menu', () => {
++    render(<ChatAddMenu onUploadFile={() => {}} />)
++    const button = screen.getByRole('button', { name: 'Add to chat' })
++    expect(button.title).toBe('Add to chat')
++    fireEvent.pointerDown(button, { button: 0, ctrlKey: false })
++    expect(button.title).toBe('')
++  })
++
+   it('leaves out Upload file when no upload handler is given', () => {
+     render(<ChatAddMenu onOpenConnections={() => {}} />)
+ 
+diff --git a/src/components/chat/chat-add-menu.tsx b/src/components/chat/chat-add-menu.tsx
+index f9411de..fafba16 100644
+--- a/src/components/chat/chat-add-menu.tsx
++++ b/src/components/chat/chat-add-menu.tsx
+@@ -60,7 +60,7 @@ export const ChatAddMenu = ({ onUploadFile, onOpenConnections }: ChatAddMenuProp
+         <button
+           type="button"
+           aria-label={t`Add to chat`}
+-          title={t`Add to chat`}
++          title={open ? undefined : t`Add to chat`} // the desktop draws it over the open menu
+           // aria-expanded covers both branches: the shared menu sets it on
+           // mobile, Radix's DropdownMenuTrigger sets it on desktop.
+           className="flex size-[var(--touch-height-control)] shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-control)] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
