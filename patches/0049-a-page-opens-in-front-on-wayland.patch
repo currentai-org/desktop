@@ -1,0 +1,181 @@
+On Wayland a page opens in front of the app
+
+Sign in, a connection, an approval and a link in an answer all open a web page. The opener plugin runs `xdg-open` and
+says nothing of the click that asked for the page, so on GNOME under Wayland a browser that is already open stays behind
+the app. `xdg-open` now gets the activation token GTK makes from that click. On X11, on Windows and on macOS nothing
+changes.
+
+Drop this when tauri-plugin-opener passes the token itself (2.7.3 does not).
+
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 71a7875..84a845e 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -15,6 +15,8 @@ mod engine_support;
+ mod frame_origin_acl;
+ mod navigation_guard;
+ pub mod oauth_server;
++#[cfg(target_os = "linux")]
++mod open_in_front;
+ pub mod platform_utils;
+ #[cfg(desktop)]
+ mod tray;
+@@ -45,12 +47,21 @@ pub fn create_app() -> tauri::Builder<tauri::Wry> {
+         }));
+     }
+ 
++    // A page opens in front of the app on Wayland too.
++    #[cfg(target_os = "linux")]
++    {
++        builder = builder.plugin(open_in_front::init());
++    }
++    #[cfg(not(target_os = "linux"))]
++    {
++        builder = builder.plugin(tauri_plugin_opener::init());
++    }
++
+     // Core plugins that are always enabled
+     builder = builder
+         .plugin(tauri_plugin_http::init())
+         .plugin(tauri_plugin_process::init())
+         .plugin(tauri_plugin_fs::init())
+-        .plugin(tauri_plugin_opener::init())
+         .plugin(tauri_plugin_os::init())
+         .plugin(tauri_plugin_deep_link::init())
+         .plugin(tauri_plugin_haptics::init())
+diff --git a/src-tauri/src/open_in_front.rs b/src-tauri/src/open_in_front.rs
+new file mode 100644
+index 0000000..bcab981
+--- /dev/null
++++ b/src-tauri/src/open_in_front.rs
+@@ -0,0 +1,130 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++//! On Wayland, a web address opens in front of the app.
++//!
++//! The opener plugin runs `xdg-open` and tells the desktop nothing of the click that asked for the
++//! page, so GNOME leaves a browser that is already open behind the app. Here `xdg-open` gets the
++//! activation token that GTK makes from that click. On X11, for anything but a web address, and
++//! without a token, the plugin does its work as before.
++
++use std::process::{Command, Stdio};
++
++use gtk::gio::prelude::*;
++use gtk::{gdk, gio};
++use serde_json::Value;
++use tauri::ipc::{Invoke, InvokeBody};
++use tauri::plugin::Plugin;
++use tauri::{AppHandle, Manager, Runtime};
++use tauri_plugin_opener::OpenerExt;
++
++/// The opener plugin, under its own name and with its own permissions.
++pub struct OpenInFront<R: Runtime>(Box<dyn Plugin<R>>);
++
++pub fn init<R: Runtime>() -> OpenInFront<R> {
++    OpenInFront(Box::new(tauri_plugin_opener::init()))
++}
++
++/// The web address of a plain `open_url` call. Tauri has checked by now that the caller may open
++/// addresses, and `opener:default` allows every web address.
++fn web_address(command: &str, payload: &InvokeBody) -> Option<String> {
++    let InvokeBody::Json(args) = payload else {
++        return None;
++    };
++    if command != "open_url" || !args.get("with").is_none_or(Value::is_null) {
++        return None;
++    }
++    let url = args.get("url")?.as_str()?;
++    (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_owned())
++}
++
++/// The desktop's leave to bring the next window to the front. Main thread only.
++fn activation_token() -> Option<String> {
++    let display = gdk::Display::default()?;
++    if display.type_().name() != "GdkWaylandDisplay" {
++        return None;
++    }
++    let browser = gio::AppInfo::default_for_uri_scheme("https")?;
++    let token = display
++        .app_launch_context()?
++        .startup_notify_id(&browser, &[])?;
++    Some(token.into())
++}
++
++fn open_in_front(url: &str) -> Option<()> {
++    let token = activation_token()?;
++    let mut child = Command::new("xdg-open")
++        .arg(url)
++        .env("XDG_ACTIVATION_TOKEN", &token)
++        .env("DESKTOP_STARTUP_ID", &token)
++        .stdin(Stdio::null())
++        .stdout(Stdio::null())
++        .stderr(Stdio::null())
++        .spawn()
++        .ok()?;
++    std::thread::spawn(move || child.wait());
++    Some(())
++}
++
++impl<R: Runtime> Plugin<R> for OpenInFront<R> {
++    fn name(&self) -> &'static str {
++        self.0.name()
++    }
++
++    fn initialize(
++        &mut self,
++        app: &AppHandle<R>,
++        config: Value,
++    ) -> Result<(), Box<dyn std::error::Error>> {
++        self.0.initialize(app, config)
++    }
++
++    fn initialization_script(&self) -> Option<String> {
++        self.0.initialization_script()
++    }
++
++    fn extend_api(&mut self, invoke: Invoke<R>) -> bool {
++        let Some(url) = web_address(invoke.message.command(), invoke.message.payload()) else {
++            return self.0.extend_api(invoke);
++        };
++        let app = invoke.message.webview_ref().app_handle().clone();
++        let resolver = invoke.resolver;
++        let handle = app.clone();
++        // GTK answers on the main thread only. If the loop is gone, so is the app.
++        let _ = app.run_on_main_thread(move || {
++            let opened = open_in_front(&url)
++                .map(Ok)
++                .unwrap_or_else(|| handle.opener().open_url(url, None::<&str>));
++            match opened {
++                Ok(()) => resolver.resolve(()),
++                Err(error) => resolver.reject(error.to_string()),
++            }
++        });
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::web_address;
++    use serde_json::json;
++    use tauri::ipc::InvokeBody;
++
++    #[test]
++    fn takes_only_a_web_address_with_no_program_named() {
++        let of = |command, args| web_address(command, &InvokeBody::Json(args));
++        let page = "https://example.org/sign-in?a=1";
++        for args in [json!({ "url": page }), json!({ "url": page, "with": null })] {
++            assert_eq!(of("open_url", args).as_deref(), Some(page));
++        }
++        for args in [
++            json!({ "url": page, "with": "firefox" }),
++            json!({ "url": "file:///etc/passwd" }),
++            json!({ "url": "mailto:a@example.org" }),
++        ] {
++            assert_eq!(of("open_url", args), None);
++        }
++        assert_eq!(of("open_path", json!({ "url": page })), None);
++    }
++}
