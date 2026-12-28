@@ -1,0 +1,290 @@
+Show a service of the organisation in a new chat to the people who can use it
+
+A new chat shows the skills a person pinned and nothing about the tool servers they are connected to. The assistant knows
+that a server is there, and the person can't. The organisation's file can now give a server a chip: a label, and the start
+of a question. It stands after the pinned skills while the server offers this person a tool, and pressing it types that
+start and sends nothing.
+
+The tools are listed again for each new chat. Until the list is there, or when it is empty or can't be read, there is no
+chip. Only the built-in agent has these tools, so other agents show none.
+
+Drop this when Thunderbolt shows the prompts or the skills that a connected tool server offers.
+
+diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
+index 3e950ab..869565b 100644
+--- a/src/components/chat/chat-prompt-input.tsx
++++ b/src/components/chat/chat-prompt-input.tsx
+@@ -45,6 +45,7 @@ import {
+   useOrgSkills as useOrgSkills_default,
+ } from '@/skills/use-skills'
+ import { type AttachmentData, type Model, type Skill } from '@/types'
++import { ServiceChips } from '@/org-setup/service-chips'
+ import { useChat as useChat_default } from '@ai-sdk/react'
+ import type { MessageDescriptor } from '@lingui/core'
+ import { msg } from '@lingui/core/macro'
+@@ -1118,7 +1119,10 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+                   onAddToChat={handleAddChipFromBar}
+                   onAddInstruction={insertInstructionText}
+                   canInsertSkill={(skillId) => librarySkillIds.has(skillId)}
+-                />
++                >
++                  {/* Only the built-in agent has the organisation's tools. */}
++                  {isBuiltInAgent(selectedAgent) && <ServiceChips onPress={insertInstructionText} />}
++                </ChatSkillsBar>
+               </div>
+             )}
+             <AnimatePresence initial={false}>
+diff --git a/src/components/chat/chat-skills-bar.test.tsx b/src/components/chat/chat-skills-bar.test.tsx
+index ed531f5..178b346 100644
+--- a/src/components/chat/chat-skills-bar.test.tsx
++++ b/src/components/chat/chat-skills-bar.test.tsx
+@@ -74,7 +74,9 @@ const renderBar = (props: Partial<Parameters<typeof ChatSkillsBar>[0]> = {}, sho
+             usePinnedSkills={props.usePinnedSkills ?? fakeUsePinnedSkills({ pinned: [] })}
+             useLibrarySkills={props.useLibrarySkills ?? fakeUseLibrarySkills([])}
+             useEnabledSkills={props.useEnabledSkills ?? fakeUseEnabledSkills(new Set())}
+-          />
++          >
++            {props.children}
++          </ChatSkillsBar>
+           {showCreateProbe && <CreateRequestProbe />}
+         </TooltipProvider>
+       </CreateItemProvider>
+@@ -98,6 +100,11 @@ describe('ChatSkillsBar', () => {
+     expect(container.firstChild).toBeNull()
+   })
+ 
++  it('keeps the other chips when there is no skill to show', () => {
++    renderBar({ children: <button>Ask Helper</button> })
++    expect(screen.getByRole('button', { name: 'Ask Helper' })).toBeTruthy()
++  })
++
+   it('renders one chip per pinned skill plus the "Add a skill" trigger', () => {
+     // Chips show the display name (label) when present; label-less legacy
+     // rows fall back to a title-cased slug — no leading slash either way.
+diff --git a/src/components/chat/chat-skills-bar.tsx b/src/components/chat/chat-skills-bar.tsx
+index cdc3114..cb57892 100644
+--- a/src/components/chat/chat-skills-bar.tsx
++++ b/src/components/chat/chat-skills-bar.tsx
+@@ -5,7 +5,7 @@
+ import { useConfigCapability } from '@/hooks/use-config-capability'
+ import { Trans, useLingui } from '@lingui/react/macro'
+ import { Plus } from 'lucide-react'
+-import { lazy, Suspense, useReducer } from 'react'
++import { lazy, Suspense, useReducer, type ReactNode } from 'react'
+ import { flushSync } from 'react-dom'
+ 
+ import { selectConfigSettled, selectMinimalMode, useConfigStore } from '@/api/config-store'
+@@ -76,6 +76,8 @@ type ChatSkillsBarProps = {
+   /** Whether the composer offers this skill to the selected agent and model. A chip it does not, such as an Office
+    *  skill an older build pinned, can only be unpinned. */
+   canInsertSkill: (skillId: string) => boolean
++  /** Chips that are no skills, shown after the pinned ones. */
++  children?: ReactNode
+   // Dependency injection for tests / Storybook.
+   usePinnedSkills?: typeof usePinnedSkills_default
+   useLibrarySkills?: typeof useLibrarySkills_default
+@@ -96,6 +98,7 @@ export const ChatSkillsBar = ({
+   onAddToChat,
+   onAddInstruction,
+   canInsertSkill,
++  children,
+   usePinnedSkills = usePinnedSkills_default,
+   useLibrarySkills = useLibrarySkills_default,
+   useEnabledSkills = useEnabledSkills_default,
+@@ -197,7 +200,7 @@ export const ChatSkillsBar = ({
+   // create CTA on /settings/skills instead of a lone `+` here. If the user
+   // has zero pins but unpinned skills exist, the `+` button still shows.
+   if (pinned.length === 0 && pinnable.length === 0) {
+-    return null
++    return children
+   }
+ 
+   const setAddOpen = (open: boolean) => dispatch({ type: 'ADD_POPOVER_TOGGLED', open })
+@@ -339,6 +342,7 @@ export const ChatSkillsBar = ({
+             onUnpin={isWidgetSkillId(skill.id) ? undefined : () => handleTogglePin(skill, 'unpin')}
+           />
+         ))}
++        {children}
+         {addControl}
+         {actionError && (
+           <p role="alert" className="shrink-0 text-[length:var(--font-size-sm)] text-destructive">
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index 052f4b6..2b4d543 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -153,8 +153,9 @@ describe('organisation setup', () => {
+   it('leaves the question to a server only while the organisation says so, by its address', async () => {
+     await join()
+     expect(orgServer(tools.url)?.asksItself).toBeFalsy()
+-    await refresh({ ...members, mcpServers: [{ ...tools, asksItself: true, linksTo: ['docs.example.org'] }] })
+-    expect(orgServer(tools.url)).toMatchObject({ asksItself: true, linksTo: ['docs.example.org'] })
++    const chip = { label: 'Ask Tools', text: 'Ask Tools about ' }
++    await refresh({ ...members, mcpServers: [{ ...tools, asksItself: true, linksTo: ['docs.example.org'], chip }] })
++    expect(orgServer(tools.url)).toMatchObject({ asksItself: true, linksTo: ['docs.example.org'], chip })
+     expect(orgServer('https://other.example.org/mcp')).toBeUndefined()
+     await refresh()
+     expect(orgServer(tools.url)?.asksItself).toBe(false)
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 0700eff..0763a33 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -56,6 +56,8 @@ const membersSchema = z.object({
+         linksTo: z.array(z.string()).default([]),
+         /** The name of the server whose sign-in this one takes too, so the person signs in once for both. */
+         signInWith: z.string().optional(),
++        /** Shown in a new chat to whoever this server offers a tool: its words, and the start of a question it types. */
++        chip: z.object({ label: z.string().min(1).max(40), text: z.string().min(1).max(200) }).optional(),
+       }),
+     )
+     .default([]),
+diff --git a/src/org-setup/service-chips.test.tsx b/src/org-setup/service-chips.test.tsx
+new file mode 100644
+index 0000000..dbce7fc
+--- /dev/null
++++ b/src/org-setup/service-chips.test.tsx
+@@ -0,0 +1,89 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
++import type { ReactNode } from 'react'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
++import { createTestProvider } from '@/test-utils/test-provider'
++import { getClock } from '@/testing-library'
++import { ServiceChips } from './service-chips'
++
++const url = 'https://helper.example.org/mcp'
++const chip = { label: 'Ask Helper', text: 'Ask Helper about our site: ' }
++const settle = () => act(async () => void (await getClock().runAllAsync()))
++type Listing = () => Promise<{ tools: object[] }>
++
++/** A new chat in the app of someone whose organisation has this service, connected to it in this way. */
++const show = async (connects: Error | Listing, service: object = { chip }) => {
++  spyOn(console, 'error').mockImplementation(() => {})
++  spyOn(console, 'warn').mockImplementation(() => {})
++  localStorage.setItem('org-setup', JSON.stringify({ servers: [{ name: 'helper', url, ...service }] }))
++  const createClient = async () => {
++    if (connects instanceof Error) {
++      throw connects
++    }
++    return { listTools: connects, close: async () => {} } as unknown as MCPClient
++  }
++  const Outer = createTestProvider()
++  const wrapper = ({ children }: { children: ReactNode }) => (
++    <Outer>
++      <MCPProvider createClient={createClient}>{children}</MCPProvider>
++    </Outer>
++  )
++  const onPress = mock((_: string) => {})
++  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
++  const Seen = ({ chat }: { chat: number }) => {
++    seen.mcp = useMCP()
++    return <ServiceChips key={chat} onPress={onPress} />
++  }
++  const { rerender } = render(<Seen chat={1} />, { wrapper })
++  await act(async () => {
++    await seen.mcp!.addServer({ id: 'org-setup-helper', name: 'helper', url, type: 'http', enabled: true })
++  })
++  await settle()
++  const newChat = async () => {
++    rerender(<Seen chat={2} />)
++    await settle()
++  }
++  return { newChat, onPress }
++}
++const button = () => screen.queryByRole('button', { name: 'Ask Helper' })
++
++describe('a chip for a service of the organisation', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(() => {
++    cleanup()
++    localStorage.clear()
++    mock.restore()
++  })
++
++  it('shows while the service offers a tool, and one press gives the start of a question', async () => {
++    const { onPress } = await show(async () => ({ tools: [{ name: 'ask' }] }))
++    fireEvent.click(button()!)
++    expect(onPress.mock.calls).toEqual([[chip.text]])
++  })
++
++  it.each<[string, Error | Listing, object]>([
++    ['the service offers this person no tool', async () => ({ tools: [] }), { chip }],
++    ['the person has not signed in to it', Object.assign(new Error('no'), { status: 401 }), { chip }],
++    ['its tools cannot be listed', () => Promise.reject(new Error('down')), { chip }],
++    ['its tools are not known yet', () => new Promise(() => {}), { chip }],
++    ['the organisation gave it no chip', async () => ({ tools: [{ name: 'ask' }] }), {}],
++  ])('is missing when %s', async (_, connects, service) => {
++    await show(connects, service)
++    expect(button()).toBeNull()
++  })
++
++  it('is decided again in each new chat', async () => {
++    const tools: object[] = [{ name: 'ask' }]
++    const { newChat } = await show(async () => ({ tools: [...tools] }))
++    expect(button()).not.toBeNull()
++    tools.pop()
++    await newChat()
++    expect(button()).toBeNull()
++  })
++})
+diff --git a/src/org-setup/service-chips.tsx b/src/org-setup/service-chips.tsx
+new file mode 100644
+index 0000000..3ec73f5
+--- /dev/null
++++ b/src/org-setup/service-chips.tsx
+@@ -0,0 +1,50 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { useQuery } from '@tanstack/react-query'
++
++import { Button } from '@/components/ui/button'
++import { useMCP } from '@/lib/mcp-provider'
++import { cn } from '@/lib/utils'
++import { chipSurfaceClass } from '@/skills/suggestion-chip'
++import { getJoined, type Members } from './org-setup'
++
++type Service = Members['mcpServers'][number]
++type OnPress = (text: string) => void
++
++const ServiceChip = ({
++  chip,
++  url,
++  onPress,
++}: Pick<Service, 'url'> & { chip: NonNullable<Service['chip']>; onPress: OnPress }) => {
++  const server = useMCP().servers.find((server) => server.enabled && server.url === url)
++  const client = server?.client
++  // A server may offer its tools to some people only, so being connected is not enough. Nothing is kept: each new chat asks.
++  const { data: hasTools } = useQuery({
++    queryKey: ['service-chip', server?.id],
++    queryFn: async () => (await client!.listTools()).tools.length > 0,
++    enabled: Boolean(client),
++    gcTime: 0,
++    retry: false,
++  })
++  if (!client || !hasTools) {
++    return null
++  }
++  return (
++    <Button
++      variant="outline"
++      size="sm"
++      onClick={() => onPress(chip.text)}
++      className={cn(chipSurfaceClass, 'h-[var(--touch-height-sm)] px-3 text-sm font-normal')}
++    >
++      {chip.label}
++    </Button>
++  )
++}
++
++/** A chip for each service the organisation wants seen in a new chat, while the service offers this person a tool. */
++export const ServiceChips = ({ onPress }: { onPress: OnPress }) =>
++  getJoined()?.servers?.map(
++    ({ chip, name, url }) => chip && <ServiceChip key={name} chip={chip} url={url} onPress={onPress} />,
++  )
