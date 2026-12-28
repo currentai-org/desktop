@@ -1,0 +1,198 @@
+Register with the organisation's token, so its sign-in asks nothing more
+
+Signing in to an organisation asked for a yes twice: once on its own page with the Connect button, and once on the page of
+its sign-in server, which asks about every app that registers itself. The organisation can now give its members a token, and
+the app shows it when it registers. It does so only for a tool server the organisation listed, and only at the sign-in
+server the organisation named. If the token was replaced, the app registers without one and the person is asked.
+
+Drop this when Thunderbolt can take a registration token from an organisation, or a client id for its tool servers.
+
+diff --git a/src/lib/mcp-auth/web-oauth-flow.ts b/src/lib/mcp-auth/web-oauth-flow.ts
+index 0ec51d6..7f362a2 100644
+--- a/src/lib/mcp-auth/web-oauth-flow.ts
++++ b/src/lib/mcp-auth/web-oauth-flow.ts
+@@ -30,6 +30,7 @@ import { startMcpOAuthLoopback } from './mcp-oauth-loopback'
+ import { currentOAuthReturnPath } from '@/lib/oauth-return-route'
+ import { abandonedFlowMs, clearMcpOAuthState, getMcpOAuthState, setMcpOAuthState } from './mcp-oauth-state'
+ import { getIntegrationRelayUrl } from '@/lib/integration-oauth-client'
++import { registeringFor } from '@/org-setup/registration'
+ import { backendOAuthRelay, type OAuthRelay } from './oauth-relay'
+ import { findPreregisteredClient, isSameIssuer } from './preregistered-clients'
+ 
+@@ -378,7 +379,14 @@ const prepareAuthorization = async (
+   // the old refresh token if the user abandons the flow, breaking every refresh until remove + re-add.
+   const clientInformation: McpClientInformation = relayRoute
+     ? { client_id: await relay.getClientId(relayRoute.relayUrl, relayRoute.client.relayProvider, signal) }
+-    : await registerDynamicClient({ authorizationServerUrl, metadata, provider, scope, fetchFn, register })
++    : await registerDynamicClient({
++        authorizationServerUrl,
++        metadata,
++        provider,
++        scope,
++        fetchFn: registeringFor(serverUrl, fetchFn),
++        register,
++      })
+   signal?.throwIfAborted()
+ 
+   // Persist the handshake (issuer + redirect + client_id + nonce + the discovered
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index 2b4d543..1d26b5f 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -173,6 +173,15 @@ describe('organisation setup', () => {
+     expect(getKnownImageSupport(model)).toBe('unsupported')
+   })
+ 
++  it('keeps the token the app registers with, and drops it when the organisation gives none', async () => {
++    await join()
++    const registration = { issuer: 'https://sign-in.example.org/realms/org', token: 'made-up' }
++    await refresh({ ...members, registration })
++    expect(getJoined()?.registration).toEqual(registration)
++    await refresh()
++    expect(getJoined()?.registration).toBeUndefined()
++  })
++
+   it("keeps a person's own choice until the organisation changes that setting", async () => {
+     await join()
+     await updateSettings(getDb(), { memory_enabled: true })
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 4865797..f72dfa4 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -63,6 +63,8 @@ const membersSchema = z.object({
+     .default([]),
+   /** The one tool server a person signs in to during setup. A server with another sign-in waits until it is wanted. */
+   signInTo: z.string().optional(),
++  /** What the app shows the organisation's sign-in when it registers, so that the person isn't asked about it again. */
++  registration: z.object({ issuer: httpsUrl, token: z.string().min(1) }).optional(),
+   skills: z
+     .array(
+       z.object({
+@@ -85,7 +87,10 @@ export type { Members, Org }
+ 
+ export const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+-type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers']; readsPictures?: boolean }
++type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers']; readsPictures?: boolean } & Pick<
++    Members,
++    'registration'
++  >
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+@@ -244,6 +249,7 @@ export const refreshOrg = async (
+     settings: members.settings,
+     servers: members.mcpServers,
+     readsPictures: members.readsPictures,
++    registration: members.registration,
+   })
+   return members
+ }
+diff --git a/src/org-setup/registration.test.ts b/src/org-setup/registration.test.ts
+new file mode 100644
+index 0000000..0220860
+--- /dev/null
++++ b/src/org-setup/registration.test.ts
+@@ -0,0 +1,72 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import { clearMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
++import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
++
++const issuer = 'https://sign-in.example.org/realms/org'
++const tools = 'https://tools.example.org/mcp'
++const registration = { issuer, token: 'made-up' }
++
++describe('registering at the organisation with its token', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(resetTestDatabase)
++  afterEach(() => {
++    localStorage.clear()
++    clearMcpOAuthState()
++  })
++
++  /** What each registration carried while signing in to a server, when the sign-in answers the token with `status`. */
++  const shown = async (serverUrl: string, joined: object, { status = 201, at = issuer } = {}) => {
++    localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', ...joined }))
++    const sent: (string | null)[] = []
++    const fetchFn = Object.assign(
++      async (_url: string | URL | Request, init?: RequestInit) => {
++        const token = new Headers(init?.headers).get('Authorization')
++        sent.push(token)
++        return Response.json({ client_id: 'app', redirect_uris: [] }, { status: token ? status : 201 })
++      },
++      { preconnect: () => {} },
++    )
++    await startMcpOAuthFlow(
++      { db: getDb(), serverId: 'tools', serverUrl, fetchFn, origin: 'https://app.example' },
++      {
++        discoverOAuthProtectedResourceMetadata: async () => ({ resource: serverUrl, authorization_servers: [at] }),
++        discoverAuthorizationServerMetadata: async () => ({
++          issuer: at,
++          authorization_endpoint: `${at}/auth`,
++          token_endpoint: `${at}/token`,
++          registration_endpoint: `${at}/clients-registrations/openid-connect`,
++          response_types_supported: ['code'],
++          code_challenge_methods_supported: ['S256'],
++        }),
++      },
++      { isTauri: () => true, isMobile: () => true, openUrl: async () => {} },
++    )
++    return sent
++  }
++  const servers = [{ name: 'tools', url: tools }]
++
++  it('shows the token when it signs in to a tool server of the organisation', async () => {
++    expect(await shown(tools, { servers, registration })).toEqual(['Bearer made-up'])
++  })
++
++  it('shows it to nobody else: not for a server a person added, and not to another sign-in', async () => {
++    expect(await shown('https://added.example/mcp', { servers, registration })).toEqual([null])
++    expect(await shown(tools, { servers, registration }, { at: `${issuer}-2` })).toEqual([null])
++    expect(await shown(tools, { servers, registration }, { at: 'https://elsewhere.example/realms/org' })).toEqual([
++      null,
++    ])
++  })
++
++  it('registers without a token when the organisation gives none, or has replaced the one it gave', async () => {
++    expect(await shown(tools, { servers })).toEqual([null])
++    expect(await shown(tools, { servers, registration }, { status: 401 })).toEqual(['Bearer made-up', null])
++    expect(await shown(tools, { servers, registration }, { status: 403 })).toEqual(['Bearer made-up', null])
++  })
++})
+diff --git a/src/org-setup/registration.ts b/src/org-setup/registration.ts
+new file mode 100644
+index 0000000..8f514c4
+--- /dev/null
++++ b/src/org-setup/registration.ts
+@@ -0,0 +1,24 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
++import { getJoined, orgServer } from './org-setup'
++
++/**
++ * Register with the token the organisation gave, for its own tool servers and at its own sign-in only. The person said yes
++ * to this app when they connected it, so the sign-in then asks nothing more.
++ */
++export const registeringFor =
++  (serverUrl: string, fetchFn: FetchLike): FetchLike =>
++  async (url, init) => {
++    const given = orgServer(serverUrl) && getJoined()?.registration
++    if (!given || !new URL(url).href.startsWith(`${given.issuer}/`)) {
++      return fetchFn(url, init)
++    }
++    const headers = new Headers(init?.headers)
++    headers.set('Authorization', `Bearer ${given.token}`)
++    const response = await fetchFn(url, { ...init, headers, redirect: 'error' })
++    // The organisation may have replaced the token since. Without one the app can still register, and the person is asked.
++    return response.status === 401 || response.status === 403 ? fetchFn(url, init) : response
++  }
