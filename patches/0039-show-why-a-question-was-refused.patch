@@ -7,7 +7,11 @@ its end when a turn fails, and again when the line changes.
 A spending limit that is used up also has its own words now, instead of "Something went wrong". Otari says so with a code,
 and only that code is read. The words are in English in every language of the app until they are translated.
 
-Drop the scrolling when Thunderbolt brings a failed turn's line into view, and the words when it names Otari's code.
+A server that is out of reach has its own words too. The model library keeps only an error's text, so "Connection error."
+and a proxy's own error page fell through to "Something went wrong"; both now get the sentence the app already has.
+
+Drop the scrolling when Thunderbolt brings a failed turn's line into view, the words when it names Otari's code, and
+the rest when it reads those texts itself.
 
 diff --git a/src/chats/use-chat-scroll-handler.test.tsx b/src/chats/use-chat-scroll-handler.test.tsx
 index 7280ee4..491edd7 100644
@@ -114,8 +118,30 @@ index 6ef9bc3..9fb0ae1 100644
  }
  const inferenceQuotaMessages = {
    '5h': msg`You've reached your AI usage limit for the current 5-hour window. Try again later.`,
+diff --git a/src/lib/error-utils.test.ts b/src/lib/error-utils.test.ts
+index 26d424e..a47caa8 100644
+--- a/src/lib/error-utils.test.ts
++++ b/src/lib/error-utils.test.ts
+@@ -181,6 +181,17 @@ describe('getChatErrorKind', () => {
+     expect(getChatErrorKind(new TypeError('Failed to fetch'))).toBe('network')
+   })
+ 
++  it.each([
++    ['Connection error.', 'network'],
++    ['Failed to fetch', 'network'],
++    ['502 <html><h1>502 Bad Gateway</h1></html>', 'provider'],
++    ['503 status code (no body)', 'provider'],
++    ['404 <html>', undefined],
++    ['The words "connection error." in an answer', undefined],
++  ])('names a server that is out of reach from the text pi-ai keeps: %s', (message, kind) => {
++    expect(getChatErrorKind(new Error(message))).toBe(kind as ReturnType<typeof getChatErrorKind>)
++  })
++
+   it('returns undefined for unknown, null, and missing errors', () => {
+     expect(getChatErrorKind(new Error('Unknown failure'))).toBeUndefined()
+     expect(getChatErrorKind(null)).toBeUndefined()
 diff --git a/src/lib/error-utils.ts b/src/lib/error-utils.ts
-index de4b144..26e015c 100644
+index de4b144..9af6a7f 100644
 --- a/src/lib/error-utils.ts
 +++ b/src/lib/error-utils.ts
 @@ -22,6 +22,7 @@ const chatErrorKinds = [
@@ -136,7 +162,33 @@ index de4b144..26e015c 100644
  const serializedErrorSchema = z.object({ error: z.string() })
  const agentErrorBodySchema = z.object({ error: z.object({ code: z.string() }) })
  const toolParameterErrorSchema = z.object({ param: z.literal('tools') })
-@@ -260,6 +264,10 @@ export const getChatErrorKind = (error?: Error | null): ChatErrorKind | undefine
+@@ -70,6 +74,8 @@ const timeoutMarkers = [tinfoilUpstreamTimeoutMessage, tinfoilUpstreamIdleTimeou
+ /** How the Tinfoil SDK starts every trust failure's message; Pi keeps only the text of an error raised mid-stream. */
+ const attestationMessagePrefix = 'attestation error: '
+ const networkErrorMarkers = ['failed to fetch', 'load failed', 'networkerror']
++/** Pi keeps only an error's text: the first when no server answered, the second when a reply broke off. */
++const networkErrorMessages = ['connection error.', 'failed to fetch']
+ 
+ /** Names for tool support as a whole. Singular `tool` is left out so one named tool
+  *  doesn't read as all tools; snake_case options like `tool_choice` fail the word boundaries. */
+@@ -120,6 +126,8 @@ const getPiErrorStatusCode = (message: string): number | undefined => {
+   const match =
+     message.match(/^(\d{3}):\s/) ??
+     message.match(/^[^(]*\((\d{3})\):/) ??
++    // A proxy in front of a server that is down answers with a page of its own, or with nothing.
++    message.match(/^(5\d{2}) (?:<|status code \(no body\)$)/) ??
+     (jsonBodyMatch && parseJson(jsonBodyMatch[2]) !== undefined ? jsonBodyMatch : null)
+   const status = match ? Number(match[1]) : undefined
+   return status !== undefined && status >= 400 && status <= 599 ? status : undefined
+@@ -210,6 +218,7 @@ export const classifyErrorKind = (error: unknown): ChatErrorKind | undefined =>
+   }
+   if (
+     (typeof error === 'object' && error !== null && 'category' in error && error.category === 'network') ||
++    (normalizedMessage && networkErrorMessages.includes(normalizedMessage)) ||
+     (name === 'TypeError' &&
+       normalizedMessage &&
+       networkErrorMarkers.some((marker) => normalizedMessage.includes(marker)))
+@@ -260,6 +269,10 @@ export const getChatErrorKind = (error?: Error | null): ChatErrorKind | undefine
    if (orgKind) {
      return orgKind
    }
