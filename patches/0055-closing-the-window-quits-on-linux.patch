@@ -1,0 +1,24 @@
+Closing the window quits the app on Linux
+
+The app hides when its window is closed and stays reachable by an icon at the top of the screen. GNOME shows such an icon
+only with an extension, and a person who closes the window, or quits from the dock, takes the app for closed. On Linux
+closing now quits, as the icon's Quit does. An answer that is still being written stops there. Windows and macOS are as
+they were.
+
+Drop this when Thunderbolt has a setting for what closing the window does.
+
+diff --git a/src-tauri/src/tray.rs b/src-tauri/src/tray.rs
+index 2ab2c14..c1c35b4 100644
+--- a/src-tauri/src/tray.rs
++++ b/src-tauri/src/tray.rs
+@@ -73,6 +73,10 @@ fn initialize(app: &AppHandle, show_label: &str, quit_label: &str) -> tauri::Res
+     let handle = app.clone();
+     window.on_window_event(move |event| {
+         if let WindowEvent::CloseRequested { api, .. } = event {
++            // As Quit does. Not every Linux desktop shows the icon, and a hidden app looks closed.
++            if cfg!(target_os = "linux") {
++                return handle.exit(0);
++            }
+             api.prevent_close();
+             if let Err(error) = crate::commands::hide_main_window(handle.clone()) {
+                 eprintln!("Could not hide the main window: {error}");
