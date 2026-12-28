@@ -1,0 +1,62 @@
+A sign-in that is turned down says so in words
+
+Someone who says no on a service's sign-in page read "access_denied" in the app, under the offer to sign in and in
+Settings. A desktop sign-in passed on the server's code as it came. It now shows the sentences the app already has for
+such codes: "Authorization was declined." for a no, and "Authorization failed. Please try again." for the others.
+
+Drop this when a desktop sign-in shows friendlyOAuthError's words itself.
+
+diff --git a/src/hooks/use-mcp-server-oauth.test.ts b/src/hooks/use-mcp-server-oauth.test.ts
+index f0d05ff..a554049 100644
+--- a/src/hooks/use-mcp-server-oauth.test.ts
++++ b/src/hooks/use-mcp-server-oauth.test.ts
+@@ -239,6 +239,25 @@ describe('a sign-in started from the app', () => {
+   })
+ })
+ 
++describe('a sign-in the server turned down', () => {
++  it.each([
++    ['access_denied', 'Authorization was declined.'],
++    ['server_error', 'Authorization failed. Please try again.'],
++    ['The browser was closed.', 'The browser was closed.'],
++  ])('says so in words: %s', async (message, words) => {
++    const logged = spyOn(console, 'error').mockImplementation(() => {})
++    try {
++      const { result } = renderOAuth({ startMcpOAuthFlow: () => Promise.reject(new Error(message)) })
++      await act(async () => {
++        await result.current.startAuthorize({ id: 'memory', url: 'https://mcp.mem0.ai/mcp/' })
++      })
++      expect(result.current.cardStateFor('memory')).toEqual({ phase: 'error', message: words })
++    } finally {
++      logged.mockRestore()
++    }
++  })
++})
++
+ describe('useMcpServerOAuth ownership', () => {
+   it('commits desktop credentials before reconnecting the same persisted connection', async () => {
+     const credential = { type: 'oauth' as const, access_token: 'test-access', refresh_token: 'test-refresh' }
+diff --git a/src/hooks/use-mcp-server-oauth.ts b/src/hooks/use-mcp-server-oauth.ts
+index c089b35..ad8b79d 100644
+--- a/src/hooks/use-mcp-server-oauth.ts
++++ b/src/hooks/use-mcp-server-oauth.ts
+@@ -101,7 +101,8 @@ export type McpOAuthCallbackDeps = {
+ 
+ /**
+  * The message an error card shows: translated copy for a connection changed mid-flow or a backend OAuth
+- * relay failure (pre-registered clients sign in through it), else the error's own message, else `fallback`.
++ * relay failure (pre-registered clients sign in through it), or for an OAuth error code, else the error's own message, else
++ * `fallback`.
+  */
+ const errorMessage = (error: unknown, fallback: string): string => {
+   if (error instanceof McpAuthorizationChangedError) {
+@@ -111,6 +112,9 @@ const errorMessage = (error: unknown, fallback: string): string => {
+   if (relayMessage) {
+     return i18n._(relayMessage)
+   }
++  if (error instanceof Error && /^[a-z]+(_[a-z]+)+$/.test(error.message)) {
++    return friendlyOAuthError(error.message) // the server's own code, such as access_denied
++  }
+   return error instanceof Error ? error.message : fallback
+ }
+ 
