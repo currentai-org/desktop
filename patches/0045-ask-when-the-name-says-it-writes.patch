@@ -98,7 +98,7 @@ index b9978fb..7d179ab 100644
  const defaultMcpReconnectTimeoutMs = 3_000
  
 +const writingWord =
-+  /^(add|append|apply|approve|archive|assign|cancel|close|convert|create|delete|disable|duplicate|edit|enable|execute|fork|insert|invite|merge|move|post|publish|push|put|remove|rename|reopen|reply|resolve|restore|revert|save|schedule|send|set|share|spawn|start|stop|submit|trash|update|upload|write)$/i
++  /^(add|append|apply|approve|archive|assign|cancel|clear|close|convert|create|delete|disable|drop|duplicate|edit|enable|execute|fork|insert|invite|merge|modify|move|patch|post|publish|push|put|remove|rename|reopen|reply|reset|resolve|restore|revert|save|schedule|send|set|share|spawn|start|stop|submit|transfer|trash|update|upload|write)$/i
 +
 +/** A server can mark a writing tool as reading by mistake, so a name that says it writes is asked about whatever the mark. */
 +const saysItWrites = (name: string) =>
