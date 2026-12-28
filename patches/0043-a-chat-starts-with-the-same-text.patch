@@ -1,0 +1,155 @@
+Start each request of a chat with the same text
+
+Mistral bills the start of a prompt at a tenth of the price, and answers sooner, when it has just read the same text. Two
+things changed that start between two questions of one chat. The time of day sits before the tools and the chat, to the
+minute: it is now rounded down to ten minutes. And the connectors' tools a chat had loaded moved ahead of load_tools: they
+now stay last, in the order they were loaded, as they are while an answer is being written.
+
+Drop the first when Thunderbolt's own time line changes less often than each minute, the second when it keeps that order.
+
+diff --git a/src/acp/built-in-adapter.test.ts b/src/acp/built-in-adapter.test.ts
+index a149c6f..8b99e6e 100644
+--- a/src/acp/built-in-adapter.test.ts
++++ b/src/acp/built-in-adapter.test.ts
+@@ -1023,9 +1023,9 @@ describe('createBuiltInAdapter persistent harness', () => {
+     expect(aiFetch).toHaveBeenCalledTimes(0)
+   })
+ 
+-  it('keeps connection tools inactive until load_tools loads them, in history or mid-turn', async () => {
++  it('keeps connection tools inactive until load_tools loads them, in history or mid-turn, and names none that is gone', async () => {
+     const model = tinfoilModel({ toolUsage: 1 })
+-    const toolNames = ['weather', 'load_tools', 'notion_search', 'notion_fetch', 'notion_create']
++    const toolNames = ['weather', 'notion_fetch', 'notion_search', 'notion_create', 'load_tools']
+     const config = {
+       model,
+       profile: null,
+@@ -1034,7 +1034,7 @@ describe('createBuiltInAdapter persistent harness', () => {
+       toolset: Object.fromEntries(toolNames.map((name) => [name, {} as never])),
+       skills: [],
+       mcpToolsMetadata: undefined,
+-      connectionToolNames: new Set(['notion_search', 'notion_fetch', 'notion_create']),
++      connectionToolNames: new Set(['notion_search', 'notion_fetch', 'notion_create', 'notion_unlisted']),
+       stableSystemPrompt: 'stable',
+       volatileSystemPrompt: 'volatile',
+       embeddedSurface: null,
+@@ -1046,7 +1046,12 @@ describe('createBuiltInAdapter persistent harness', () => {
+       ...compactionStub,
+       getTools: () => [{ name: 'read' } as AgentTool],
+       getActiveTools: () => active.names.map((name) => ({ name }) as AgentTool),
+-      setTools: async (_tools: AgentTool[], names: string[]) => {
++      // The real harness throws on a name it has no tool for.
++      setTools: async (tools: AgentTool[], names: string[]) => {
++        const missing = names.filter((name) => !tools.some((tool) => tool.name === name))
++        if (missing.length > 0) {
++          throw new Error(`Unknown tool(s): ${missing.join(', ')}`)
++        }
+         active.names = names
+         activeCalls.push(names)
+       },
+@@ -1056,7 +1061,7 @@ describe('createBuiltInAdapter persistent harness', () => {
+       },
+       prompt: async () => {
+         await toolResult?.({ toolName: 'load_tools', input: { names: ['notion_fetch', 'nope'] }, isError: false })
+-        await toolResult?.({ toolName: 'load_tools', input: { names: ['notion_create'] }, isError: true })
++        await toolResult?.({ toolName: 'load_tools', input: { names: ['notion_unlisted'] }, isError: true })
+       },
+       waitForIdle: async () => {},
+       on: (type: string, handler: (event: unknown) => Promise<unknown>) => {
+@@ -1096,8 +1101,9 @@ describe('createBuiltInAdapter persistent harness', () => {
+       type: 'tool-load_tools',
+       toolCallId: 'call-1',
+       state: 'output-available',
+-      input: { names: ['notion_search'] },
+-      output: { loaded: ['notion_search'], notFound: [] },
++      // Since then Linear was disconnected and Notion renamed one tool.
++      input: { names: ['linear_list_issues', 'notion_old_name', 'notion_unlisted', 'notion_create', 'notion_search'] },
++      output: { loaded: ['linear_list_issues', 'notion_old_name', 'notion_create', 'notion_search'], notFound: [] },
+     }
+ 
+     const response = await adapter.fetch(
+@@ -1115,8 +1121,8 @@ describe('createBuiltInAdapter persistent harness', () => {
+     await response.text()
+ 
+     expect(activeCalls).toEqual([
+-      ['read', 'weather', 'load_tools', 'notion_search'],
+-      ['read', 'weather', 'load_tools', 'notion_search', 'notion_fetch'],
++      ['read', 'weather', 'load_tools', 'notion_create', 'notion_search'],
++      ['read', 'weather', 'load_tools', 'notion_create', 'notion_search', 'notion_fetch'],
+     ])
+     expect(toolResult).toBeUndefined()
+   })
+diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
+index 116a70d..7d8b238 100644
+--- a/src/acp/built-in-adapter.ts
++++ b/src/acp/built-in-adapter.ts
+@@ -566,14 +566,15 @@ const prepareHarnessForSend = async (
+   record.systemPrompt.current = composeAppHarnessSystemPrompt(config, notes)
+   const tools = await agentCore.toPiAgentTools(config.toolset)
+   const allTools = [...record.baseTools, ...tools]
++  // Loaded tools go last, in the order they were loaded, as during a turn: a provider's cache of the chat starts with them.
++  const names = allTools.map((tool) => tool.name)
+   const activeToolNames =
+     config.model.toolUsage === 0
+       ? []
+-      : selectActiveToolNames(
+-          allTools.map((tool) => tool.name),
+-          config.connectionToolNames,
+-          loadedToolNamesFromHistory(messages, config.connectionToolNames),
+-        )
++      : [
++          ...selectActiveToolNames(names, config.connectionToolNames, []),
++          ...loadedToolNamesFromHistory(messages, config.connectionToolNames).filter((name) => names.includes(name)),
++        ]
+   await record.harness.setTools(allTools, activeToolNames)
+ }
+ 
+diff --git a/src/ai/prompt.test.ts b/src/ai/prompt.test.ts
+index 130fb48..b337775 100644
+--- a/src/ai/prompt.test.ts
++++ b/src/ai/prompt.test.ts
+@@ -58,7 +58,7 @@ describe('assembleBuiltInModelInput', () => {
+ 
+   test('keeps all system content at the front and ends on the current user turn', () => {
+     const firstPrompt = createPromptParts(baseParams, new Date('2026-07-10T12:00:00Z'))
+-    const secondPrompt = createPromptParts(baseParams, new Date('2026-07-10T12:01:00Z'))
++    const secondPrompt = createPromptParts(baseParams, new Date('2026-07-10T12:10:00Z'))
+     const fixedVolatileNotes = ['Voice mode is active.', 'Follow project style.', 'Ask responses: concise']
+     const firstUserMessage = { role: 'user' as const, content: 'first follow-up' }
+     const secondUserMessage = { role: 'user' as const, content: 'second follow-up' }
+@@ -353,15 +353,15 @@ describe('createPrompt', () => {
+     expect(result.indexOf('# Conversation Style')).toBeLessThan(result.indexOf('Current date/time'))
+   })
+ 
+-  test('separates stable instructions from the minute-precision timestamp', () => {
++  test('separates stable instructions from the time, which changes every ten minutes', () => {
+     const first = createPromptParts(baseParams, new Date('2026-07-10T12:00:01Z'))
+-    const sameMinute = createPromptParts(baseParams, new Date('2026-07-10T12:00:59Z'))
+-    const nextMinute = createPromptParts(baseParams, new Date('2026-07-10T12:01:00Z'))
++    const sameTime = createPromptParts(baseParams, new Date('2026-07-10T12:09:59Z'))
++    const laterTime = createPromptParts(baseParams, new Date('2026-07-10T12:10:00Z'))
+ 
+-    expect(first.stablePrompt).toBe(nextMinute.stablePrompt)
++    expect(first.stablePrompt).toBe(laterTime.stablePrompt)
+     expect(first.stablePrompt).not.toContain('Current date/time')
+-    expect(first.volatilePrompt).toBe(sameMinute.volatilePrompt)
+-    expect(first.volatilePrompt).not.toBe(nextMinute.volatilePrompt)
++    expect(first.volatilePrompt).toBe(sameTime.volatilePrompt)
++    expect(first.volatilePrompt).not.toBe(laterTime.volatilePrompt)
+     expect(first.fullPrompt).toBe(`${first.stablePrompt}\n\n${first.volatilePrompt}`)
+   })
+ 
+diff --git a/src/ai/prompt.ts b/src/ai/prompt.ts
+index 23d63a9..d0b3313 100644
+--- a/src/ai/prompt.ts
++++ b/src/ai/prompt.ts
+@@ -130,7 +130,9 @@ export const createPromptParts = (
+   // The date/time changes every send, while the remaining context stays stable.
+   // Output language is directed by the `# Language` section below, not by localizing the
+   // prompt body, which is why the date line stays in the source locale too.
+-  const currentDateTime = currentDateTimeLine(currentDate)
++  // Rounded down to ten minutes: a provider's cache ends at the first character that changed, and this one sits before
++  // the tools and the whole chat.
++  const currentDateTime = currentDateTimeLine(new Date(Math.floor(currentDate.getTime() / 600_000) * 600_000))
+   const contextSection = [
+     preferredName ? `User name: ${preferredName}` : '',
+     location.name
