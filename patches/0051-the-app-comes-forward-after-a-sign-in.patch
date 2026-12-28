@@ -1,0 +1,311 @@
+The app comes forward after a sign-in the person started in it
+
+A sign-in opens the browser: from the chat, for a service or for the organisation's models, and from Settings, for a
+connection. When it was done the browser stayed in front, and what the person was doing went on behind it. The app now
+asks for the front as it does after the first sign-in: once, after a sign-in the person started there and finished. A
+sign-in that fails, a key renewed in the background and a server that comes back by itself leave the app where it is.
+GNOME on Wayland shows its notice that the app is ready instead. The built-in Google and Microsoft connections are as
+they were.
+
+Drop this when the app comes forward by itself after a connection's sign-in.
+
+diff --git a/src/hooks/use-mcp-server-oauth.test.ts b/src/hooks/use-mcp-server-oauth.test.ts
+index 3290d63..f0d05ff 100644
+--- a/src/hooks/use-mcp-server-oauth.test.ts
++++ b/src/hooks/use-mcp-server-oauth.test.ts
+@@ -3,17 +3,19 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { getClock } from '@/testing-library'
++import * as tauriCore from '@tauri-apps/api/core'
+ import { act, cleanup, renderHook } from '@testing-library/react'
+ import { createMcpServer, getAllMcpServers } from '@/dal'
+ import { getMcpServerCredentials, setMcpServerCredentials } from '@/dal/mcp-secrets'
+ import { getDb } from '@/db/database'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { clearMcpOAuthState, getMcpOAuthState, setMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
++import * as platform from '@/lib/platform'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import { IntegrationOAuthRelayError } from '@/lib/integration-oauth-client'
+ import { createRecordingClient } from '@/test-utils/http-client'
+ import { createQueryTestWrapper } from '@/test-utils/react-query'
+-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test'
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import { withServerAuthentication } from '@/test-utils/server-authentication'
+ import {
+   useMcpServerOAuth,
+@@ -207,6 +209,36 @@ const renderOAuth = (overrides: Partial<UseMcpServerOAuthOptions> = {}) => {
+   }
+ }
+ 
++describe('a sign-in started from the app', () => {
++  const server = { id: 'memory', url: 'https://mcp.mem0.ai/mcp/' }
++  const add = {
++    serverId: server.id,
++    serverUrl: server.url,
++    createRow: () => createMcpServer(getDb(), { ...server, name: 'Mem0', type: 'http' }),
++  }
++  it.each([
++    ['for a server that is there, once it is done', false, async () => ({ status: 'completed' as const }), 1],
++    ['for a new server, once it is done', true, async () => ({ status: 'completed' as const }), 1],
++    ['for a server that is there, but not when it fails', false, () => Promise.reject(new Error('access_denied')), 0],
++    ['for a new server, but not when it fails', true, () => Promise.reject(new Error('access_denied')), 0],
++  ])('brings the app to the front %s', async (_, isNew, startMcpOAuthFlow, times) => {
++    const isDesktop = spyOn(platform, 'isTauriDesktop').mockReturnValue(true)
++    const invoke = spyOn(tauriCore, 'invoke').mockResolvedValue(undefined)
++    const logged = spyOn(console, 'error').mockImplementation(() => {})
++    try {
++      const { result } = renderOAuth({ startMcpOAuthFlow })
++      await act(async () => {
++        await (isNew ? result.current.startAddAndAuthorize(add) : result.current.startAuthorize(server))
++      })
++      expect(invoke.mock.calls.filter(([command]) => command === 'show_main_window')).toHaveLength(times)
++    } finally {
++      for (const spy of [isDesktop, invoke, logged]) {
++        spy.mockRestore()
++      }
++    }
++  })
++})
++
+ describe('useMcpServerOAuth ownership', () => {
+   it('commits desktop credentials before reconnecting the same persisted connection', async () => {
+     const credential = { type: 'oauth' as const, access_token: 'test-access', refresh_token: 'test-refresh' }
+diff --git a/src/hooks/use-mcp-server-oauth.ts b/src/hooks/use-mcp-server-oauth.ts
+index 678b93c..c089b35 100644
+--- a/src/hooks/use-mcp-server-oauth.ts
++++ b/src/hooks/use-mcp-server-oauth.ts
+@@ -12,6 +12,7 @@ import { getIntegrationOAuthErrorMessage } from '@/lib/integration-oauth-client'
+ import { clearMcpOAuthState, getMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
+ import { completeMcpOAuthFlow, startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import type { FetchFn } from '@/lib/proxy-fetch'
++import { comeForward } from '@/org-setup/come-forward'
+ import { signInFor } from '@/org-setup/shared-sign-in'
+ import { useReducer, useRef } from 'react'
+ import { useAuthAttempt } from './use-auth-attempt'
+@@ -327,6 +328,7 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+       }
+       if (attempt.isCurrent() && result.status === 'completed') {
+         setCard(server.id, null)
++        comeForward()
+         await reconnectServer(id)
+       }
+     } catch (error) {
+@@ -386,6 +388,7 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+       }
+       if (result.status === 'completed') {
+         progress.authorized = true
++        comeForward()
+         // Authorization has committed. A runtime reconnect failure must keep
+         // the server and its credentials so the user can retry the connection.
+         try {
+diff --git a/src/org-setup/come-forward.ts b/src/org-setup/come-forward.ts
+new file mode 100644
+index 0000000..9e20680
+--- /dev/null
++++ b/src/org-setup/come-forward.ts
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { invoke } from '@tauri-apps/api/core'
++import { isTauriDesktop } from '@/lib/platform'
++
++/**
++ * Brings the app back in front of the browser. Only for a sign-in the person started here and finished: a key renewed in
++ * the background must not cover what they are doing.
++ */
++export const comeForward = () => {
++  if (isTauriDesktop()) {
++    void invoke('show_main_window').catch(console.error)
++  }
++}
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+index e828c00..dcc0350 100644
+--- a/src/org-setup/org-setup-dialog.tsx
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -3,7 +3,6 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { useQuery, useQueryClient } from '@tanstack/react-query'
+-import { invoke } from '@tauri-apps/api/core'
+ import { readTextFile } from '@tauri-apps/plugin-fs'
+ import { type FormEvent, useEffect, useRef, useState } from 'react'
+ import { useChatStore } from '@/chats/chat-store'
+@@ -23,6 +22,7 @@ import { fetch } from '@/lib/fetch'
+ import { createIdentityController } from '@/lib/identity-lifetime'
+ import { useMCP } from '@/lib/mcp-provider'
+ import { isTauriDesktop } from '@/lib/platform'
++import { comeForward } from './come-forward'
+ import {
+   getJoined,
+   isPersonalEmail,
+@@ -99,9 +99,7 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+     await queryClient.invalidateQueries({ queryKey: ['models'] })
+     await updateSettings(db, { memory_default_notice_seen: true, user_has_completed_onboarding: true }, { signal })
+     await queryClient.invalidateQueries({ queryKey: ['settings'] })
+-    if (isTauriDesktop()) {
+-      void invoke('show_main_window').catch(console.error) // the browser is still in front
+-    }
++    comeForward()
+   }
+ 
+   const submit = async (event: FormEvent) => {
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index 86e27e0..f3ad8ba 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { Chat } from '@ai-sdk/react'
++import * as tauriCore from '@tauri-apps/api/core'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import type { ReactNode } from 'react'
+@@ -17,6 +18,7 @@ import { getDb } from '@/db/database'
+ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
+ import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
++import * as platform from '@/lib/platform'
+ import {
+   createMockChatInstance,
+   createMockChatThread,
+@@ -103,6 +105,12 @@ const show = async (
+   })
+   return { chat, end: () => end(), mcp: () => seen.mcp!, regenerate, start }
+ }
++/** The commands the desktop app is given from here on. */
++const onDesktop = () => {
++  spyOn(platform, 'isTauriDesktop').mockReturnValue(true)
++  const invoke = spyOn(tauriCore, 'invoke').mockResolvedValue(undefined)
++  return () => invoke.mock.calls.map(([command]) => command).filter((command) => command === 'show_main_window')
++}
+ const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
+ 
+ describe('a server whose sign-in has ended', () => {
+@@ -146,6 +154,28 @@ describe('a server whose sign-in has ended', () => {
+     expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false)
+   })
+ 
++  it('brings the app to the front once the pressed sign-in is done, not before', async () => {
++    const { start } = await show('Hello', { 'org-tools': [ended(), client] })
++    const signedIn = Promise.withResolvers<{ status: 'completed' }>()
++    start.mockReturnValue(signedIn.promise)
++    const shown = onDesktop()
++    await press('Sign in')
++    expect(shown()).toEqual([])
++    await act(async () => signedIn.resolve({ status: 'completed' }))
++    expect(shown()).toEqual(['show_main_window'])
++  })
++
++  it('leaves the app where it is when the sign-in fails, or the server comes back by itself', async () => {
++    const { mcp, start } = await show('Hello', { 'org-tools': [ended(), client] })
++    const shown = onDesktop()
++    start.mockRejectedValue(new Error('The browser was closed.'))
++    await press('Sign in')
++    expect(screen.getByRole('status').textContent).toContain('The browser was closed.')
++    await act(async () => void (await mcp().reconnectServer('org-tools')))
++    expect(screen.queryByRole('status')).toBeNull()
++    expect(shown()).toEqual([])
++  })
++
+   it('is still named while an answer streams', async () => {
+     const { chat } = await show('Hello', { 'org-tools': [ended()] })
+     await act(async () => void chat.sendMessage({ text: 'And now?' }))
+@@ -384,8 +414,11 @@ describe("the organisation's models, whose key has ended", () => {
+     async (message) => {
+       join()
+       const { regenerate, renew } = await show(message)
++      const shown = onDesktop()
+       expect(screen.getByRole('status').textContent).toContain('Your sign-in to Example Shelter has ended.')
++      expect(shown()).toEqual([])
+       await press('Sign in')
++      expect(shown()).toEqual(['show_main_window'])
+       expect((renew.mock.calls as unknown[][])[0]?.[1]).toMatchObject({ origin: 'https://ai.example.org' })
+       expect(regenerate).toHaveBeenCalledTimes(1)
+     },
+@@ -398,7 +431,9 @@ describe("the organisation's models, whose key has ended", () => {
+       throw new Error('closed')
+     })
+     const { regenerate } = await show(ended, failing)
++    const shown = onDesktop()
+     await press('Sign in')
++    expect(shown()).toEqual([])
+     expect(screen.getByRole('status').textContent).toContain('The sign-in did not finish.')
+     expect(regenerate).not.toHaveBeenCalled()
+   })
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index 3ce40fa..a026a76 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -18,6 +18,7 @@ import { isUnauthorizedError } from '@/lib/mcp-unauthorized-error'
+ import { createProxyFetch } from '@/lib/proxy-fetch'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { ThunderboltUIMessage } from '@/types'
++import { comeForward } from './come-forward'
+ import { getJoined, orgServer, renewModelsKey } from './org-setup'
+ import { hasOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
+ import { sharedSignIn } from './shared-sign-in'
+@@ -206,6 +207,7 @@ export const ModelsSignInAgain = ({
+     setStatus('waiting')
+     try {
+       await renew(db, org, controller.signal)
++      comeForward()
+       setStatus(null)
+       void regenerate()
+     } catch (reason) {
+diff --git a/src/providers/use-provider-authorization.test.tsx b/src/providers/use-provider-authorization.test.tsx
+index 1033df9..d655aca 100644
+--- a/src/providers/use-provider-authorization.test.tsx
++++ b/src/providers/use-provider-authorization.test.tsx
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { waitForElement } from '@/test-utils/powersync-reactivity-test'
++import * as tauriCore from '@tauri-apps/api/core'
+ import { act, cleanup, renderHook } from '@testing-library/react'
+ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import { withServerAuthentication } from '@/test-utils/server-authentication'
+@@ -235,6 +236,20 @@ describe('provider authorization without a model', () => {
+     expect(result.current.isPending).toBe(false)
+   })
+ 
++  it('brings the desktop app to the front once the sign-in is done, and not when it fails', async () => {
++    spyOn(platform, 'isTauriDesktop').mockReturnValue(true)
++    const invoke = spyOn(tauriCore, 'invoke').mockResolvedValue(undefined)
++    const shown = () => invoke.mock.calls.filter(([command]) => command === 'show_main_window')
++    spyOn(openrouter, 'startOpenRouterConnection')
++      .mockRejectedValueOnce(new Error('closed'))
++      .mockResolvedValueOnce('openrouter-token')
++    const { result } = setup()
++    await act(async () => result.current.authorize({ provider: 'openrouter', name: 'My OpenRouter' }))
++    expect(shown()).toHaveLength(0)
++    await act(async () => result.current.authorize({ provider: 'openrouter', name: 'My OpenRouter' }))
++    expect(shown()).toHaveLength(1)
++  })
++
+   it('reports a completed authorization once', async () => {
+     spyOn(openrouter, 'startOpenRouterConnection').mockResolvedValue('openrouter-token')
+     const reports = createRecordingClient(() => '')
+diff --git a/src/providers/use-provider-authorization.ts b/src/providers/use-provider-authorization.ts
+index 441ab18..68345b2 100644
+--- a/src/providers/use-provider-authorization.ts
++++ b/src/providers/use-provider-authorization.ts
+@@ -65,6 +65,7 @@ import { getProviderDefinition } from './registry'
+ import { getProviderConnectionRevision } from './revision'
+ import { createIdentityController } from '@/lib/identity-lifetime'
+ import { useReportConnectionEvent } from '@/lib/report-connection-event'
++import { comeForward } from '@/org-setup/come-forward'
+ 
+ type AuthorizationController = ReturnType<typeof createIdentityController> & { returnId?: string }
+ 
+@@ -185,6 +186,7 @@ export const useProviderAuthorization = ({
+       provider: input.provider,
+       authMethod: 'oauth',
+     })
++    comeForward()
+     onConnected(id)
+   }
+ 
