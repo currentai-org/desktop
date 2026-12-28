@@ -1,0 +1,128 @@
+Ask before a tool whose name says it writes, even when its server marks it as only reading
+
+Patch 0005 asks a person before a connected service's tool runs, unless the service marks the tool as only reading. That
+mark is the service's own word, and one wrong mark would let the assistant write without asking. This also asks when a word
+in the tool's name is a verb that writes, such as create, update, move, delete or send. A tool marked as reading whose name
+holds none of them still runs unasked. Some of these verbs are also nouns, so a reading tool such as get_schedule asks too.
+
+Drop this when Thunderbolt asks before a connected service's tool by itself.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index fddea89..6449366 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -345,17 +345,22 @@ describe('mergeMcpTools', () => {
+ 
+   describe('with an approval prompt', () => {
+     const options = { toolCallId: 'call', messages: [] }
+-    const run = async (annotations: object | undefined, outcome: 'approved' | 'denied', abortSignal?: AbortSignal) => {
++    const run = async (
++      annotations: object | undefined,
++      outcome: 'approved' | 'denied',
++      abortSignal?: AbortSignal,
++      name = 'save_page',
++    ) => {
+       const execute = mock(async () => 'written')
+       const definition = {
+-        name: 'save_page',
++        name,
+         description: 'Saves a page',
+         inputSchema: { type: 'object' },
+         annotations,
+       }
+       const client = {
+         listTools: async () => ({ tools: [definition] }),
+-        toolsFromDefinitions: () => ({ save_page: { execute } }),
++        toolsFromDefinitions: () => ({ [name]: { execute } }),
+         close: () => {},
+       } as unknown as MCPClient
+       const asked: unknown[] = []
+@@ -365,9 +370,9 @@ describe('mergeMcpTools', () => {
+           return outcome
+         },
+       })
+-      const { execute: call } = merged.toolset.notes_save_page
++      const [[merging, { execute: call }]] = Object.entries(merged.toolset)
+       const answer = await call!({ text: 'hello' }, { ...options, abortSignal }).catch((error: unknown) => error)
+-      return { answer, execute, asked, isReadOnly: merged.mcpTools?.notes_save_page.isReadOnly }
++      return { answer, execute, asked, isReadOnly: merged.mcpTools?.[merging].isReadOnly }
+     }
+ 
+     it.each([[undefined], [{}], [{ readOnlyHint: false }], [{ title: 'Save' }]])(
+@@ -381,6 +386,25 @@ describe('mergeMcpTools', () => {
+       },
+     )
+ 
++    it.each([['notion-update-page'], ['CreateIssue'], ['slack_send_message'], ['issue_write'], ['get_schedule']])(
++      'asks before %s, whose name says it writes, though the server marks it read-only',
++      async (name) => {
++        const { asked, isReadOnly } = await run({ readOnlyHint: true }, 'denied', undefined, name)
++        expect(isReadOnly).toBeUndefined()
++        expect(asked).toEqual([['notes', name, { text: 'hello' }]])
++      },
++    )
++
++    it.each([['notion-search'], ['ListIssues'], ['get_status_updates'], ['search_public_and_private']])(
++      'runs %s unasked when the server marks it read-only',
++      async (name) => {
++        const { asked, execute, isReadOnly } = await run({ readOnlyHint: true }, 'denied', undefined, name)
++        expect(isReadOnly).toBe(true)
++        expect(asked).toEqual([])
++        expect(execute).toHaveBeenCalledTimes(1)
++      },
++    )
++
+     it('sends nothing to the server when the person says no', async () => {
+       const { answer, execute } = await run(undefined, 'denied')
+       expect(execute).not.toHaveBeenCalled()
+@@ -426,13 +450,6 @@ describe('mergeMcpTools', () => {
+       expect(await held(true)).toEqual(['read', 2, 1])
+       expect(await held(false)).toEqual([waiting, 1, 0])
+     })
+-
+-    it('runs a tool marked read-only without asking', async () => {
+-      const { execute, asked, isReadOnly } = await run({ readOnlyHint: true }, 'denied')
+-      expect(isReadOnly).toBe(true)
+-      expect(asked).toEqual([])
+-      expect(execute).toHaveBeenCalledTimes(1)
+-    })
+   })
+ 
+   it('prefixes each tool with its sanitized server name', async () => {
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index b9978fb..7d179ab 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -215,6 +215,13 @@ type AiFetchStreamingResponseOptions = {
+  *  connection and never answers reaches it. */
+ const defaultMcpReconnectTimeoutMs = 3_000
+ 
++const writingWord =
++  /^(add|append|apply|approve|archive|assign|cancel|close|convert|create|delete|disable|duplicate|edit|enable|execute|fork|insert|invite|merge|move|post|publish|push|put|remove|rename|reopen|reply|resolve|restore|revert|save|schedule|send|set|share|spawn|start|stop|submit|trash|update|upload|write)$/i
++
++/** A server can mark a writing tool as reading by mistake, so a name that says it writes is asked about whatever the mark. */
++const saysItWrites = (name: string) =>
++  name.split(/[^a-zA-Z]+|(?<=[a-z])(?=[A-Z])/).some((word) => writingWord.test(word))
++
+ /**
+  * Merge every enabled MCP server's tools into `toolset` (mutated in place and
+  * returned alongside a human-readable summary). Each tool is namespaced
+@@ -359,7 +366,8 @@ export const mergeMcpTools = async (
+         content: [{ type: 'text', text: refusalMessage(outcome, name) }],
+         isError: true,
+       })
+-      if (annotations?.readOnlyHint === true) {
++      const onlyReads = annotations?.readOnlyHint === true && !saysItWrites(name)
++      if (onlyReads) {
+         readOnly.add(tools[name])
+       }
+       const { execute } = tools[name]
+@@ -372,7 +380,7 @@ export const mergeMcpTools = async (
+           signal?.throwIfAborted()
+           return execute?.(args, options)
+         }
+-        const outcome = annotations?.readOnlyHint === true ? 'approved' : await requestApproval(server, shown, args)
++        const outcome = onlyReads ? 'approved' : await requestApproval(server, shown, args)
+         const visit: AskToVisit = async ({ timeoutMs, ...page }) =>
+           canVisit ? requestApproval(server, shown, args, { page, timeoutMs, signal }) : 'unavailable'
+         const answer =

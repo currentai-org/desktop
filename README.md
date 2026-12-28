@@ -18,8 +18,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
 - It sets itself up. On its first screen you type your work email and sign in, and your models, tools and skills are
   there. Without an organisation, you set it up yourself, as in Thunderbolt.
 - Before a connected tool server runs a tool that changes something, the app shows what it would send and asks you. It
-  believes a server that marks its own tool as read-only, and leaves the question to a server your organisation says asks
-  you itself.
+  believes a server that marks its own tool as read-only, unless the tool's name says it writes, as in `update_page`. It
+  leaves the question to a server your organisation says asks you itself.
 - Before the assistant saves, changes or removes something it remembers about you, or adds or changes a skill, the app shows
   the exact words and asks you.
 - It reads only web pages whose address you typed or a search in that chat returned.
