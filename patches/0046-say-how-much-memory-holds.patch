@@ -1,8 +1,8 @@
 Say how much memory holds before the assistant writes
 
-Asked to keep the minutes of a few meetings for later, the model copied all of them into its memory tool, about 16,000 tokens,
-and the tool refused them: memory holds 6 KiB, and only the refusal said so. The person waited over a minute for nothing. The
-tool's description now names the limit, and says that a long text pasted for later stays in the chat.
+Memory holds 6 KiB, and only the refusal of a save said so. Without the limit in the tool's description, the model can spend
+more than a minute writing out a long text that is then refused. The description now names the limit, and says that a long
+text pasted for later stays in the chat.
 
 Drop this when Thunderbolt's save_memory names the limit itself.
 
