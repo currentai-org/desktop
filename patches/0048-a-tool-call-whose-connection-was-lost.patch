@@ -1,9 +1,9 @@
-A tool call whose connection is lost before its answer ends, and the assistant learns what happened. The MCP transport only
-logs that a streamed reply broke off, and the call in it waits for ever; the app now ends it with the error a plain reply
-gets. A tool that only reads is then sent once more. Any other is never sent again, and the assistant is told that the
-change may have been made. A stream with event ids stays with the transport, which takes such a stream up again by itself.
-Drop the first part when @modelcontextprotocol/sdk ends such a call itself (1.32.3 does not), and the rest when upstream
-sends a reading call again by itself.
+A tool call whose connection is lost before its answer ends, and the assistant learns what happened. The MCP transport
+only logs that a streamed reply broke off, and the call in it waits for ever; the app now ends it with the error a plain
+reply gets. A tool that only reads is then sent once more. Any other is never sent again, and the assistant is told that
+the change may have been made. A stream with event ids is taken up again by the transport, and the call ends when that
+fails. Drop the first part when @modelcontextprotocol/sdk ends such a call itself (1.32.3 does not), and the rest when
+upstream sends a reading call again by itself.
 
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
 index 6f1be99..fccad80 100644
@@ -54,10 +54,10 @@ index 2cc8958..af49c4c 100644
    const transport =
 diff --git a/src/org-setup/lost-connection.test.ts b/src/org-setup/lost-connection.test.ts
 new file mode 100644
-index 0000000..2ad6819
+index 0000000..65f75d7
 --- /dev/null
 +++ b/src/org-setup/lost-connection.test.ts
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,161 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -65,7 +65,8 @@ index 0000000..2ad6819
 +import { createMCPClient } from '@ai-sdk/mcp'
 +import { describe, expect, it } from 'bun:test'
 +import { createMcpTransport } from '@/lib/mcp-transport'
-+import { endLostReply, sendOnceMoreIfLost } from './lost-connection'
++import { getClock } from '@/testing-library'
++import { sendOnceMoreIfLost } from './lost-connection'
 +
 +type Reply = (id: number) => Response | Promise<Response>
 +
@@ -85,9 +86,17 @@ index 0000000..2ad6819
 +const cutReply = () => Object.assign(json({}), { json: () => Promise.reject(lost()) })
 +
 +/** One call through the app's MCP client, to a server that gives these replies to the calls it gets. */
-+const call = async (onlyReads: boolean, ...replies: Reply[]) => {
++const callWith = async (
++  onlyReads: boolean,
++  replies: Reply[],
++  again: (headers: Headers) => Response | Promise<Response>,
++) => {
 +  let calls = 0
 +  const server = async (_url: unknown, init?: RequestInit) => {
++    const headers = new Headers(init?.headers)
++    if (headers.has('last-event-id')) {
++      return again(headers)
++    }
 +    const { id, method, params } = JSON.parse(String(init?.body ?? '{}'))
 +    if (method === 'initialize') {
 +      const { protocolVersion } = params
@@ -108,12 +117,22 @@ index 0000000..2ad6819
 +  })
 +  const { page } = await client.tools()
 +  const send = () => page.execute({}, { toolCallId: 'one', messages: [] })
-+  const said = await sendOnceMoreIfLost(send, onlyReads, async () => {}).then(
++  const ended = sendOnceMoreIfLost(send, onlyReads, async () => {}).then(
 +    (answer) => JSON.stringify(answer),
 +    (error) => String(error),
 +  )
++  // The transport waits a moment before it takes a stream up again.
++  const said = await Promise.race([
++    ended,
++    getClock()
++      .tickAsync(5_000)
++      .then(() => ended),
++  ])
 +  return { calls, said }
 +}
++
++const call = (onlyReads: boolean, ...replies: Reply[]) =>
++  callWith(onlyReads, replies, () => new Response(null, { status: 405 }))
 +
 +const losses: [string, Reply][] = [
 +  ['before any reply', () => Promise.reject(lost())],
@@ -167,22 +186,45 @@ index 0000000..2ad6819
 +    },
 +  )
 +
-+  it('leaves a stream with event ids to the transport, which takes it up again by itself', async () => {
-+    const init = { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call' }) }
-+    const read = async (breaks: boolean, text: string) =>
-+      (await endLostReply(async () => cutStream(breaks, text))('https://tools.example.com/mcp', init)).text()
++  describe('in a stream with event ids', () => {
++    const begun = 'id: 7\nretry: 1\ndata: \n\n'
++    const ways: [string, () => Response | Promise<Response>][] = [
++      ['nothing answers', () => Promise.reject(lost())],
++      ['the server refuses', () => new Response(null, { status: 405 })],
++      ['the stream ends again', () => cutStream(false)],
++    ]
 +
-+    expect(await read(false, 'id: 7\ndata: \n\n')).toBe('id: 7\ndata: \n\n')
-+    await expect(read(true, 'id: 7\ndata: \n\n')).rejects.toThrow()
-+    expect(await read(true, ': an id: 7\n\n')).toContain('Failed to fetch')
++    it.each([true, false])('is taken up again from the last event, and sent once (breaks: %p)', async (breaks) => {
++      let id = 0
++      const first: Reply = (asked) => {
++        id = asked
++        return cutStream(breaks, begun)
++      }
++      const asked: (string | null)[] = []
++      const { calls, said } = await callWith(false, [first], (headers) => {
++        asked.push(headers.get('last-event-id'))
++        const result = { content: [{ type: 'text', text: 'Written.' }] }
++        return cutStream(false, `data: ${JSON.stringify({ jsonrpc: '2.0', id, result })}\n\n`)
++      })
++
++      expect(said).toContain('Written.')
++      expect({ calls, asked }).toEqual({ calls: 1, asked: ['7'] })
++    })
++
++    it.each(ways)('ends when it can not be taken up again: %s', async (_way, again) => {
++      const { calls, said } = await callWith(false, [() => cutStream(true, begun)], again)
++
++      expect(said).toContain('The change may have been made.')
++      expect(calls).toBe(1)
++    })
 +  })
 +})
 diff --git a/src/org-setup/lost-connection.ts b/src/org-setup/lost-connection.ts
 new file mode 100644
-index 0000000..a5dd887
+index 0000000..dd0a28f
 --- /dev/null
 +++ b/src/org-setup/lost-connection.ts
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,109 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -207,39 +249,56 @@ index 0000000..a5dd887
 +/**
 + * The MCP transport only logs that a streamed reply broke off or ended, and the call in it waits for ever. This ends such
 + * a stream with an error for that call. A call that had its answer is over by then, so the client drops the error. A
-+ * stream whose events have ids is left alone: the transport takes it up again by itself.
++ * stream whose events have ids is taken up again by the transport, and the call ends when that fails.
 + */
-+export const endLostReply =
-+  (send: FetchLike): FetchLike =>
-+  async (url, init) => {
-+    const response = await send(url, init)
-+    const id = requestId(init?.body)
++export const endLostReply = (send: FetchLike): FetchLike => {
++  /** The call that each last event belongs to, for a stream to be taken up again. */
++  const resumable = new Map<string, unknown>()
++  return async (url, init) => {
++    const lastEvent = new Headers(init?.headers).get('last-event-id') ?? ''
++    const resumed = resumable.get(lastEvent)
++    const id = resumed ?? requestId(init?.body)
++    const lost = `\n\ndata: ${JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: lostMessage } })}\n\n`
++    const response = await send(url, init).catch((error) => {
++      if (resumed === undefined || init?.signal?.aborted) {
++        throw error
++      }
++    })
++    resumable.delete(lastEvent)
++    if (!response || (resumed !== undefined && !response.ok)) {
++      return new Response(lost, { headers: { 'content-type': 'text/event-stream' } })
++    }
 +    if (id === undefined || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
 +      return response
 +    }
 +    const reader = response.body.getReader()
 +    const decoder = new TextDecoder()
-+    const lost = { jsonrpc: '2.0', id, error: { code: -32000, message: lostMessage } }
 +    let line = ''
-+    let canResume = false
++    let event = ''
 +    const body = new ReadableStream<Uint8Array>({
 +      pull: async (controller) => {
 +        const { done, value } = await reader.read().catch((error) => {
-+          if (canResume || init?.signal?.aborted) {
++          if (init?.signal?.aborted) {
 +            throw error
 +          }
 +          return { done: true, value: undefined }
 +        })
 +        if (value) {
 +          const lines = (line + decoder.decode(value, { stream: true })).split(/[\r\n]/)
-+          canResume ||= lines.some((text) => text.startsWith('id:'))
-+          line = lines[lines.length - 1].slice(0, 3)
++          line = lines.pop() ?? ''
++          event =
++            lines
++              .findLast((text) => text.startsWith('id:'))
++              ?.slice(3)
++              .trim() ?? event
 +          controller.enqueue(value)
 +        }
 +        if (done) {
-+          if (!canResume) {
-+            controller.enqueue(new TextEncoder().encode(`\n\ndata: ${JSON.stringify(lost)}\n\n`))
++          if (event) {
++            resumable.set(event, id)
 +          }
++          // An event with an id makes the transport take the stream up again from there.
++          controller.enqueue(new TextEncoder().encode(event ? `\n\nid: ${event}\ndata: \n\n` : lost))
 +          controller.close()
 +        }
 +      },
@@ -247,6 +306,7 @@ index 0000000..a5dd887
 +    })
 +    return new Response(body, response)
 +  }
++}
 +
 +/**
 + * Send a call to a tool server. One that only reads is sent once more when the connection is lost before its answer. Any
