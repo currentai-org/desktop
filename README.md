@@ -155,6 +155,10 @@ and opens an issue. It also tries the patches and their tests on Thunderbolt's m
 all: one bad entry in `latest.json` stops updates for everybody. A pull request also builds the macOS app and opens it. That
 build is kept with the run for a week and only for trying: no release holds it. Neither is signed with a certificate.
 
+**Trial builds.** A pull request compiles for speed and reuses the dependencies that main's last build compiled, so don't
+judge the app's size or speed by its files. Their version says `-trial`. A build to publish starts from nothing, and stops if
+it finds anything compiled or downloaded earlier.
+
 **Offering a build.** Installed apps are offered only the release marked **Latest**. After trying a prerelease, mark it:
 
 ```bash

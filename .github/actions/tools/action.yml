@@ -1,0 +1,54 @@
+name: Tools for a build
+description: >
+  Node and bun. A trial build, which nobody is offered, also gets the dependencies an earlier trial build compiled, and
+  compiles for speed. A build to publish gets neither: it starts from nothing.
+inputs:
+  trial:
+    description: "'true' for a trial build"
+    required: true
+  keep:
+    description: "'true' to keep what this trial build compiled for later ones"
+    default: 'false'
+outputs:
+  kept:
+    description: "'true' when everything was there already, so there is nothing new to keep"
+    value: ${{ steps.crates.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 'lts/*'
+        package-manager-cache: false
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      with:
+        bun-version: 1.4.4
+        no-cache: ${{ inputs.trial != 'true' }}
+    - name: A build to publish starts from nothing
+      if: inputs.trial != 'true'
+      shell: bash
+      run: |
+        for d in src/src-tauri/target src/node_modules ~/.cargo/registry/cache ~/.bun/install/cache; do
+          if [ -e "$d" ]; then echo "::error::$d is there before the build"; exit 1; fi
+        done
+    - name: Compile for speed, not for size
+      if: inputs.trial == 'true'
+      shell: bash
+      run: |
+        printf 'CARGO_PROFILE_RELEASE_%s\n' LTO=off CODEGEN_UNITS=16 >> "$GITHUB_ENV"
+        # Upstream's wrapper is a shell script. Windows can't start it, and the next step would then keep nothing.
+        echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+    # Reads what main kept. A pull request keeps nothing: GitHub would let only that same pull request read it.
+    - id: crates
+      if: inputs.trial == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: src/src-tauri
+        shared-key: trial-${{ hashFiles('build.sh') }}
+        cache-bin: false
+        save-if: ${{ inputs.keep == 'true' }}
+    - name: What main kept is not empty
+      if: inputs.keep == 'true' && steps.crates.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        [ -d src/src-tauri/target/release/deps ] || { echo "::error::the kept dependencies are empty: delete that cache"; exit 1; }
