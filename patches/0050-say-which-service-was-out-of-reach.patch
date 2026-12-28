@@ -1,0 +1,433 @@
+Say which service an answer was written without
+
+A connected service that can't be reached is left out of a question, and only the app's log said so. The answer read like
+any other, and the model answered as if the service had never been connected. A line under the answer now names every
+service that was left out, and the model is told that it hasn't looked there. A service that waits for a sign-in keeps
+its own notice, and one that answers in time shows nothing.
+
+Drop this when Thunderbolt shows in the chat that a connected server's tools were missing from an answer.
+
+diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
+index 7d8b238..d412347 100644
+--- a/src/acp/built-in-adapter.ts
++++ b/src/acp/built-in-adapter.ts
+@@ -951,6 +951,9 @@ const fetchViaHarness = async (
+           if (config.sourceCollector.length > 0) {
+             messageMetadata.sources = [...config.sourceCollector]
+           }
++          if (config.outOfReach?.length) {
++            messageMetadata.outOfReach = config.outOfReach
++          }
+           return messageMetadata
+         },
+       },
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index 01a68c8..a1b3b55 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -591,6 +591,25 @@ describe('mergeMcpTools', () => {
+     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('skipping its tools for this send'), second)
+   })
+ 
++  it('names every connected server that was left out, and none that only waits for a sign-in or answers late', async () => {
++    const down = named('notion', async () => {
++      throw closedError()
++    })
++    const refused = named('drive', async () => {
++      throw Object.assign(new Error('no'), { status: 401 })
++    })
++    const slow = named('github', () => new Promise((resolve) => setTimeout(() => resolve({ beta: tool('b') }), 60)))
++    const { client: _, ...linear } = named('linear', async () => ({}))
++    const stuck = { ...linear, client: null, connecting: new Promise<null>(() => {}) }
++
++    const merging = mergeMcpTools({}, [down, refused, slow, stuck], async () => null, { reconnectTimeoutMs: 20 })
++    await getClock().tickAsync(60)
++    const result = await merging
++
++    expect(result.outOfReach).toEqual(['notion', 'linear'])
++    expect(result.summary).toBe('- github: github_beta')
++  })
++
+   it('propagates a programming error thrown by the retried discovery', async () => {
+     const boom = new Error('boom — capability missing')
+     const dropped = named('render', async () => {
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index fccad80..4ad0a54 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -113,6 +113,7 @@ import {
+ import type { MCPClient, NamedMCPClient, ReconnectClient } from '@/lib/mcp-provider'
+ import { getDialedMcpClients, getMcpClientEndpoint } from '@/lib/mcp-client-identity'
+ import { isMcpDiscoveryError } from '@/lib/mcp-errors'
++import { needsSignIn } from '@/lib/mcp-unauthorized-error'
+ import { withTimeout } from '@/lib/timeout'
+ import { smoothStreamWordDelayMs } from '@/chats/chat-throttle'
+ import type { SkillDefinition } from '@shared/agent-core/skills'
+@@ -287,6 +288,8 @@ export const mergeMcpTools = async (
+   toolset: Record<string, Tool>
+   summary?: string
+   mcpTools: UIMessageMetadata['mcpTools']
++  /** The servers whose tools are missing because they couldn't be reached, by the name the person knows. */
++  outOfReach: string[]
+   connectionToolNames: ReadonlySet<string>
+   memoryTools: Record<string, MemoryProviderTarget>
+ }> => {
+@@ -296,8 +299,13 @@ export const mergeMcpTools = async (
+   const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
+   const readOnly = new WeakSet<Tool>()
+   const memoryTools: Record<string, MemoryProviderTarget> = {}
+-  type DiscoveredTools = { url: string; tools: Record<string, Tool> }
++  type DiscoveredTools = { url: string; tools: Record<string, Tool>; isOutOfReach?: boolean }
+   const emptyDiscovery = (url: string): DiscoveredTools => ({ url, tools: {} })
++  /** Left out of this turn. A server that only waits for a sign-in was reached. */
++  const leftOut = (url: string, error?: unknown): DiscoveredTools => ({
++    ...emptyDiscovery(url),
++    isOutOfReach: !needsSignIn(error),
++  })
+ 
+   /** Prefix and merge one server's tools, recording each into `mcpTools` and
+    *  returning the names added. */
+@@ -422,7 +430,7 @@ export const mergeMcpTools = async (
+     }
+     if (!fresh) {
+       console.warn(`MCP server "${entry.name}" did not connect; skipping its tools for this send`)
+-      return emptyDiscovery(entry.url)
++      return leftOut(entry.url)
+     }
+     try {
+       return await discoverClient(entry, fresh)
+@@ -434,7 +442,7 @@ export const mergeMcpTools = async (
+         `MCP tool discovery failed for "${entry.name}" after reconnect; skipping its tools for this send`,
+         err,
+       )
+-      return emptyDiscovery(getMcpClientEndpoint(fresh) ?? entry.url)
++      return leftOut(getMcpClientEndpoint(fresh) ?? entry.url, err)
+     }
+   }
+ 
+@@ -446,7 +454,7 @@ export const mergeMcpTools = async (
+       discoverOnConnect(entry, connecting),
+       reconnectTimeoutMs,
+       `MCP connect and discovery for ${entry.name}`,
+-    )) ?? emptyDiscovery(entry.url)
++    )) ?? leftOut(entry.url)
+ 
+   const discover = async (entry: NamedMCPClient) => {
+     if (!(await canDiscover(entry))) {
+@@ -465,7 +473,8 @@ export const mergeMcpTools = async (
+         return emptyDiscovery(entry.url)
+       }
+       console.warn(`MCP tool discovery failed for "${entry.name}"; reconnecting and retrying once`, err)
+-      return discoverAfterConnect(entry, reconnectClient(entry.client, err))
++      const again = await discoverAfterConnect(entry, reconnectClient(entry.client, err))
++      return again.isOutOfReach ? leftOut(entry.url, err) : again
+     }
+   }
+ 
+@@ -486,11 +495,13 @@ export const mergeMcpTools = async (
+     }
+   }
+ 
++  const outOfReach = servers.filter((_, i) => discovered[i].isOutOfReach).map(({ entry }) => entry.name)
+   const connectionToolNames = new Set(Object.keys(mcpTools).filter((name) => !memoryTools[name]))
+   return {
+     toolset,
+     summary: mcpServerEntries.length > 0 ? mcpServerEntries.join('\n') : undefined,
+     mcpTools: Object.keys(mcpTools).length > 0 ? mcpTools : undefined,
++    outOfReach,
+     connectionToolNames,
+     memoryTools,
+   }
+@@ -756,6 +767,7 @@ export type PreparedAiRequestConfig = {
+   readonly toolset: Record<string, Tool>
+   readonly skills: readonly RequestSkillDefinition[]
+   readonly mcpToolsMetadata: UIMessageMetadata['mcpTools']
++  readonly outOfReach?: string[]
+   /** MCP connection tools: registered in `toolset` but inactive until `load_tools` loads them. */
+   readonly connectionToolNames: ReadonlySet<string>
+   readonly stableSystemPrompt: string
+@@ -1001,6 +1013,7 @@ export const prepareAiRequestConfig = async ({
+         toolset: appToolset,
+         summary: undefined,
+         mcpTools: undefined,
++        outOfReach: [],
+         connectionToolNames: new Set<string>(),
+         memoryTools: {},
+       }
+@@ -1083,6 +1096,7 @@ export const prepareAiRequestConfig = async ({
+     integrationStatus: integrationStatuses.length > 0 ? integrationStatuses.join(', ') : 'READY',
+     availableToolNames: Object.keys(merged.toolset),
+     mcpServersSummary: merged.summary,
++    outOfReach: merged.outOfReach.map(sanitizeToolPrefix),
+     skills: selectPromptSkillDefinitions(storedSkills, supportsTools, loadsSkillsByTool),
+     supportsTools: loadsSkillsByTool,
+     // The resolved locale rather than a `language` settings read: it is synchronous, so
+@@ -1099,6 +1113,7 @@ export const prepareAiRequestConfig = async ({
+     toolset: merged.toolset,
+     skills,
+     mcpToolsMetadata: merged.mcpTools,
++    outOfReach: merged.outOfReach,
+     connectionToolNames: merged.connectionToolNames,
+     stableSystemPrompt: prompt.stablePrompt,
+     // The note rides the volatile prompt rather than a separate field so every
+@@ -1183,6 +1198,7 @@ export const aiFetchStreamingResponse = async ({
+     toolset,
+     skills,
+     mcpToolsMetadata,
++    outOfReach,
+     connectionToolNames,
+     stableSystemPrompt,
+     volatileSystemPrompt,
+@@ -1432,6 +1448,7 @@ export const aiFetchStreamingResponse = async ({
+             sourceCollector,
+             mcpToolsMetadata,
+             embeddedSurface ?? undefined,
++            outOfReach,
+           )
+ 
+           // If this is not the last possible attempt, we need to check for empty response
+diff --git a/src/ai/message-metadata.ts b/src/ai/message-metadata.ts
+index f3d7e57..edef0ba 100644
+--- a/src/ai/message-metadata.ts
++++ b/src/ai/message-metadata.ts
+@@ -33,6 +33,7 @@ export const createMessageMetadata = (
+   sourceCollector?: SourceMetadata[],
+   mcpTools?: UIMessageMetadata['mcpTools'],
+   embeddedSurface?: UIMessageMetadata['embeddedSurface'],
++  outOfReach?: string[],
+ ) => {
+   const startTimes = new Map<string, number>()
+   const reasoningStack: string[] = []
+@@ -44,7 +45,7 @@ export const createMessageMetadata = (
+   return ({ part }: { part: StreamPart }): UIMessageMetadata => {
+     switch (part.type) {
+       case 'finish-step':
+-        return { modelId, usage: part.usage, ...getSourcesMetadata() }
++        return { modelId, usage: part.usage, ...getSourcesMetadata(), ...(outOfReach?.length ? { outOfReach } : {}) }
+ 
+       case 'tool-call': {
+         const id = part.toolCallId ?? part.id ?? 'unknown'
+diff --git a/src/ai/prompt.ts b/src/ai/prompt.ts
+index d0b3313..8358661 100644
+--- a/src/ai/prompt.ts
++++ b/src/ai/prompt.ts
+@@ -48,6 +48,8 @@ export type PromptParams = {
+   selectedMemoryToolNames?: readonly string[]
+   /** Connected MCP servers' tool names, one `- <prefix>: <tool>, …` line per server */
+   mcpServersSummary?: string
++  /** Connected MCP servers that couldn't be reached for this message, so their tools are missing. */
++  outOfReach?: readonly string[]
+   /**
+    * The operator's app name on a rebranded deployment. The assistant then speaks as that product, and the
+    * `# Thunderbolt` section, which sends users to Thunderbolt's docs, is left out.
+@@ -112,6 +114,7 @@ export const createPromptParts = (
+     availableToolNames,
+     selectedMemoryToolNames = [],
+     mcpServersSummary,
++    outOfReach = [],
+     operatorAppName,
+     skills = [],
+     supportsTools = true,
+@@ -192,6 +195,7 @@ Widget components are \`<widget:…>\` tags you write inline in your reply; load
+ Don't mention tool names unless asked.
+ ${toolsOverride ? `\n${toolsOverride}` : ''}
+ ${mcpServersSummary ? `\n## Connected MCP Servers\nTools from these external services must be loaded before use (tool names prefixed by server name):\n${mcpServersSummary}\nWhen the user asks about one of these services, call \`${loadToolsToolName}\` with the exact names you need unless an earlier \`load_tools\` call in this chat already loaded them, then call them. Loaded tools stay available for the rest of the chat.` : ''}
++${outOfReach.length > 0 ? `\n## Services Out of Reach\nThe user has connected these services, but they could not be reached for this message, so you have none of their tools: ${outOfReach.join(', ')}. When the answer depends on one of them, say that it could not be reached just now and that the user can ask again later. You have not looked there, so never say that something was not found or does not exist there.` : ''}
+ ${skillDisclosure ? `\n${skillDisclosure}` : ''}
+ 
+ ## Link Previews
+diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
+index 49b89c3..441a720 100644
+--- a/src/components/chat/chat-ui.tsx
++++ b/src/components/chat/chat-ui.tsx
+@@ -23,6 +23,7 @@ import { AppLogo } from '../app-logo'
+ import { getGreeting } from './chat-ui-greeting'
+ import { useLingui } from '@lingui/react/macro'
+ import { ChatContentReady } from './chat-content-ready'
++import { OutOfReach } from '@/org-setup/out-of-reach'
+ import { ModelsSignInAgain, ServerSignIn } from '@/org-setup/sign-in-again'
+ import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
+ 
+@@ -227,6 +228,7 @@ export default function ChatUI() {
+             <div className="w-full max-w-[696px] min-w-[268px]">
+               <PermissionDialogHost />
+               <ServerSignIn />
++              <OutOfReach />
+               <ModelsSignInAgain />
+               {/* The head of the queue is on screen; the rest wait their turn. */}
+               {skillDeleteQueue[0] && (
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index 74e863c..e7efc0f 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode
+ import { useDatabase, useHttpClient } from '@/contexts'
+ import { sharedSignIn } from '@/org-setup/shared-sign-in'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+-import { isUnauthorizedError } from './mcp-unauthorized-error'
++import { isUnauthorizedError, needsSignIn } from './mcp-unauthorized-error'
+ import { withDeadline } from './timeout'
+ import type { MCPTransportType } from './mcp-transport'
+ import { bindMcpClientEndpoint } from './mcp-client-identity'
+@@ -482,10 +482,10 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+   // sign-in is left alone: only the person can give it one.
+   const getClientsForSend = (): NamedMCPClient[] => {
+     serversRef.current
+-      .filter(({ id, enabled, isConnected, error }) => {
+-        const signInNeeded = isUnauthorizedError(error) || error?.name === 'McpOAuthNeedsReauthError'
+-        return enabled && !isConnected && error && !signInNeeded && !connectsInFlight.current.has(id)
+-      })
++      .filter(
++        ({ id, enabled, isConnected, error }) =>
++          enabled && !isConnected && error && !needsSignIn(error) && !connectsInFlight.current.has(id),
++      )
+       .forEach(({ id }) => void reconnectServer(id))
+     return getEnabledClients()
+   }
+diff --git a/src/lib/mcp-unauthorized-error.ts b/src/lib/mcp-unauthorized-error.ts
+index 02908e3..402ef9b 100644
+--- a/src/lib/mcp-unauthorized-error.ts
++++ b/src/lib/mcp-unauthorized-error.ts
+@@ -38,3 +38,7 @@ export const isUnauthorizedError = (err: unknown): boolean => {
+     (/\bHTTP 401\b|\b401 Unauthorized\b/i.test(message) || /"error"\s*:\s*"invalid_token"/i.test(message))
+   )
+ }
++
++/** Whether only the person can help: they never signed in to the server, or their sign-in has ended. */
++export const needsSignIn = (error: unknown): boolean =>
++  isUnauthorizedError(error) || (error instanceof Error && error.name === 'McpOAuthNeedsReauthError')
+diff --git a/src/org-setup/out-of-reach.test.tsx b/src/org-setup/out-of-reach.test.tsx
+new file mode 100644
+index 0000000..1b69059
+--- /dev/null
++++ b/src/org-setup/out-of-reach.test.tsx
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Chat } from '@ai-sdk/react'
++import { act, cleanup, render, screen } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
++import type { ReactNode } from 'react'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { MCPProvider, useMCP } from '@/lib/mcp-provider'
++import { createTestProvider } from '@/test-utils/test-provider'
++import type { ThunderboltUIMessage } from '@/types'
++import { OutOfReach } from './out-of-reach'
++
++/** The line under an answer with this text that was written without these services, while the app gets this error. */
++const show = async (outOfReach: string[] | undefined, text = 'Done.', error?: Error) => {
++  spyOn(console, 'warn').mockImplementation(() => {})
++  spyOn(console, 'error').mockImplementation(() => {})
++  const messages: ThunderboltUIMessage[] = [
++    { id: 'q', role: 'user', parts: [{ type: 'text', text: 'Any open tickets?' }] },
++    { id: 'a', role: 'assistant', parts: [{ type: 'text', text }], metadata: { outOfReach } },
++  ]
++  const chat = new Chat<ThunderboltUIMessage>({ messages })
++  const Outer = createTestProvider()
++  const wrapper = ({ children }: { children: ReactNode }) => (
++    <Outer>
++      <MCPProvider createClient={() => Promise.reject(error)}>{children}</MCPProvider>
++    </Outer>
++  )
++  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
++  const Seen = () => {
++    seen.mcp = useMCP()
++    return <OutOfReach useSession={(() => ({ chatInstance: chat })) as never} />
++  }
++  render(<Seen />, { wrapper })
++  if (error) {
++    const linear = { id: 'linear', name: 'linear', url: 'https://linear.example.org/mcp', type: 'http', enabled: true }
++    await act(() => seen.mcp!.addServer(linear as never))
++  }
++  return screen.queryByRole('status')?.textContent ?? null
++}
++
++describe('an answer written without a connected service', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(cleanup)
++
++  it('names the service, or all of them in one line', async () => {
++    expect(await show(['linear'])).toBe('Linear could not be reached, so this answer was written without it.')
++    cleanup()
++    expect(await show(['linear', 'notion'])).toBe(
++      'Linear and notion could not be reached, so this answer was written without them.',
++    )
++  })
++
++  it('says nothing when nothing was left out, or when there is no answer', async () => {
++    expect(await show(undefined)).toBeNull()
++    cleanup()
++    expect(await show(['linear'], '')).toBeNull()
++  })
++
++  it('leaves a service that waits for a sign-in to its own notice, and names one that is down', async () => {
++    expect(await show(['linear'], 'Done.', Object.assign(new Error('no'), { status: 401 }))).toBeNull()
++    cleanup()
++    expect(await show(['linear'], 'Done.', new Error('Load failed'))).toContain('Linear could not be reached')
++  })
++})
+diff --git a/src/org-setup/out-of-reach.tsx b/src/org-setup/out-of-reach.tsx
+new file mode 100644
+index 0000000..db1335f
+--- /dev/null
++++ b/src/org-setup/out-of-reach.tsx
+@@ -0,0 +1,43 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { useChat } from '@ai-sdk/react'
++import { Trans } from '@lingui/react/macro'
++import { Unplug } from 'lucide-react'
++import { useCurrentChatSession } from '@/chats/chat-store'
++import { useFormatters } from '@/i18n/use-formatters'
++import { useMCP } from '@/lib/mcp-provider'
++import { needsSignIn } from '@/lib/mcp-unauthorized-error'
++
++/**
++ * Says which connected services the last answer was written without. The app can't know whether the answer needed them.
++ * A service that waits for a sign-in has a notice of its own.
++ */
++export const OutOfReach = ({ useSession = useCurrentChatSession }: { useSession?: typeof useCurrentChatSession }) => {
++  const { chatInstance } = useSession()
++  const { messages, status } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
++  const { servers } = useMCP()
++  const { list } = useFormatters()
++  const answer = messages.at(-1)
++  const names = (answer?.metadata?.outOfReach ?? []).filter(
++    (name) => !servers.some((server) => server.name === name && needsSignIn(server.error)),
++  )
++  if (status !== 'ready' || names.length === 0 || !answer?.parts.some((part) => part.type === 'text' && part.text)) {
++    return null
++  }
++  const [first, ...rest] = list(names)
++  const services = first.toLocaleUpperCase() + rest.join('')
++  return (
++    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
++      <Unplug className="size-[var(--icon-size-sm)] shrink-0" />
++      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">
++        {names.length === 1 ? (
++          <Trans>{services} could not be reached, so this answer was written without it.</Trans>
++        ) : (
++          <Trans>{services} could not be reached, so this answer was written without them.</Trans>
++        )}
++      </p>
++    </div>
++  )
++}
+diff --git a/src/types.ts b/src/types.ts
+index bf9140b..d9b4e8d 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -218,6 +218,8 @@ export type UIMessageMetadata = {
+    * name + generic icon + no server badge).
+    */
+   mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean }>
++  /** The connected MCP servers that couldn't be reached for this answer, by name. */
++  outOfReach?: string[]
+   /**
+    * Which embedded surface this turn's `get_app_context` read. A Mini App and an
+    * artifact answer under that one tool name, so this is how a later send can
