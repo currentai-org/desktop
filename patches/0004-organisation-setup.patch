@@ -646,13 +646,13 @@ index 0000000..0d4154f
 +  signal: AbortSignal,
 +  deps = { connect: connectOtari, searchStatus: loadOtariSearchStatus },
 +) => {
-+  const { inference } = getOtariEndpoints(org.origin)
++  const { api } = getOtariEndpoints(org.origin)
 +  const attempt = await getProviderConnectionAttempt(db, 'otari')
 +  const key = await deps.connect(org.origin, signal)
 +  const connectionId = await saveProviderConnection(db, {
 +    provider: 'otari',
 +    name: 'Otari',
-+    url: inference,
++    url: api,
 +    authMethod: 'oauth',
 +    credentials: { access_token: key },
 +    attempt,
@@ -663,7 +663,7 @@ index 0000000..0d4154f
 +  await updateSettings(db, { selected_model: selected }, { signal })
 +  useSearchProviderStore
 +    .getState()
-+    .configureProviderSearch(connectionId, await deps.searchStatus(inference, key, signal))
++    .configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
 +  setJoined({ ...org, settings: {} })
 +}
 +
