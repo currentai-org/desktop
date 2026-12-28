@@ -5,13 +5,14 @@ that a server is there, and the person can't. The organisation's file can now gi
 of a question. It stands after the pinned skills while the server offers this person a tool, and pressing it types that
 start and sends nothing.
 
-The tools are listed again for each new chat. Until the list is there, or when it is empty or can't be read, there is no
-chip. Only the built-in agent has these tools, so other agents show none.
+The tools are listed again for each new chat and each new connection, so the chip appears once a person has signed in.
+Until the list is there, or when it is empty or can't be read, there is no chip. Only the built-in agent has these
+tools, so other agents show none.
 
 Drop this when Thunderbolt shows the prompts or the skills that a connected tool server offers.
 
 diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
-index 3e950ab..869565b 100644
+index 3e950ab..1875285 100644
 --- a/src/components/chat/chat-prompt-input.tsx
 +++ b/src/components/chat/chat-prompt-input.tsx
 @@ -45,6 +45,7 @@ import {
@@ -22,14 +23,16 @@ index 3e950ab..869565b 100644
  import { useChat as useChat_default } from '@ai-sdk/react'
  import type { MessageDescriptor } from '@lingui/core'
  import { msg } from '@lingui/core/macro'
-@@ -1118,7 +1119,10 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -1118,7 +1119,12 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
                    onAddToChat={handleAddChipFromBar}
                    onAddInstruction={insertInstructionText}
                    canInsertSkill={(skillId) => librarySkillIds.has(skillId)}
 -                />
 +                >
 +                  {/* Only the built-in agent has the organisation's tools. */}
-+                  {isBuiltInAgent(selectedAgent) && <ServiceChips onPress={insertInstructionText} />}
++                  {isBuiltInAgent(selectedAgent) && (
++                    <ServiceChips chatId={chatThreadId} onPress={insertInstructionText} />
++                  )}
 +                </ChatSkillsBar>
                </div>
              )}
@@ -139,10 +142,10 @@ index 0700eff..0763a33 100644
      .default([]),
 diff --git a/src/org-setup/service-chips.test.tsx b/src/org-setup/service-chips.test.tsx
 new file mode 100644
-index 0000000..dbce7fc
+index 0000000..fa3c6dd
 --- /dev/null
 +++ b/src/org-setup/service-chips.test.tsx
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,146 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -150,18 +153,32 @@ index 0000000..dbce7fc
 +import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 +import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
 +import type { ReactNode } from 'react'
++import { BrowserRouter } from 'react-router'
++import { useConfigStore } from '@/api/config-store'
++import { ChatPromptInput } from '@/components/chat/chat-prompt-input'
++import { CreateItemProvider } from '@/components/create-item/context'
++import { SidebarProvider } from '@/components/ui/sidebar'
++import { ContentViewProvider } from '@/content-view/context'
 +import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
 +import { MCPProvider, useMCP, type MCPClient } from '@/lib/mcp-provider'
++import {
++  createMockChatInstance,
++  createMockChatThread,
++  createMockModel,
++  createMockUseChat,
++  hydrateStore,
++  resetStore,
++} from '@/test-utils/chat-store-mocks'
 +import { createTestProvider } from '@/test-utils/test-provider'
 +import { getClock } from '@/testing-library'
-+import { ServiceChips } from './service-chips'
 +
 +const url = 'https://helper.example.org/mcp'
 +const chip = { label: 'Ask Helper', text: 'Ask Helper about our site: ' }
 +const settle = () => act(async () => void (await getClock().runAllAsync()))
 +type Listing = () => Promise<{ tools: object[] }>
++const useIsMobile = () => ({ isMobile: false })
 +
-+/** A new chat in the app of someone whose organisation has this service, connected to it in this way. */
++/** The app's message box in a new chat, for someone whose organisation has this service, connected to it in this way. */
 +const show = async (connects: Error | Listing, service: object = { chip }) => {
 +  spyOn(console, 'error').mockImplementation(() => {})
 +  spyOn(console, 'warn').mockImplementation(() => {})
@@ -175,41 +192,72 @@ index 0000000..dbce7fc
 +  const Outer = createTestProvider()
 +  const wrapper = ({ children }: { children: ReactNode }) => (
 +    <Outer>
-+      <MCPProvider createClient={createClient}>{children}</MCPProvider>
++      <BrowserRouter>
++        <SidebarProvider>
++          <ContentViewProvider>
++            <CreateItemProvider>
++              <MCPProvider createClient={createClient}>{children}</MCPProvider>
++            </CreateItemProvider>
++          </ContentViewProvider>
++        </SidebarProvider>
++      </BrowserRouter>
 +    </Outer>
 +  )
-+  const onPress = mock((_: string) => {})
++  const chatInstance = createMockChatInstance([], 'ready')
++  const useChat = createMockUseChat(chatInstance)
++  const open = (id: string) =>
++    hydrateStore({
++      chatInstance,
++      chatThread: createMockChatThread({ id }),
++      id,
++      mcpClients: [],
++      models: [createMockModel()],
++      selectedModel: createMockModel(),
++      triggerData: null,
++    })
 +  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
-+  const Seen = ({ chat }: { chat: number }) => {
++  const App = () => {
 +    seen.mcp = useMCP()
-+    return <ServiceChips key={chat} onPress={onPress} />
++    return <ChatPromptInput useChat={useChat} useIsMobile={useIsMobile} />
 +  }
-+  const { rerender } = render(<Seen chat={1} />, { wrapper })
++  useConfigStore.setState({ config: {}, configLoaded: true })
++  open('chat-1')
++  render(<App />, { wrapper })
 +  await act(async () => {
 +    await seen.mcp!.addServer({ id: 'org-setup-helper', name: 'helper', url, type: 'http', enabled: true })
 +  })
 +  await settle()
-+  const newChat = async () => {
-+    rerender(<Seen chat={2} />)
-+    await settle()
++  return {
++    newChat: async () => {
++      act(() => open('chat-2'))
++      await settle()
++    },
++    signIn: async () => {
++      await act(async () => void (await seen.mcp!.redialServer('org-setup-helper')))
++      await settle()
++    },
 +  }
-+  return { newChat, onPress }
 +}
 +const button = () => screen.queryByRole('button', { name: 'Ask Helper' })
++const shown = () => button() !== null
 +
 +describe('a chip for a service of the organisation', () => {
++  const config = useConfigStore.getState()
 +  beforeAll(setupTestDatabase)
 +  afterAll(teardownTestDatabase)
 +  afterEach(() => {
 +    cleanup()
 +    localStorage.clear()
++    resetStore()
++    useConfigStore.setState(config)
 +    mock.restore()
 +  })
 +
-+  it('shows while the service offers a tool, and one press gives the start of a question', async () => {
-+    const { onPress } = await show(async () => ({ tools: [{ name: 'ask' }] }))
++  it('shows while the service offers a tool, and one press types the start of a question', async () => {
++    await show(async () => ({ tools: [{ name: 'ask' }] }))
 +    fireEvent.click(button()!)
-+    expect(onPress.mock.calls).toEqual([[chip.text]])
++    await settle()
++    expect(screen.getByRole('textbox').textContent).toBe(chip.text)
 +  })
 +
 +  it.each<[string, Error | Listing, object]>([
@@ -220,24 +268,36 @@ index 0000000..dbce7fc
 +    ['the organisation gave it no chip', async () => ({ tools: [{ name: 'ask' }] }), {}],
 +  ])('is missing when %s', async (_, connects, service) => {
 +    await show(connects, service)
-+    expect(button()).toBeNull()
++    expect(shown()).toBe(false)
 +  })
 +
 +  it('is decided again in each new chat', async () => {
 +    const tools: object[] = [{ name: 'ask' }]
 +    const { newChat } = await show(async () => ({ tools: [...tools] }))
-+    expect(button()).not.toBeNull()
++    expect(shown()).toBe(true)
 +    tools.pop()
 +    await newChat()
-+    expect(button()).toBeNull()
++    expect(shown()).toBe(false)
++  })
++
++  it.each<[string, Listing]>([
++    ['no tool', async () => ({ tools: [] })],
++    ['an error', () => Promise.reject(new Error('down'))],
++  ])('shows in the same chat once the person signs in, after %s', async (_, before) => {
++    const listing = { now: before }
++    const { signIn } = await show(() => listing.now())
++    expect(shown()).toBe(false)
++    listing.now = async () => ({ tools: [{ name: 'ask' }] })
++    await signIn()
++    expect(shown()).toBe(true)
 +  })
 +})
 diff --git a/src/org-setup/service-chips.tsx b/src/org-setup/service-chips.tsx
 new file mode 100644
-index 0000000..3ec73f5
+index 0000000..23a83c9
 --- /dev/null
 +++ b/src/org-setup/service-chips.tsx
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,58 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -251,18 +311,28 @@ index 0000000..3ec73f5
 +import { getJoined, type Members } from './org-setup'
 +
 +type Service = Members['mcpServers'][number]
-+type OnPress = (text: string) => void
++type Chat = { chatId: string; onPress: (text: string) => void }
++
++const connections = new WeakMap<object, string>()
++
++/** A name for one connection. After a sign-in the server's id is the same and what it offers may not be. */
++const connectionId = (client: object): string => {
++  const id = connections.get(client) ?? crypto.randomUUID()
++  connections.set(client, id)
++  return id
++}
 +
 +const ServiceChip = ({
 +  chip,
 +  url,
++  chatId,
 +  onPress,
-+}: Pick<Service, 'url'> & { chip: NonNullable<Service['chip']>; onPress: OnPress }) => {
-+  const server = useMCP().servers.find((server) => server.enabled && server.url === url)
-+  const client = server?.client
-+  // A server may offer its tools to some people only, so being connected is not enough. Nothing is kept: each new chat asks.
++}: Pick<Service, 'url'> & { chip: NonNullable<Service['chip']> } & Chat) => {
++  const client = useMCP().servers.find((server) => server.enabled && server.url === url)?.client
++  // A server may offer its tools to some people only, so being connected is not enough. Each new chat and each new
++  // connection asks again.
 +  const { data: hasTools } = useQuery({
-+    queryKey: ['service-chip', server?.id],
++    queryKey: ['service-chip', chatId, client && connectionId(client)],
 +    queryFn: async () => (await client!.listTools()).tools.length > 0,
 +    enabled: Boolean(client),
 +    gcTime: 0,
@@ -284,7 +354,5 @@ index 0000000..3ec73f5
 +}
 +
 +/** A chip for each service the organisation wants seen in a new chat, while the service offers this person a tool. */
-+export const ServiceChips = ({ onPress }: { onPress: OnPress }) =>
-+  getJoined()?.servers?.map(
-+    ({ chip, name, url }) => chip && <ServiceChip key={name} chip={chip} url={url} onPress={onPress} />,
-+  )
++export const ServiceChips = (chat: Chat) =>
++  getJoined()?.servers?.map(({ chip, name, url }) => chip && <ServiceChip key={name} chip={chip} url={url} {...chat} />)
