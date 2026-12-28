@@ -213,7 +213,7 @@ index 59cab2f..264b87e 100644
          await saveMemoryDocument(db, content, { ...access(options.abortSignal), expectedRevision })
          return { status: content ? 'saved' : 'cleared' }
 diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
-index 15df1d3..9e42ba5 100644
+index 13e71f5..4c137f4 100644
 --- a/src/mini-apps/mini-app-approval-prompt.test.tsx
 +++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
 @@ -101,6 +101,19 @@ describe('MiniAppApprovalPrompt', () => {
@@ -237,10 +237,10 @@ index 15df1d3..9e42ba5 100644
      const { container } = renderPrompt(pending({ annotations: { readOnlyHint: false } }))
      expect(container.querySelector('p')?.textContent).toBe('set_order_status')
 diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
-index 1b1f752..4b2db62 100644
+index 65ce608..34a5a95 100644
 --- a/src/mini-apps/mini-app-approval-prompt.tsx
 +++ b/src/mini-apps/mini-app-approval-prompt.tsx
-@@ -99,15 +99,19 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+@@ -114,7 +114,11 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
            {/* Host-written, because the heading is the app's own text and could
                describe the call as anything; this says where the data goes. */}
            <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
@@ -252,17 +252,7 @@ index 1b1f752..4b2db62 100644
 +            )}
            </p>
  
-           {entries && (
--            <ul className="flex flex-wrap gap-x-3 gap-y-1">
-+            <ul className="flex max-h-[40vh] flex-wrap gap-x-3 gap-y-1 overflow-y-auto">
-               {entries.map((entry) => (
-                 <li key={entry.key} className="text-[length:var(--font-size-sm)] min-w-0">
-                   <span className="text-muted-foreground">{entry.key}</span>{' '}
--                  <span className="font-medium break-all">{entry.value}</span>
-+                  <span className="font-medium break-all whitespace-pre-wrap">{entry.value}</span>
-                 </li>
-               ))}
-             </ul>
+           {/* A value stays right of its own line, so no text in it can pass for the next label. */}
 diff --git a/src/mini-apps/mini-app-approval.ts b/src/mini-apps/mini-app-approval.ts
 index 5adb950..cb42f0f 100644
 --- a/src/mini-apps/mini-app-approval.ts

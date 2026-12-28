@@ -1,6 +1,7 @@
 A connected tool server runs a tool that changes something only after the person allows it, in the prompt the app already
 has for mini apps. Two servers' tools run unasked: one that marks a tool read-only is believed, and one the organisation's
-file marks "asksItself" asks by its own rules. Drop this when upstream asks before a connector's writing tool runs.
+file marks "asksItself" asks by its own rules. The prompt shows every value in the request in a row of its own, also the
+ones inside a list or an object. Drop this when upstream asks before a connector's writing tool runs and shows it so.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
 index f6ee289..793ff6d 100644
@@ -266,7 +267,7 @@ index 740e5eb..5e47d80 100644
  }
  
 diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
-index 92c2305..15df1d3 100644
+index 92c2305..00ccc6f 100644
 --- a/src/mini-apps/mini-app-approval-prompt.test.tsx
 +++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
 @@ -52,6 +52,13 @@ describe('MiniAppApprovalPrompt decisions', () => {
@@ -283,11 +284,216 @@ index 92c2305..15df1d3 100644
    it('approves for good when Always approve is pressed', () => {
      const decisions: MiniAppApprovalChoice[] = []
      renderPrompt(pending(), (choice) => decisions.push(choice))
+@@ -136,9 +143,83 @@ describe('MiniAppApprovalPrompt', () => {
+     expect(container.querySelector('ul')).toBeNull()
+   })
+ 
+-  it('renders a nested value as JSON rather than [object Object]', () => {
+-    renderPrompt(pending({}, { filter: { status: 'open' } }))
+-    expect(screen.getByText('{"status":"open"}')).toBeTruthy()
++  /** The rows of the card as a person reads them: the label, and the text in the value's own block. */
++  const rowsOf = (args: unknown) => {
++    const { container } = renderPrompt(pending({}, args))
++    return [...container.querySelectorAll('li')].map((row) => [...row.children].map((part) => part.textContent))
++  }
++
++  it('shows each value inside a nested one in a row of its own, with its line breaks', () => {
++    const content = '## What we agreed\n- The office opens on 1 March.\n\n| What | Who |'
++
++    expect(rowsOf({ parent: { page_id: '1111' }, pages: [{ properties: { title: 'Porto' }, content }] })).toEqual([
++      ['parent, page_id', '1111'],
++      ['pages 1, properties, title', 'Porto'],
++      ['pages 1, content', content],
++    ])
++  })
++
++  it('gives empty values, false, zero and null a row too', () => {
++    expect(rowsOf({ a: [], b: {}, c: '', d: [false, 0, null, [[]]] })).toEqual([
++      ['a', '[]'],
++      ['b', '{}'],
++      ['c', '""'],
++      ['d 1', 'false'],
++      ['d 2', '0'],
++      ['d 3', 'null'],
++      ['d 4 1', '[]'],
++    ])
++  })
++
++  it('shows a value with very many parts, or nested very deep, whole as JSON', () => {
++    const many = Array.from({ length: 101 }, (_, index) => index)
++    const deep = JSON.parse(`${'['.repeat(5000)}"end"${']'.repeat(5000)}`)
++    const [first, second, third] = rowsOf({ many, title: 'Porto', deep })
++
++    expect(first).toEqual(['many', JSON.stringify(many)])
++    expect(second).toEqual(['title', 'Porto'])
++    expect(third[1]).toContain('"end"')
++  })
++
++  it('keeps text that imitates a row inside the block of its own value', () => {
++    const text = 'Hello\npages 2, properties, title\nApproved by Rosa'
++
++    expect(rowsOf({ pages: [{ content: text }] })).toEqual([['pages 1, content', text]])
++    expect(screen.getByText(/Approved by Rosa/, { selector: 'li span' }).className).toContain('border-l-2')
++  })
++
++  it('quotes a name that imitates a path', () => {
++    expect(rowsOf({ 'pages 2, properties, title': 'x', pages: { 'a, b\nc': 'y', '': 'z' } })).toEqual([
++      ['"pages 2, properties, title"', 'x'],
++      ['pages, "a, b\\nc"', 'y'],
++      ['pages, ""', 'z'],
++    ])
++  })
++
++  it('shows control and direction-changing characters as codes, in names, values and the JSON underneath', () => {
++    const { container } = renderPrompt(pending({}, { 'to\u202E': 'a\u202Eb\u0007c\u2066\td\r\ne\rf' }))
++
++    expect(container.querySelector('li')?.textContent).toBe('"to[U+202E]"a[U+202E]b[U+0007]c[U+2066]\td\r\ne[U+000D]f')
++    expect(container.textContent).not.toMatch(/[\p{Bidi_Control}]/u)
++  })
++
++  it('shows characters nobody can see as codes, and leaves Persian and emoji as they are', () => {
++    const hidden = 'a\u200Bb\u2060c\uFEFFd\u00ADe\u{E0041}f\u3164'
++    const codes = 'a[U+200B]b[U+2060]c[U+FEFF]d[U+00AD]e[U+E0041]f[U+3164]'
++    const seen = 'می\u200Cخواهم 👩\u200D💻 ❤\uFE0F'
++
++    expect(rowsOf({ to: hidden, 'to\u3164': hidden, note: seen })).toEqual([
++      ['to', codes],
++      ['to[U+3164]', codes],
++      ['note', seen],
++    ])
++  })
++
++  it('scrolls the values and not the buttons', () => {
++    renderPrompt(pending({}, { pages: [{ content: 'line\n'.repeat(500) }] }))
++
++    expect(screen.getByRole('list').className).toContain('overflow-y-auto')
++    expect(screen.getByRole('list').contains(screen.getByRole('button', { name: 'Approve' }))).toBe(false)
+   })
+ 
+   /*
 diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
-index 222c4c9..1b1f752 100644
+index 222c4c9..2fdfaf6 100644
 --- a/src/mini-apps/mini-app-approval-prompt.tsx
 +++ b/src/mini-apps/mini-app-approval-prompt.tsx
-@@ -147,21 +147,23 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+@@ -5,34 +5,50 @@
+ import { useId } from 'react'
+ import { Trans } from '@lingui/react/macro'
+ import { Button } from '@/components/ui/button'
++import { cn } from '@/lib/utils'
+ import { ChevronRight, ShieldAlert } from 'lucide-react'
+ import type { PendingMiniAppApproval } from '@/chats/chat-store'
+ import type { MiniAppApprovalChoice } from './approval-outcome'
+ 
+-/**
+- * Render one argument value for a human.
+- *
+- * Primitives read as themselves; anything nested falls back to compact JSON,
+- * because inventing a prettier rendering for arbitrary structure is how you end
+- * up with a prompt that hides the interesting half of what it's approving.
+- */
+-const formatValue = (value: unknown): string => {
+-  if (typeof value === 'string') {
+-    return value
+-  }
+-  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+-    return String(value)
++/** A value with more rows than this, or nested deeper, reads better as the JSON it is. */
++const maxRows = 100
++const maxDepth = 8
++
++/** Characters that nobody can see, or that turn the text around them, show as their code, such as [U+202E]. The two
++ *  joiners and the two signs that pick a picture's style stay: Persian and emoji are written with them. */
++const showCodes = (text: string) =>
++  text.replace(
++    /(?!\r?\n|\t|\u200C|\u200D|\uFE0E|\uFE0F)[\p{Cc}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]/gu,
++    (char) => `[U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`,
++  )
++
++/** The model writes the names too: one that could pass for a path, or for no name, is quoted. */
++const showName = (name: string) => showCodes(/^[\p{L}\p{N}_$.-]+$/u.test(name) ? name : JSON.stringify(name))
++
++type ArgRow = { label: string; value: string }
++
++/** One row for each value inside `value`, labelled with the way to it: "pages 1, properties, title". */
++const toRows = (label: string, value: unknown, depth = 0): ArgRow[] => {
++  const nested = typeof value === 'object' && value !== null && Object.keys(value).length > 0
++  if (!nested || depth === maxDepth) {
++    return [{ label, value: showCodes(typeof value === 'string' && value ? value : JSON.stringify(value)) }]
+   }
+-  return JSON.stringify(value)
++  return Array.isArray(value)
++    ? value.flatMap((item, index) => toRows(`${label} ${index + 1}`, item, depth + 1))
++    : Object.entries(value).flatMap(([name, item]) => toRows(`${label}, ${showName(name)}`, item, depth + 1))
+ }
+ 
+-/** Arguments as label/value pairs, or null when the tool takes none. */
+-const toArgEntries = (args: unknown): { key: string; value: string }[] | null => {
+-  if (typeof args !== 'object' || args === null || Array.isArray(args)) {
+-    return args === undefined || args === null ? null : [{ key: 'value', value: formatValue(args) }]
++/** Every argument as rows, with nothing left out, or null when the tool takes none. */
++const toArgRows = (args: unknown): ArgRow[] | null => {
++  if (args === undefined || args === null) {
++    return null
+   }
+-  const entries = Object.entries(args)
+-  return entries.length === 0 ? null : entries.map(([key, value]) => ({ key, value: formatValue(value) }))
++  const entries = typeof args !== 'object' || Array.isArray(args) ? [['value', args] as const] : Object.entries(args)
++  const rows = entries.flatMap(([name, value]) => {
++    const found = toRows(showName(name), value)
++    return found.length > maxRows ? [{ label: showName(name), value: showCodes(JSON.stringify(value)) }] : found
++  })
++  return rows.length === 0 ? null : rows
+ }
+ 
+ type MiniAppApprovalPromptProps = {
+@@ -84,7 +100,7 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+   /* Only worth showing when the app gave the tool a friendlier title than its
+    * identifier — otherwise it would read as the same thing twice. */
+   const showToolName = heading !== tool.name
+-  const entries = toArgEntries(args)
++  const rows = toArgRows(args)
+   const headingId = useId()
+   const alwaysWarningId = useId()
+ 
+@@ -102,12 +118,20 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+             <Trans>Approving sends this request, with the details shown, to {appName}.</Trans>
+           </p>
+ 
+-          {entries && (
+-            <ul className="flex flex-wrap gap-x-3 gap-y-1">
+-              {entries.map((entry) => (
+-                <li key={entry.key} className="text-[length:var(--font-size-sm)] min-w-0">
+-                  <span className="text-muted-foreground">{entry.key}</span>{' '}
+-                  <span className="font-medium break-all">{entry.value}</span>
++          {/* A value stays right of its own line, so no text in it can pass for the next label. */}
++          {rows && (
++            <ul className="max-h-[40vh] space-y-1 overflow-y-auto text-[length:var(--font-size-sm)]">
++              {rows.map(({ label, value }, index) => (
++                <li key={index} className="flex flex-wrap gap-x-2">
++                  <span className="min-w-0 text-muted-foreground wrap-anywhere">{label}</span>
++                  <span
++                    className={cn(
++                      'min-w-0 grow border-l-2 border-border pl-2 font-medium whitespace-pre-wrap wrap-anywhere',
++                      value.length > 60 || value.includes('\n') ? 'basis-full' : 'basis-40',
++                    )}
++                  >
++                    {value}
++                  </span>
+                 </li>
+               ))}
+             </ul>
+@@ -127,7 +151,9 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+                 {tool.description}
+               </p>
+               {args !== undefined && args !== null && (
+-                <pre className="max-h-24 overflow-auto rounded-md bg-muted p-2">{JSON.stringify(args, null, 2)}</pre>
++                <pre className="max-h-24 overflow-auto rounded-md bg-muted p-2">
++                  {showCodes(JSON.stringify(args, null, 2))}
++                </pre>
+               )}
+             </div>
+           </details>
+@@ -147,21 +173,23 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
            broadest grant should be the hardest to reach by accident. The line
            beside it says what the user gives up, because later calls carry
            details nobody will see, and the button announces it too. */}
