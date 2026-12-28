@@ -68,16 +68,14 @@ index aff54e6..a77e635 100644
  ) => {
    const { api } = getOtariEndpoints(org.origin)
    const attempt = await getProviderConnectionAttempt(db, 'otari')
-@@ -246,12 +248,18 @@ export const signInToModels = async (
+@@ -246,10 +248,16 @@ export const signInToModels = async (
      attempt,
      signal,
    })
 -  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
 -  const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
 -  await updateSettings(db, { selected_model: selected }, { signal })
-   useSearchProviderStore
-     .getState()
-     .configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
+   useSearchProviderStore.getState().configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
 +  return connectionId
 +}
 +
