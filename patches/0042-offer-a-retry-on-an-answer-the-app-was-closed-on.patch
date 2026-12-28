@@ -1,0 +1,208 @@
+Offer a retry on an answer the app was closed on
+
+An answer is saved while it is being written, and closing the app leaves it marked as still being written. Opened again,
+the chat showed "Thinking" with a spinner that never ended, or half a sentence that looked finished, with nothing to press.
+
+Such a reply now opens the way an empty one already does: what was written stays, and below it are the app's own "Something
+went wrong. Please try again." and Retry. A chat that is already open is left alone, and so is an answer the person stopped.
+
+Drop this when Thunderbolt settles an unfinished answer as it opens a chat.
+
+diff --git a/src/chats/synced-messages.ts b/src/chats/synced-messages.ts
+index 7375587..094a9bf 100644
+--- a/src/chats/synced-messages.ts
++++ b/src/chats/synced-messages.ts
+@@ -93,3 +93,17 @@ export const endsWithEmptyReply = (messages: ThunderboltUIMessage[]): boolean =>
+   const last = messages.at(-1)
+   return last?.role === 'assistant' && !last.parts?.length
+ }
++
++/** A saved reply is still marked as being written when the app closed in the middle of it. */
++export const isCutOff = (message: ThunderboltUIMessage | undefined): boolean => {
++  const last = message?.parts?.at(-1)
++  return (
++    message?.role === 'assistant' &&
++    (message.parts.some((part) => (part.type === 'reasoning' || part.type === 'text') && part.state === 'streaming') ||
++      (!!last && 'toolCallId' in last && (last.state === 'input-streaming' || last.state === 'input-available')))
++  )
++}
++
++/** Whether a chat opens on a reply the app was closed on. Stop leaves the same marks, and the person chose that. */
++export const endsCutOff = (messages: ThunderboltUIMessage[]): boolean =>
++  isCutOff(messages.at(-1)) && !messages.findLast((message) => message.role === 'user')?.metadata?.stoppedByUser
+diff --git a/src/chats/turn-activity.test.ts b/src/chats/turn-activity.test.ts
+index ce81578..1e87734 100644
+--- a/src/chats/turn-activity.test.ts
++++ b/src/chats/turn-activity.test.ts
+@@ -59,6 +59,18 @@ describe('getTurnActivity', () => {
+     expect(activity.hasError).toBe(true)
+   })
+ 
++  it('offers a retry on a reply the app was closed on, and only while nothing runs', () => {
++    const cutOff: ThunderboltUIMessage = {
++      id: 'a3',
++      role: 'assistant',
++      parts: [{ type: 'text', text: 'hel', state: 'streaming' }],
++    }
++    const opened = { ...base, lastMessage: cutOff, retriesExhausted: true }
++    expect(getTurnActivity({ ...opened, status: 'ready' }).hasError).toBe(true)
++    expect(getTurnActivity({ ...opened, status: 'streaming' }).hasError).toBe(false)
++    expect(getTurnActivity({ ...opened, status: 'ready', retriesExhausted: false }).hasError).toBe(false)
++  })
++
+   it('is not active on a settled chat error', () => {
+     const activity = getTurnActivity({ ...base, status: 'ready', lastMessage: userMessage, hasChatError: true })
+     expect(activity.isActive).toBe(false)
+diff --git a/src/chats/turn-activity.ts b/src/chats/turn-activity.ts
+index 25b6036..754530f 100644
+--- a/src/chats/turn-activity.ts
++++ b/src/chats/turn-activity.ts
+@@ -4,6 +4,7 @@
+ 
+ import type { ThunderboltUIMessage } from '@/types'
+ import type { ChatStatus } from 'ai'
++import { isCutOff } from './synced-messages'
+ 
+ export type TurnActivityInput = {
+   status: ChatStatus
+@@ -60,7 +61,7 @@ export const getTurnActivity = ({
+   const showSubmittedLoading = status === 'submitted' && lastMessage?.role !== 'assistant'
+   const emptyAssistantTurn = lastMessage?.role === 'assistant' && !lastMessage.parts?.length && !isStreaming
+   const pendingEmptyTurnRecovery = emptyAssistantTurn && !hasChatError && !retriesExhausted
+-  const hasError = hasChatError || (emptyAssistantTurn && retriesExhausted)
++  const hasError = hasChatError || (retriesExhausted && !isGenerating && (emptyAssistantTurn || isCutOff(lastMessage)))
+   const isActive = isGenerating || pendingEmptyTurnRecovery || (retryCount > 0 && !retriesExhausted)
+   return {
+     isStreaming,
+diff --git a/src/chats/use-hydrate-chat-store.test.tsx b/src/chats/use-hydrate-chat-store.test.tsx
+index d13d432..b7eb602 100644
+--- a/src/chats/use-hydrate-chat-store.test.tsx
++++ b/src/chats/use-hydrate-chat-store.test.tsx
+@@ -481,6 +481,52 @@ describe('useHydrateChatStore', () => {
+       expect(session?.chatInstance?.messages.length).toBe(2)
+     })
+ 
++    describe('a reply that was still being written', () => {
++      const thinking = { type: 'reasoning' as const, text: 'Let me see', state: 'streaming' as const }
++
++      /** Opens a saved chat that ends on `parts`, and says whether it counts as failed. */
++      const open = async (parts: ThunderboltUIMessage['parts'], prompt: Partial<ThunderboltUIMessage> = {}) => {
++        const threadId = await createTestThread(await createSystemModel())
++        await saveMessagesWithContextUpdate(getDb(), threadId, [
++          createTestMessage({ role: 'user', ...prompt }),
++          createTestMessage({ role: 'assistant', parts }),
++        ])
++        const { result } = renderHook(() => useHydrateChatStore({ id: threadId, isNew: false }), {
++          wrapper: TestWrapper,
++        })
++        const hydrate = () => act(async () => await result.current.hydrateChatStore())
++        await hydrate()
++        return { threadId, hydrate, failed: () => getCurrentSession()?.retriesExhausted }
++      }
++
++      it('opens as failed after the app was closed on it', async () => {
++        expect((await open([thinking])).failed()).toBe(true)
++        expect((await open([{ type: 'text', text: 'Hel', state: 'streaming' }])).failed()).toBe(true)
++        expect(
++          (
++            await open([
++              { type: 'dynamic-tool', toolName: 'search', toolCallId: 'c1', state: 'input-available', input: {} },
++            ])
++          ).failed(),
++        ).toBe(true)
++      })
++
++      it('opens as it was when it had finished or the person pressed Stop', async () => {
++        expect((await open([{ type: 'text', text: 'Hello', state: 'done' }])).failed()).toBe(false)
++        expect((await open([thinking], { metadata: { stoppedByUser: true } })).failed()).toBe(false)
++      })
++
++      it('is left alone when the chat is opened again while the answer is running', async () => {
++        const { threadId, hydrate, failed } = await open([{ type: 'text', text: 'Hello', state: 'done' }])
++        const running = createTestMessage({ role: 'assistant', parts: [thinking] })
++        getCurrentSession()!.chatInstance.messages = [createTestMessage({ role: 'user' }), running]
++        await saveMessagesWithContextUpdate(getDb(), threadId, [running])
++        await hydrate()
++        expect(failed()).toBe(false)
++        expect(getCurrentSession()?.chatInstance.messages.at(-1)?.id).toBe(running.id)
++      })
++    })
++
+     it('should hydrate store with empty messages when thread has no messages', async () => {
+       const systemModelId = await createSystemModel()
+       const threadId = await createTestThread(systemModelId)
+diff --git a/src/chats/use-hydrate-chat-store.ts b/src/chats/use-hydrate-chat-store.ts
+index 6512c8a..4567684 100644
+--- a/src/chats/use-hydrate-chat-store.ts
++++ b/src/chats/use-hydrate-chat-store.ts
+@@ -38,7 +38,7 @@ import type { Agent } from '@/types/acp'
+ import { useCallback, useState } from 'react'
+ import { useNavigate } from 'react-router'
+ import { useChatStore } from './chat-store'
+-import { endsWithEmptyReply } from './synced-messages'
++import { endsCutOff, endsWithEmptyReply } from './synced-messages'
+ import { getOpeningPromptId } from './use-chat-automation'
+ import { withChatThreadWrite } from './chat-thread-write'
+ import { createChatInstance } from './chat-instance'
+@@ -337,7 +337,8 @@ export const useHydrateChatStore = ({
+     const initialUiMessages = initialMessages.map(convertDbChatMessageToUIMessage) as ThunderboltUIMessage[]
+     const chatInstance = createChatInstance(id, initialUiMessages, saveMessages, httpClient, getProxyFetch)
+ 
+-    const hydratedTrailingEmptyTurn = endsWithEmptyReply(initialUiMessages)
++    // A chat already open in this app returned above, so nothing here is still being written.
++    const hydratedFailedTurn = endsWithEmptyReply(initialUiMessages) || endsCutOff(initialUiMessages)
+ 
+     createSession({
+       chatInstance,
+@@ -349,7 +350,7 @@ export const useHydrateChatStore = ({
+       miniAppApprovalQueue: [],
+       skillDeleteQueue: [],
+       retryCount: 0,
+-      retriesExhausted: hydratedTrailingEmptyTurn,
++      retriesExhausted: hydratedFailedTurn,
+       openingPromptId: getOpeningPromptId(initialUiMessages),
+       // A saved thread always has messages, so none here means they are still downloading.
+       awaitingSyncedMessages: syncCatchUp !== null && initialMessages.length === 0,
+diff --git a/src/components/chat/reasoning-group.test.tsx b/src/components/chat/reasoning-group.test.tsx
+index fb2a585..305d296 100644
+--- a/src/components/chat/reasoning-group.test.tsx
++++ b/src/components/chat/reasoning-group.test.tsx
+@@ -306,6 +306,23 @@ describe('ReasoningGroup', () => {
+       expect(container.textContent).toContain('Let me think about this...')
+     })
+ 
++    it('stops the spinner on a reply that was cut off while thinking', () => {
++      const parts: ReasoningGroupItem[] = [
++        { type: 'reasoning', content: createMockReasoningPart('streaming'), id: 'reasoning-0' },
++      ]
++      const { container } = render(
++        <ReasoningGroup
++          parts={parts}
++          isStreaming={false}
++          isLastPartInMessage={true}
++          hasTextPart={false}
++          reasoningTime={testReasoningTime}
++        />,
++        { wrapper: TestWrapper },
++      )
++      expect(container.querySelector('.animate-spin')).toBeNull()
++    })
++
+     it('should not render ReasoningDisplay when hasTextPart is true', () => {
+       const reasoningPart = createMockReasoningPart('complete')
+       const parts: ReasoningGroupItem[] = [{ type: 'reasoning', content: reasoningPart, id: 'reasoning-0' }]
+diff --git a/src/components/chat/reasoning-group.tsx b/src/components/chat/reasoning-group.tsx
+index 52fe69d..4de6561 100644
+--- a/src/components/chat/reasoning-group.tsx
++++ b/src/components/chat/reasoning-group.tsx
+@@ -92,9 +92,7 @@ export const ReasoningGroup = ({
+     .filter((part) => part.type === 'reasoning')
+     .pop() as ReasoningGroupItem<ReasoningUIPart> | null
+ 
+-  const isGroupReasoning =
+-    (isStreaming && (isLastPartInMessage || !!activeTool)) ||
+-    (isLastPartInMessage && currentReasoningPart?.content.state === 'streaming')
++  const isGroupReasoning = isStreaming && (isLastPartInMessage || !!activeTool)
+ 
+   const reasoningInstanceKey = currentReasoningPart?.id ?? ''
+ 
