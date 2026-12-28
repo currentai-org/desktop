@@ -1,0 +1,276 @@
+A tool call whose connection is lost before its answer ends, and the assistant learns what happened. The MCP transport only
+logs that a streamed reply broke off, and the call in it waits for ever; the app now ends it with the error a plain reply
+gets. A tool that only reads is then sent once more. Any other is never sent again, and the assistant is told that the
+change may have been made. A stream with event ids stays with the transport, which takes such a stream up again by itself.
+Drop the first part when @modelcontextprotocol/sdk ends such a call itself (1.32.3 does not), and the rest when upstream
+sends a reading call again by itself.
+
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 6f1be99..fccad80 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -24,6 +24,7 @@ import {
+   toToolsetName,
+ } from '@/mini-apps/mini-app-tools'
+ import { type AskToVisit, callOnceVisited, type SignInsUnderWay } from '@/org-setup/call-once-visited'
++import { sendOnceMoreIfLost } from '@/org-setup/lost-connection'
+ import { orgServer } from '@/org-setup/org-setup'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+@@ -385,7 +386,12 @@ export const mergeMcpTools = async (
+           canVisit ? requestApproval(server, shown, args, { page, timeoutMs, signal }) : 'unavailable'
+         const answer =
+           outcome === 'approved'
+-            ? await callOnceVisited(send, visit, Date.now, canVisit ? signIns : undefined)
++            ? await callOnceVisited(
++                () => sendOnceMoreIfLost(send, onlyReads),
++                visit,
++                Date.now,
++                canVisit ? signIns : undefined,
++              )
+             : outcome
+         return answer === 'denied' || answer === 'expired' || answer === 'unavailable' ? refused(answer) : answer
+       }
+diff --git a/src/lib/mcp-transport.ts b/src/lib/mcp-transport.ts
+index 2cc8958..af49c4c 100644
+--- a/src/lib/mcp-transport.ts
++++ b/src/lib/mcp-transport.ts
+@@ -10,6 +10,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
+ import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+ import type { HttpClient } from './http'
+ import { memoryMcpTransportUrl } from '@/memory/providers'
++import { endLostReply } from '@/org-setup/lost-connection'
+ import { getAuthToken } from './auth-token'
+ import { createMcpIrohTransport } from './mcp-iroh-transport'
+ import { createProxyFetch, type ProxyFetchOptions } from './proxy-fetch'
+@@ -100,7 +101,7 @@ export const createMcpTransport = (
+     ...routing,
+   })
+   const options = {
+-    fetch: wrapFetch((input, init) => proxyFetch(input, init)),
++    fetch: endLostReply(wrapFetch((input, init) => proxyFetch(input, init))),
+     requestInit: { headers },
+   }
+   const transport =
+diff --git a/src/org-setup/lost-connection.test.ts b/src/org-setup/lost-connection.test.ts
+new file mode 100644
+index 0000000..2ad6819
+--- /dev/null
++++ b/src/org-setup/lost-connection.test.ts
+@@ -0,0 +1,119 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { createMCPClient } from '@ai-sdk/mcp'
++import { describe, expect, it } from 'bun:test'
++import { createMcpTransport } from '@/lib/mcp-transport'
++import { endLostReply, sendOnceMoreIfLost } from './lost-connection'
++
++type Reply = (id: number) => Response | Promise<Response>
++
++const json = (body: unknown) => Response.json(body)
++const answered: Reply = (id) => json({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'Read.' }] } })
++const lost = () => new TypeError('Failed to fetch')
++/** A streamed reply that breaks off, or just ends, after this much text. */
++const cutStream = (breaks: boolean, text = ': wait\n\n') =>
++  new Response(
++    new ReadableStream({
++      start: (body) => body.enqueue(new TextEncoder().encode(text)),
++      pull: (body) => (breaks ? body.error(lost()) : body.close()),
++    }),
++    { headers: { 'content-type': 'text/event-stream' } },
++  )
++/** A plain reply that breaks off. The test's own Response would give that error other words than a web view does. */
++const cutReply = () => Object.assign(json({}), { json: () => Promise.reject(lost()) })
++
++/** One call through the app's MCP client, to a server that gives these replies to the calls it gets. */
++const call = async (onlyReads: boolean, ...replies: Reply[]) => {
++  let calls = 0
++  const server = async (_url: unknown, init?: RequestInit) => {
++    const { id, method, params } = JSON.parse(String(init?.body ?? '{}'))
++    if (method === 'initialize') {
++      const { protocolVersion } = params
++      const serverInfo = { name: 'server', version: '0' }
++      return json({ jsonrpc: '2.0', id, result: { protocolVersion, capabilities: { tools: {} }, serverInfo } })
++    }
++    if (method === 'tools/list') {
++      return json({ jsonrpc: '2.0', id, result: { tools: [{ name: 'page', inputSchema: { type: 'object' } }] } })
++    }
++    if (method !== 'tools/call') {
++      return new Response(null, { status: init?.method === 'POST' ? 202 : 405 })
++    }
++    return replies[calls++](id)
++  }
++  const url = 'https://tools.example.com/mcp'
++  const client = await createMCPClient({
++    transport: createMcpTransport(url, 'http', '', {}, undefined, {}, () => server),
++  })
++  const { page } = await client.tools()
++  const send = () => page.execute({}, { toolCallId: 'one', messages: [] })
++  const said = await sendOnceMoreIfLost(send, onlyReads, async () => {}).then(
++    (answer) => JSON.stringify(answer),
++    (error) => String(error),
++  )
++  return { calls, said }
++}
++
++const losses: [string, Reply][] = [
++  ['before any reply', () => Promise.reject(lost())],
++  ['in the middle of a plain reply', cutReply],
++  ['in the middle of a streamed reply', () => cutStream(true)],
++  ['by a streamed reply that ends without its answer', () => cutStream(false)],
++]
++
++describe('a tool call whose connection is lost', () => {
++  it.each(losses)('is sent once more when the tool only reads: %s', async (_when, loss) => {
++    const { calls, said } = await call(true, loss, answered)
++
++    expect(said).toContain('Read.')
++    expect(calls).toBe(2)
++  })
++
++  it.each(losses)(
++    'is never sent again for any other tool, and says the change may be made: %s',
++    async (_when, loss) => {
++      const { calls, said } = await call(false, loss, answered)
++
++      expect(said).toContain('The change may have been made.')
++      expect(calls).toBe(1)
++    },
++  )
++
++  it('ends after the second loss', async () => {
++    expect((await call(true, losses[0][1], losses[2][1], answered)).calls).toBe(2)
++  })
++
++  it.each([true, false])(
++    'is not one that got an error status, so nothing is sent again (only reads: %p)',
++    async (reads) => {
++      const { calls, said } = await call(reads, () => new Response('busy', { status: 503 }), answered)
++
++      expect(said).toContain('busy')
++      expect(calls).toBe(1)
++    },
++  )
++
++  it.each([true, false])(
++    'keeps a streamed answer that came before the connection went (breaks: %p)',
++    async (breaks) => {
++      const result = { content: [{ type: 'text', text: 'Written.' }] }
++      const streamed: Reply = (id) => cutStream(breaks, `data: ${JSON.stringify({ jsonrpc: '2.0', id, result })}\n\n`)
++
++      const { calls, said } = await call(false, streamed)
++
++      expect(said).toContain('Written.')
++      expect(calls).toBe(1)
++    },
++  )
++
++  it('leaves a stream with event ids to the transport, which takes it up again by itself', async () => {
++    const init = { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call' }) }
++    const read = async (breaks: boolean, text: string) =>
++      (await endLostReply(async () => cutStream(breaks, text))('https://tools.example.com/mcp', init)).text()
++
++    expect(await read(false, 'id: 7\ndata: \n\n')).toBe('id: 7\ndata: \n\n')
++    await expect(read(true, 'id: 7\ndata: \n\n')).rejects.toThrow()
++    expect(await read(true, ': an id: 7\n\n')).toContain('Failed to fetch')
++  })
++})
+diff --git a/src/org-setup/lost-connection.ts b/src/org-setup/lost-connection.ts
+new file mode 100644
+index 0000000..a5dd887
+--- /dev/null
++++ b/src/org-setup/lost-connection.ts
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
++
++/** A computer that wakes up needs a moment to join its network again. */
++const pauseMs = 3_000
++
++/** What our fetch says when a connection breaks. */
++const lostMessage = 'Failed to fetch'
++
++/** The id of the one request in a body that waits for an answer. */
++const requestId = (body: unknown): unknown => {
++  try {
++    return JSON.parse(String(body)).id
++  } catch {
++    return undefined
++  }
++}
++
++/**
++ * The MCP transport only logs that a streamed reply broke off or ended, and the call in it waits for ever. This ends such
++ * a stream with an error for that call. A call that had its answer is over by then, so the client drops the error. A
++ * stream whose events have ids is left alone: the transport takes it up again by itself.
++ */
++export const endLostReply =
++  (send: FetchLike): FetchLike =>
++  async (url, init) => {
++    const response = await send(url, init)
++    const id = requestId(init?.body)
++    if (id === undefined || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
++      return response
++    }
++    const reader = response.body.getReader()
++    const decoder = new TextDecoder()
++    const lost = { jsonrpc: '2.0', id, error: { code: -32000, message: lostMessage } }
++    let line = ''
++    let canResume = false
++    const body = new ReadableStream<Uint8Array>({
++      pull: async (controller) => {
++        const { done, value } = await reader.read().catch((error) => {
++          if (canResume || init?.signal?.aborted) {
++            throw error
++          }
++          return { done: true, value: undefined }
++        })
++        if (value) {
++          const lines = (line + decoder.decode(value, { stream: true })).split(/[\r\n]/)
++          canResume ||= lines.some((text) => text.startsWith('id:'))
++          line = lines[lines.length - 1].slice(0, 3)
++          controller.enqueue(value)
++        }
++        if (done) {
++          if (!canResume) {
++            controller.enqueue(new TextEncoder().encode(`\n\ndata: ${JSON.stringify(lost)}\n\n`))
++          }
++          controller.close()
++        }
++      },
++      cancel: (reason) => reader.cancel(reason),
++    })
++    return new Response(body, response)
++  }
++
++/**
++ * Send a call to a tool server. One that only reads is sent once more when the connection is lost before its answer. Any
++ * other may have done its work before that, so it is never sent again, and the assistant is told so. An answer, an error
++ * status included, is always the call's result.
++ */
++export const sendOnceMoreIfLost = async <T>(
++  send: () => PromiseLike<T> | T,
++  onlyReads: boolean,
++  pause = () => new Promise<void>((resolve) => setTimeout(resolve, pauseMs)),
++): Promise<T> => {
++  try {
++    return await send()
++  } catch (error) {
++    if (!(error instanceof Error) || error.message !== lostMessage) {
++      throw error
++    }
++    if (!onlyReads) {
++      throw new Error(
++        'The connection was lost before the answer came. The change may have been made. Do not send it again: check first whether it was made, and tell the person.',
++        { cause: error },
++      )
++    }
++  }
++  await pause()
++  return send()
++}
