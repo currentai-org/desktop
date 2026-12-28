@@ -423,7 +423,7 @@ new file mode 100644
 index 0000000..0d4154f
 --- /dev/null
 +++ b/src/org-setup/org-setup.ts
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,263 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -661,9 +661,7 @@ index 0000000..0d4154f
 +  // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
 +  const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
 +  await updateSettings(db, { selected_model: selected }, { signal })
-+  useSearchProviderStore
-+    .getState()
-+    .configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
++  useSearchProviderStore.getState().configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
 +  setJoined({ ...org, settings: {} })
 +}
 +
