@@ -1,0 +1,456 @@
+Tell the model the clause numbers a Word file shows
+
+Word keeps automatic numbers as rules for counting, and the text the model gets leaves them out. Clause 4.2 of a contract
+arrives with no number, so the model can't name a clause, or guesses one.
+
+Each number is now worked out from those rules and written at the start of its paragraph: 1., 2.1, (a), (i). A list with
+anything in it that isn't worked out here, such as a tracked insertion or a custom format, gets no numbers at all, and a
+line at the top says that some are missing. Bullets stay out.
+
+Drop this when upstream gives the model a Word file's automatic numbers, or when mammoth writes them in its raw text.
+
+diff --git a/src/files/transformers/docx-numbers.ts b/src/files/transformers/docx-numbers.ts
+new file mode 100644
+index 0000000..a07548f
+--- /dev/null
++++ b/src/files/transformers/docx-numbers.ts
+@@ -0,0 +1,157 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/** The value of the first `w:name` element in a piece of markup. */
++const valueOf = (xml: string, name: string) => new RegExp(`<w:${name}\\s(?:[^<>]*\\s)?w:val="([^"<>]*)"`).exec(xml)?.[1]
++
++const idOf = (xml: string, name: string) => new RegExp(`^[^<>]*\\sw:${name}="([^"<>]*)"`).exec(xml)?.[1] ?? ''
++
++/** Each element called `name`, from after its name to where the next one starts. */
++const each = (xml: string, name: string) => xml.split(new RegExp(`<w:${name}(?=\\s)`)).slice(1)
++
++const romanSigns = Object.entries({ c: 100, xc: 90, l: 50, xl: 40, x: 10, ix: 9, v: 5, iv: 4, i: 1 })
++
++const roman = (count: number) => {
++  let left = count
++  return romanSigns
++    .map(([sign, value]) => {
++      const times = Math.floor(left / value)
++      left %= value
++      return sign.repeat(times)
++    })
++    .join('')
++}
++
++/** The count in one of the usual forms, or undefined. After z comes aa. */
++const written = (count: number, format?: string) => {
++  if (!(count >= 0)) {
++    return undefined
++  }
++  if (format === 'decimal') {
++    return `${count}`
++  }
++  if (count < 1 || count > 78 || !/^(lower|upper)(Letter|Roman)$/.test(format ?? '')) {
++    return undefined
++  }
++  const letter = String.fromCharCode(97 + ((count - 1) % 26))
++  const text = format?.endsWith('Roman') ? roman(count) : letter.repeat(Math.ceil(count / 26))
++  return format?.startsWith('upper') ? text.toUpperCase() : text
++}
++
++/** What a list can have that is not worked out here. */
++const unusual = /<w:(isLgl|lvlRestart|numStyleLink)[\s/>]|<mc:/
++/** A paragraph that is new, gone, moved or hidden: whether Word counts it depends on how the file is shown. */
++const unsettled = /<w:(ins|del|moveFrom|moveTo|vanish)[\s/>]/
++
++const settingsIn = (xml: string) => ({
++  style: valueOf(xml, 'pStyle'),
++  basedOn: valueOf(xml, 'basedOn'),
++  numId: valueOf(xml, 'numId'),
++  ilvl: valueOf(xml, 'ilvl'),
++})
++
++const listsIn = (xml: string) => {
++  const [definitions, ...uses] = xml.split(/<w:num(?=\s)/)
++  const lists = each(definitions, 'abstractNum').map((list) => ({
++    id: idOf(list, 'abstractNumId'),
++    known: !unusual.test(list) && each(list, 'lvl').every((level, index) => idOf(level, 'ilvl') === `${index}`),
++    // The last count of each level, not a number once it can't be known.
++    counts: [] as (number | undefined)[],
++    levels: each(list, 'lvl').map((level) => ({
++      start: Number(valueOf(level, 'start') ?? Number.NaN),
++      format: valueOf(level, 'numFmt'),
++      text: valueOf(level, 'lvlText') ?? '',
++      style: valueOf(level, 'pStyle'),
++    })),
++  }))
++  return new Map(
++    uses.map((use) => {
++      const list = lists.find(({ id }) => id === valueOf(use, 'abstractNumId'))
++      if (list && /<w:lvl\s/.test(use)) {
++        list.known = false
++      }
++      // Where this use of the list starts again, until it has.
++      const starts = new Map(
++        each(use, 'lvlOverride').map((level) => [Number(idOf(level, 'ilvl')), Number(valueOf(level, 'startOverride'))]),
++      )
++      return [idOf(use, 'numId'), { list, starts }]
++    }),
++  )
++}
++
++/**
++ * The main document with each automatic number written at the start of its paragraph, as Word shows it. Word keeps only
++ * how to count, and the reader leaves that out, so clause 4.2 of a contract would reach the model with no number. A list
++ * with anything unusual in it gets no numbers at all, since a wrong one is worse than none, and `missing` says so.
++ */
++export const withNumbersWritten = (xml: string, numberingXml: string, stylesXml: string) => {
++  const uses = listsIn(numberingXml)
++  const allStyles = each(stylesXml, 'style')
++  const styles = new Map(allStyles.map((style) => [idOf(style, 'styleId'), settingsIn(style)]))
++  // Not followed here: a list on every paragraph that names no style, and a field that counts inside a line.
++  if (allStyles.some((style) => idOf(style, 'default') && valueOf(style, 'numId')) || xml.includes('LISTNUM')) {
++    return { xml, missing: true }
++  }
++
++  let boxes = 0
++  const paragraphs = xml.split(/(?=<w:p[\s>])/).map((markup) => {
++    const end = markup.lastIndexOf('</w:pPr>') + '</w:pPr>'.length
++    const settings = markup.slice(0, end).split('<w:pPrChange')[0]
++    const inBox = boxes > 0
++    boxes += markup.split('<w:txbxContent').length - markup.split('</w:txbxContent').length
++
++    const own = settingsIn(settings)
++    let { numId, ilvl } = own
++    let style = styles.get(own.style ?? '')
++    for (let hops = 0; style && hops < 12; hops++) {
++      numId ??= style.numId
++      ilvl ??= style.ilvl
++      style = styles.get(style.basedOn ?? '')
++    }
++    const { list, starts } = uses.get(numId ?? '') ?? {}
++    if (end < '</w:pPr>'.length || !list || !starts) {
++      return { markup, end, number: '' }
++    }
++    const { levels, counts } = list
++    const linked = levels.findIndex((level) => level.style !== undefined && level.style === own.style)
++    const at = Number(ilvl ?? Math.max(linked, 0))
++    const level = levels[at]
++    const endsSection = settings.includes('<w:sectPr') && markup.startsWith('</w:p>', end)
++    const disagrees = linked !== -1 && linked !== at && own.ilvl === undefined
++    if (!level || inBox || endsSection || disagrees || unsettled.test(settings)) {
++      list.known = false
++      return { markup, end, number: '', list: level?.format === 'bullet' ? undefined : list }
++    }
++
++    const last = counts[at]
++    counts[at] = starts.get(at) ?? (last === undefined ? level.start : last + 1)
++    starts.delete(at)
++    counts.length = at + 1
++    for (let index = 0; index < at; index++) {
++      counts[index] ??= Number.NaN // the file skipped this level
++    }
++    if (level.format === 'bullet' || level.text === '') {
++      return { markup, end, number: '' }
++    }
++    const number = level.text.replace(/%([1-9])/g, (_, place: string) => {
++      const index = Number(place) - 1
++      const text = starts.has(index) ? undefined : written(counts[index] ?? Number.NaN, levels[index]?.format)
++      list.known &&= text !== undefined
++      return text ?? ''
++    })
++    list.known &&= level.format !== 'none' && level.text.length <= 40
++    return { markup, end, number, list }
++  })
++
++  return {
++    xml: paragraphs
++      .map(({ markup, end, number, list }) =>
++        list?.known
++          ? `${markup.slice(0, end)}<w:r><w:t xml:space="preserve">${number} </w:t></w:r>${markup.slice(end)}`
++          : markup,
++      )
++      .join(''),
++    missing: paragraphs.some(({ list }) => list && !list.known),
++  }
++}
+diff --git a/src/files/transformers/docx-to-text.browser.test.ts b/src/files/transformers/docx-to-text.browser.test.ts
+index f94355a..8edcc28 100644
+--- a/src/files/transformers/docx-to-text.browser.test.ts
++++ b/src/files/transformers/docx-to-text.browser.test.ts
+@@ -18,8 +18,8 @@ const sampleText = [
+   'Regions',
+   'Revenue grew in every region',
+   'Costs stayed flat',
+-  'Review the forecast',
+-  'Send it to finance',
++  '1. Review the forecast',
++  '2. Send it to finance',
+   'Region',
+   'Revenue',
+   'North',
+diff --git a/src/files/transformers/docx-to-text.test.ts b/src/files/transformers/docx-to-text.test.ts
+index caa205f..14962f7 100644
+--- a/src/files/transformers/docx-to-text.test.ts
++++ b/src/files/transformers/docx-to-text.test.ts
+@@ -182,3 +182,198 @@ describe('a document someone has edited', () => {
+     expect(performance.now() - started).toBeLessThan(3_000)
+   })
+ })
++
++describe('a document with automatic paragraph numbers', () => {
++  let docx: typeof DocxToText
++
++  beforeAll(async () => {
++    docx = await bundleForBrowser<typeof DocxToText>(join(import.meta.dir, 'docx-to-text.ts'))
++  })
++
++  const word = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
++  const level = (index: number, format: string, text: string, more = '') =>
++    `<w:lvl w:ilvl="${index}"><w:start w:val="1"/><w:numFmt w:val="${format}"/>${more}<w:lvlText w:val="${text}"/></w:lvl>`
++  const list = (id: number, ...levels: string[]) =>
++    `<w:abstractNum w:abstractNumId="${id}">${levels.join('')}</w:abstractNum>`
++  const use = (id: number, listId: number, more = '') =>
++    `<w:num w:numId="${id}"><w:abstractNumId w:val="${listId}"/>${more}</w:num>`
++  const startsAgain = (index: number, start = 1) =>
++    `<w:lvlOverride w:ilvl="${index}"><w:startOverride w:val="${start}"/></w:lvlOverride>`
++  const contract = list(
++    1,
++    level(0, 'decimal', '%1.'),
++    level(1, 'decimal', '%1.%2'),
++    level(2, 'lowerLetter', '(%3)'),
++    level(3, 'lowerRoman', '(%4)'),
++  )
++  const at = (index: number, id = 1) => `<w:numPr><w:ilvl w:val="${index}"/><w:numId w:val="${id}"/></w:numPr>`
++  const line = (text: string, settings = '', mark = '') =>
++    `<w:p><w:pPr>${settings}${mark}</w:pPr><w:r><w:t>${text}</w:t></w:r></w:p>`
++
++  /** The lines the model gets from a file with this body, these lists and these styles. */
++  const linesOf = async (body: string[], numbering: string, styles = '') => {
++    const file = await editedSample((parts) => {
++      const main = strFromU8(parts['word/document.xml'])
++      parts['word/document.xml'] = strToU8(
++        main.replace(/<w:body>[\s\S]*<\/w:body>/, () => `<w:body>${body.join('')}</w:body>`),
++      )
++      parts['word/numbering.xml'] = strToU8(`<w:numbering ${word}>${numbering}</w:numbering>`)
++      parts['word/styles.xml'] = strToU8(`<w:styles ${word}>${styles}</w:styles>`)
++    })
++    return (await docx.docxToText(file)).text.split('\n\n')
++  }
++  const note = '[Some automatic paragraph numbers in this Word file could not be worked out and are left out.]'
++
++  test('gives each clause the number Word shows, down to (a) and (i)', async () => {
++    const lines = await linesOf(
++      [
++        line('Parties'),
++        line('Term', at(0)),
++        line('Payment', at(0)),
++        line('Amount', at(1)),
++        line('Dates', at(1)),
++        line('January', at(2)),
++        line('First half', at(3)),
++        line('June', at(2)),
++        line('Late payment', at(1)),
++        line('In euro', at(2)),
++        line('End', at(0)),
++      ],
++      contract + use(1, 1),
++    )
++
++    expect(lines).toEqual([
++      'Parties',
++      '1. Term',
++      '2. Payment',
++      '2.1 Amount',
++      '2.2 Dates',
++      '(a) January',
++      '(i) First half',
++      '(b) June',
++      '2.3 Late payment',
++      '(a) In euro',
++      '3. End',
++    ])
++  })
++
++  test('counts on where the same list goes on, and starts again where the file says so, once', async () => {
++    const lines = await linesOf(
++      [
++        line('A', at(0, 1)),
++        line('B', at(0, 2)),
++        line('Schedule', at(0, 3)),
++        line('C', at(0, 3)),
++        line('Annex', at(0, 4)),
++      ],
++      contract + use(1, 1) + use(2, 1) + use(3, 1, startsAgain(0)) + use(4, 1, startsAgain(0, 7)),
++    )
++
++    expect(lines).toEqual(['1. A', '2. B', '1. Schedule', '2. C', '7. Annex'])
++  })
++
++  test('numbers a heading by its style and the styles that one is based on', async () => {
++    const style = (id: string, inside: string) => `<w:style w:type="paragraph" w:styleId="${id}">${inside}</w:style>`
++    const styles = [
++      style('H1', '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>'),
++      style('H2', '<w:basedOn w:val="H1"/><w:pPr><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr>'),
++      style('Ours', '<w:basedOn w:val="H2"/>'),
++    ].join('')
++    const lines = await linesOf(
++      [
++        line('Scope', '<w:pStyle w:val="H1"/>'),
++        line('Work', '<w:pStyle w:val="H2"/>'),
++        line('Reports', '<w:pStyle w:val="Ours"/>'),
++        line('Not a clause', '<w:pStyle w:val="H1"/><w:numPr><w:numId w:val="0"/></w:numPr>'),
++        line('Money', '<w:pStyle w:val="H1"/>'),
++      ],
++      contract + use(1, 1),
++      styles,
++    )
++
++    expect(lines).toEqual(['1. Scope', '1.1 Work', '1.2 Reports', 'Not a clause', '2. Money'])
++  })
++
++  test('writes Roman numbers and letters in capitals too, and AA after Z', async () => {
++    const lines = await linesOf(
++      [line('A', at(0)), line('B', at(1)), ...Array.from({ length: 28 }, (_, index) => line(`${index}`, at(0, 2)))],
++      list(1, level(0, 'upperRoman', 'Article %1'), level(1, 'decimal', '&lt;%1.%2&gt;')) +
++        list(2, level(0, 'upperLetter', '%1)')) +
++        use(1, 1) +
++        use(2, 2),
++    )
++
++    expect(lines.slice(0, 2)).toEqual(['Article I A', '<I.1> B'])
++    expect(lines.slice(-3)).toEqual(['Z) 25', 'AA) 26', 'BB) 27'])
++  })
++
++  test.each([
++    ['a format it does not know', list(1, level(0, 'ordinal', '%1')), ''],
++    ['a level shown in plain numbers all through', list(1, level(0, 'upperRoman', '%1', '<w:isLgl/>')), ''],
++    ['a restart of its own kind', list(1, level(0, 'decimal', '%1', '<w:lvlRestart w:val="0"/>')), ''],
++    ['its levels in a style', `<w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="L"/></w:abstractNum>`, ''],
++    ['a paragraph deleted with changes tracked', contract, '<w:rPr><w:del w:id="1" w:author="Ana"/></w:rPr>'],
++    ['a paragraph inserted with changes tracked', contract, '<w:rPr><w:ins w:id="1" w:author="Ana"/></w:rPr>'],
++    ['a hidden paragraph', contract, '<w:rPr><w:vanish/></w:rPr>'],
++  ])(
++    'leaves out every number of a list that has %s, says so, and still numbers the next list',
++    async (_, lists, mark) => {
++      const other = list(2, level(0, 'decimal', '%1)'))
++      const lines = await linesOf(
++        [line('W', at(0)), line('X', at(0), mark), line('Y', at(0)), line('Z', at(0, 2))],
++        lists + other + use(1, 1) + use(2, 2),
++        '<w:style w:type="numbering" w:styleId="L"><w:pPr><w:numPr><w:numId w:val="2"/></w:numPr></w:pPr></w:style>',
++      )
++
++      expect(lines.slice(-5)).toEqual([note, 'W', 'X', 'Y', '1) Z'])
++    },
++  )
++
++  test('leaves out every number of a list that comes back to a level it skipped, or names one', async () => {
++    const back = await linesOf([line('A', at(0)), line('B', at(2)), line('C', at(1))], contract + use(1, 1))
++    const named = await linesOf([line('A', at(1))], contract + use(1, 1))
++    const neither = await linesOf([line('A', at(2)), line('B', at(2))], contract + use(1, 1))
++
++    expect(back).toEqual([note, 'A', 'B', 'C'])
++    expect(named).toEqual([note, 'A'])
++    expect(neither).toEqual(['(a) A', '(b) B'])
++  })
++
++  test('counts a clause that ends a section, and not what a paragraph was before a tracked change', async () => {
++    const section = '<w:sectPr><w:type w:val="nextPage"/></w:sectPr>'
++    const lines = await linesOf(
++      [
++        line('A', at(0)),
++        line('B', at(0), section),
++        line('Plain now', '', `<w:pPrChange w:id="1" w:author="Ana"><w:pPr>${at(0)}</w:pPr></w:pPrChange>`),
++        line('C', at(0)),
++      ],
++      contract + use(1, 1),
++    )
++
++    expect(lines).toEqual(['1. A', '2. B', 'Plain now', '3. C'])
++
++    const empty = await linesOf(
++      [line('A', at(0)), `<w:p><w:pPr>${at(0)}${section}</w:pPr></w:p>`, line('B', at(0))],
++      contract + use(1, 1),
++    )
++    expect(empty.filter(Boolean)).toEqual([note, 'A', 'B'])
++  })
++
++  test('leaves bullets and a list the file does not have as they were, with no note', async () => {
++    const lines = await linesOf(
++      [line('A', at(0)), line('B', at(0, 9)), line('C')],
++      list(1, level(0, 'bullet', '•')) + use(1, 1),
++    )
++
++    expect(lines).toEqual(['A', 'B', 'C'])
++  })
++
++  test('is numbered in one pass over many tags that never end', async () => {
++    const started = performance.now()
++    const lists = '<w:abstractNum w:a="'.repeat(20_000) + '<w:lvl w:ilvl="'.repeat(80_000)
++    await linesOf(['<w:p><w:pPr w:a="'.repeat(100_000)], lists, '<w:style w:a="'.repeat(100_000)).catch(() => {})
++
++    expect(performance.now() - started).toBeLessThan(3_000)
++  })
++})
+diff --git a/src/files/transformers/docx-to-text.ts b/src/files/transformers/docx-to-text.ts
+index 79595c7..48381cd 100644
+--- a/src/files/transformers/docx-to-text.ts
++++ b/src/files/transformers/docx-to-text.ts
+@@ -5,6 +5,7 @@
+ import { strFromU8, strToU8, zipSync } from 'fflate'
+ import { unzipWithinLimits, ZipLimitError } from '@/files/unzip-within-limits'
+ import type { StoredFile } from '@/lib/file-blob-storage'
++import { withNumbersWritten } from './docx-numbers'
+ import { endOfSection } from './xml-sections'
+ 
+ const maxUnpackedMib = 4
+@@ -230,8 +231,10 @@ const unpackTextParts = (zip: Uint8Array) => {
+   unpack([mainRelationships])
+   const related = (type: string) => partPath(mainRelationships, type, `word/${type}.xml`)
+   const withBodies = [related('footnotes'), related('endnotes'), related('comments'), main]
+-  unpack([related('styles'), related('numbering'), ...withBodies.flatMap((path) => [relationshipsPath(path), path])])
+-  return { parts, read }
++  const styles = related('styles')
++  const numbering = related('numbering')
++  unpack([styles, numbering, ...withBodies.flatMap((path) => [relationshipsPath(path), path])])
++  return { parts, read, main, styles, numbering }
+ }
+ 
+ const author = (tagRest: string) => {
+@@ -294,9 +297,16 @@ const withEditsWritten = (xml: string, comments: Map<string | undefined, string>
+   })
+ }
+ 
++const numbersNote = '[Some automatic paragraph numbers in this Word file could not be worked out and are left out.]'
++
+ /** The document as a zip of only its {@link unpackTextParts}. Throws, with a message for the model, past the limits. */
+ const textOnlyZip = (zip: Uint8Array) => {
+-  const { parts, read } = unpackTextParts(zip)
++  const { parts, read, main, styles, numbering } = unpackTextParts(zip)
++  const textOf = (path: string) => strFromU8(parts.get(path) ?? new Uint8Array())
++  const numbers = withNumbersWritten(textOf(main), textOf(numbering), textOf(styles))
++  if (numbers.xml !== textOf(main)) {
++    parts.set(main, strToU8(numbers.xml))
++  }
+   const comments = new Map([...parts.values()].flatMap((part) => [...commentsIn(strFromU8(part))]))
+   let edited = false
+   for (const [name, part] of parts) {
+@@ -317,7 +327,8 @@ const textOnlyZip = (zip: Uint8Array) => {
+     )
+   }
+   // Stored, not deflated: the reader would only inflate the parts again.
+-  return { zip: zipSync(Object.fromEntries(parts), { level: 0 }), edited }
++  const notes = [...(edited ? [editsNote] : []), ...(numbers.missing ? [numbersNote] : [])]
++  return { zip: zipSync(Object.fromEntries(parts), { level: 0 }), notes }
+ }
+ 
+ /**
+@@ -327,8 +338,7 @@ const textOnlyZip = (zip: Uint8Array) => {
+  */
+ export const docxToText = async (file: StoredFile): Promise<{ text: string }> => {
+   const mammoth = await import('mammoth')
+-  const { zip, edited } = textOnlyZip(new Uint8Array(await file.blob.arrayBuffer()))
++  const { zip, notes } = textOnlyZip(new Uint8Array(await file.blob.arrayBuffer()))
+   const result = await mammoth.extractRawText({ arrayBuffer: zip.buffer })
+-  const text = result.value.trim()
+-  return { text: edited ? `${editsNote}\n\n${text}` : text }
++  return { text: [...notes, result.value.trim()].join('\n\n') }
+ }
