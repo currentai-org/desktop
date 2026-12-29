@@ -61,7 +61,8 @@ late = threading.Timer(240, too_late)
 late.daemon = True  # an error below ends the run at once
 late.start()
 # Playwright takes any version of the app's browser part; Microsoft's Edge driver refuses every version but its own.
-page = sync_playwright().start().chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
+playwright = sync_playwright().start()
+page = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
 text, title = page.inner_text("body"), page.title()
 page.screenshot(path="first-screen.png")
 
@@ -79,6 +80,40 @@ if "organisation's address" not in text:
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
 wrong += no_cloud_for_a_member(lambda script: page.evaluate("() => {" + script + "}"))
+# TRIAL, not to merge: does a timer in the app keep its pace while another window covers the whole screen?
+late.cancel()
+COVER = """
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object System.Windows.Forms.Form
+$f.FormBorderStyle = 'None'; $f.WindowState = 'Maximized'; $f.TopMost = $true
+$f.Add_Shown({ $f.Activate() }); [System.Windows.Forms.Application]::Run($f)
+"""
+def at(script):
+    """Runs one script in the app. The driver makes a page act as if in front, so it is connected only this long."""
+    with sync_playwright() as p:
+        browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
+        try:
+            return browser.contexts[0].pages[0].evaluate(script)
+        finally:
+            browser.close()
+
+
+playwright.stop()
+at("() => { window.ticks = []; setInterval(() => window.ticks.push([Date.now(), document.visibilityState, document.hasFocus()]), 3000) }")
+time.sleep(30)
+covered = time.time()
+cover = subprocess.Popen(["powershell", "-NoProfile", "-Sta", "-Command", COVER])
+time.sleep(10)
+state()  # the picture shows whether the screen is covered
+time.sleep(8 * 60)
+shown = time.time()
+at("() => void window.__TAURI_INTERNALS__.invoke('show_main_window')")
+time.sleep(5)
+for minute in range(-1, 9):
+    of = [t for t in at("() => window.ticks") if minute <= (t[0] / 1000 - covered) / 60 < minute + 1 and t[0] / 1000 < shown]
+    print(f"TRIAL minute {minute} from the covering: {len(of)} ticks of 20 {of[-1:]}", flush=True)
+state()
+cover.kill()
 print(text[:1500])
 print("\n".join(f"::error::{w}" for w in wrong) or "PASS")
 sys.stdout.flush()
