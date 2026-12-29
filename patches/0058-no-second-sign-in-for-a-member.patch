@@ -1,0 +1,173 @@
+No sign-in or cloud of Thunderbolt's own for someone in an organisation
+
+The sidebar's Sign in button opens Thunderbolt's own sign-in by email, with its waiting list. Settings has two more ways
+there: Sync This Device With Cloud, which would send the chats to Thunderbolt's cloud, and Use Cloud Proxy. Someone who
+joined an organisation has already signed in there, so the app no longer offers them these three. Sync or the proxy that
+is already on stays in Settings, so it can be turned off. An app without an organisation stays as it is.
+
+The Network card keeps its indentation, so that the patch stays small.
+
+Drop this when Thunderbolt lets an organisation's file turn its own sign-in off.
+
+diff --git a/src/components/sidebar-footer.tsx b/src/components/sidebar-footer.tsx
+index d62372a..fe2a93f 100644
+--- a/src/components/sidebar-footer.tsx
++++ b/src/components/sidebar-footer.tsx
+@@ -28,6 +28,7 @@ import { BrandGradientIcon } from '@/components/ui/brand-gradient-icon'
+ import { Button } from '@/components/ui/button'
+ import { mobileCardMenuItemClass } from '@/components/ui/mobile-card-menu'
+ import { NavLink } from '@/components/ui/nav-link'
++import { getJoined } from '@/org-setup/org-setup'
+ import { ResponsivePopover } from '@/components/ui/responsive-popover'
+ import { MobileSidebarScrim } from '@/components/ui/scrim'
+ import { SidebarFooter as ShadcnSidebarFooter, useSidebar } from '@/components/ui/sidebar'
+@@ -446,7 +447,8 @@ export const SidebarFooter = ({ className }: SidebarFooterProps) => {
+   // Minimal mode has no account or cloud control, and with it goes the dev menu;
+   // the control also waits for `/config` so it never paints and then vanishes.
+   // The mobile footer keeps its New Chat button, which nothing else on mobile offers.
+-  if (minimalMode || !configLoaded) {
++  // Someone in an organisation has no use for an account at Thunderbolt, and its Sign in would pass for the organisation's.
++  if (minimalMode || !configLoaded || (!user && getJoined())) {
+     if (!isMobile) {
+       return null
+     }
+diff --git a/src/org-setup/no-second-sign-in.test.tsx b/src/org-setup/no-second-sign-in.test.tsx
+new file mode 100644
+index 0000000..2d5bc32
+--- /dev/null
++++ b/src/org-setup/no-second-sign-in.test.tsx
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import type { ReactElement, ReactNode } from 'react'
++import { MemoryRouter } from 'react-router'
++import { useConfigStore } from '@/api/config-store'
++import { SidebarFooter } from '@/components/sidebar-footer'
++import { SidebarProvider } from '@/components/ui/sidebar'
++import { SignInModalProvider } from '@/contexts'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { createMockAuthClient } from '@/test-utils/auth-client'
++import { createTestProvider } from '@/test-utils/test-provider'
++import PreferencesSettingsPage from '@/settings/preferences'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++
++const joined = () => localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://assistant.example.org' }))
++const cloud = { cloudUrl: 'https://cloud.example.com/v1', syncEnabled: true }
++
++describe("Thunderbolt's own sign-in", () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(() => {
++    useConfigStore.setState({ config: {}, configLoaded: true })
++    useLocalSettingsStore.setState({ cloudUrl: '', syncEnabled: false })
++  })
++  afterEach(() => {
++    cleanup()
++    localStorage.clear()
++    useConfigStore.setState({ config: {}, configLoaded: false })
++    useLocalSettingsStore.setState({ cloudUrl: '', syncEnabled: false })
++  })
++
++  const show = (page: ReactElement, user?: { id: string; email: string }) => {
++    const TestProvider = createTestProvider({ authClient: createMockAuthClient({ session: user ? { user } : null }) })
++    const wrapper = ({ children }: { children: ReactNode }) => (
++      <MemoryRouter>
++        <TestProvider>
++          <SignInModalProvider>
++            <SidebarProvider>{children}</SidebarProvider>
++          </SignInModalProvider>
++        </TestProvider>
++      </MemoryRouter>
++    )
++    render(page, { wrapper })
++  }
++
++  it('is in the sidebar without an organisation, and gone for someone who joined one', () => {
++    show(<SidebarFooter />)
++    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeNull()
++    cleanup()
++    joined()
++    show(<SidebarFooter />)
++    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
++  })
++
++  const settings = <PreferencesSettingsPage isStandalone={() => true} />
++  const offers = () => [
++    screen.queryByText('Sync This Device With Cloud') !== null,
++    screen.queryByRole('switch', { name: 'Use Cloud Proxy' }) !== null,
++  ]
++
++  it('is in Settings without an organisation, and gone for someone who joined one', () => {
++    show(settings)
++    expect(offers()).toEqual([true, true])
++    cleanup()
++    joined()
++    show(settings)
++    expect(offers()).toEqual([false, false])
++    expect(screen.queryByRole('button', { name: 'Export Your Data' })).not.toBeNull()
++  })
++
++  it('leaves what was already on in Settings, so it can be turned off', async () => {
++    joined()
++    localStorage.setItem('proxy_enabled', 'true')
++    useLocalSettingsStore.setState(cloud)
++    show(settings, { id: 'user-1', email: 'a@example.org' })
++    expect(offers()).toEqual([true, true])
++    fireEvent.click(screen.getByRole('switch', { name: 'Use Cloud Proxy' }))
++    expect(localStorage.getItem('proxy_enabled')).not.toBe('true')
++    fireEvent.click(screen.getByRole('switch', { name: 'Sync This Device With Cloud' }))
++    await waitFor(() => expect(useLocalSettingsStore.getState().syncEnabled).toBe(false))
++    expect(offers()).toEqual([true, true])
++    cleanup()
++    useLocalSettingsStore.setState({ ...cloud, syncEnabled: false })
++    show(settings, { id: 'user-1', email: 'a@example.org' })
++    expect(offers()).toEqual([false, false])
++  })
++})
+diff --git a/src/settings/preferences.tsx b/src/settings/preferences.tsx
+index 029c38d..55f85b2 100644
+--- a/src/settings/preferences.tsx
++++ b/src/settings/preferences.tsx
+@@ -8,6 +8,7 @@ import { useAppName, useBrandingLinks } from '@/lib/branding-selectors'
+ import { useAuth, useDatabase } from '@/contexts'
+ import { useSignInModal } from '@/contexts/sign-in-modal-context'
+ import { useLocalStorage } from '@/hooks/use-local-storage'
++import { getJoined } from '@/org-setup/org-setup'
+ import { useLocationNameDisplay } from '@/hooks/use-location-name-display'
+ import { fetchEnglishLocationName, type LocationData } from '@/lib/locations'
+ import { updateSettings } from '@/dal'
+@@ -194,6 +195,9 @@ const PreferencesSettingsPage = ({ isStandalone = isTauri }: { isStandalone?: ()
+   const syncActive = syncEnabled && !keysMissing
+   const { connectionStatus } = usePowerSyncStatus()
+   const isConnecting = connectionStatus === 'connecting'
++  // Someone in an organisation isn't offered Thunderbolt's cloud. What is on already stays here, to turn it off.
++  const [offersProxy] = useState(() => !getJoined() || (!!cloudUrl && effectiveProxyEnabled))
++  const [offersSync] = useState(() => !getJoined() || (!!cloudUrl && syncEnabled))
+ 
+   // Use our useSettings hook for all settings
+   const {
+@@ -899,6 +903,7 @@ const PreferencesSettingsPage = ({ isStandalone = isTauri }: { isStandalone?: ()
+ 
+       <div className="h-6" />
+ 
++      {offersProxy && (<>
+       <SectionCard title={t`Network`}>
+         <div className="flex items-center justify-between gap-4">
+           <div className="flex flex-col gap-1">
+@@ -943,10 +948,11 @@ const PreferencesSettingsPage = ({ isStandalone = isTauri }: { isStandalone?: ()
+       </SectionCard>
+ 
+       <div className="h-6" />
++      </>)}
+ 
+       <SectionCard title={t`Data`}>
+         <div className="flex flex-col gap-6">
+-          {isFullUser ? (
++          {!offersSync ? null : isFullUser ? (
+             <div className="flex-row flex items-center gap-4 justify-between">
+               <div>
+                 <label className="text-sm font-medium">
