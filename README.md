@@ -32,6 +32,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
+- Copying an answer keeps the titles and addresses of the pages it cites, in a list under the text.
 - When your organisation's rules refused something an answer tried to do, or a service answered from shared access instead of your
   own account, a line under the answer says so and names the service.
 - When a question fails, the line that says why comes into view, and a spending limit that is used up is named as that.

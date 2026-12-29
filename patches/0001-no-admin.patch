@@ -15,6 +15,6 @@ index d5488e9..374deaf 100644
 - */
 -export const loadAdminModule = () => import('../../admin')
 +/** This build carries no admin/: it has no licence. The app shows these only to an organisation's administrators. */
-+const none = () => null
++const none = (_: Record<string, unknown>) => null
 +
 +export const loadAdminModule = async () => ({ default: none, AdminSidebar: none })

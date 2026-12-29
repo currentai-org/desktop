@@ -11,6 +11,11 @@ MODEL = "example-large"
 PERSON = "Ana Silva"
 SHARED = "Cards used shared access for this answer, not your own account."
 REFUSED = "Cards: your organisation\u2019s rules don\u2019t allow something this answer tried to do there."
+# What the web search finds, an answer that cites it, and what Copy must hand over: the numbers are buttons, so they go.
+FOUND = [("Opening hours", "https://www.example.com/hours"), ("House rules", "https://www.example.com/rules"),
+         ("Getting here", "https://www.example.net/map")]
+CITING = "The shelter opens at nine [1]. Dogs stay on a lead, and the bus stops outside [2][3]."
+COPIED = "The shelter opens at nine . Dogs stay on a lead, and the bus stops outside .\n\n" + "\n".join(f"{t}: {u}" for t, u in FOUND)
 came = []  # what reached the outside address, and which tools ran
 told = []  # the instructions the model was given
 MEMBERS = {"schemaVersion": 1, "signInTo": "cards", "mcpServers": [{"name": "cards", "url": f"https://{HOST}/mcp"}]}
@@ -104,11 +109,13 @@ def model(messages, offered):
     results = [text_of(m["content"]) for m in messages[at:] if m["role"] == "tool"]
     name = next((n for n in offered if n.endswith(told[1])), None)
     if name and name not in made:
-        return (name, "{}"), ""
+        return (name, json.dumps({"query": "a made-up shelter", "max_results": 3}) if told[1] == "search" else "{}"), ""
     # The app may hold tools back until the model asks for them by the names its instructions list.
     listed = re.search(rf"[\w.-]*{told[1]}", " ".join(text_of(m["content"]) for m in messages if m["role"] == "system"))
     if not name and listed and "load_tools" in offered and "load_tools" not in made:
         return ("load_tools", json.dumps({"names": [listed[0]]})), ""
+    if told[1] == "search" and results:
+        return None, CITING
     return None, f"Answer {told[1]}. The tool said: {results[-1] if results else 'nothing'}"
 
 
@@ -160,7 +167,9 @@ def answer(host, method, path, body):
     if url.path == "/api/v1/models":
         return as_json({"object": "list", "data": [{"id": MODEL, "object": "model"}]})
     if url.path == "/api/v1/tools":
-        return as_json({"data": []})
+        return as_json({"data": [{"id": "otari_web_search", "direct_available": True}]})
+    if url.path == "/api/v1/search":
+        return as_json({"results": [{"title": t, "url": u, "snippet": f"Made up: {t}"} for t, u in FOUND]})
     if url.path == "/api/v1/chat/completions":
         asked = json.loads(body)
         said = [(m["role"], text_of(m["content"])) for m in asked.get("messages") or []]
@@ -249,6 +258,17 @@ def member(d, opened, picture=lambda name: None):
         picture(tool)
     if not any(f"User name: {PERSON}" in words for words in told):
         wrong.append("the model isn't told the person's name")
+
+    ask("CALL search")
+    until("the answer that cites the web", lambda: "The shelter opens at nine" in chat_text())
+    # What the app hands over. A press by script is no person's press, so the browser may keep it off the real clipboard.
+    d.execute_script("window.copied = []; navigator.clipboard.writeText = async (text) => { copied.push(text) }")
+    until("the button that copies the answer", lambda: d.execute_script("""const b = document.querySelectorAll(
+      'main button[aria-label="Copy message"]'); if (b.length > 1) b[b.length - 1].click(); return b.length > 1"""))  # the question has one too
+    until("a copy", lambda: d.execute_script("return copied.length"))
+    picture("copied")
+    if (copy := d.execute_script("return copied[0]")) != COPIED:
+        wrong.append(f"the copy of an answer isn't its text and its three pages: {copy!r}")
 
     ask("MODEL GONE")
     gone = "If other websites open, the problem isn't your internet."
