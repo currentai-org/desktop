@@ -5,7 +5,8 @@ now shows it under the answer. Only a server in the organisation's file may brin
 as before. The page is read from the server when it is shown, so it is in no chat and reaches no model.
 
 The app's own policy stops scripts in a frame the app makes, so a page of the organisation's server holds the widget:
-/.well-known/ai-organisation-widget. In it a widget can't load anything. Without that page there is no widget.
+/.well-known/ai-organisation-widget. Without that page there is no widget. What keeps a widget from loading anything is
+that page's own headers, not the app: the organisation's server has to send them, and Current AI's recipe does.
 
 A widget gets its call's input and result and the theme. It may set its height and ask to open a link, which always asks
 the person first. Everything else is refused, a tool call included.
@@ -134,10 +135,10 @@ index e7efc0f..29e9a43 100644
  
 diff --git a/src/org-setup/tool-widget.test.tsx b/src/org-setup/tool-widget.test.tsx
 new file mode 100644
-index 0000000..259936c
+index 0000000..ffe5f2c
 --- /dev/null
 +++ b/src/org-setup/tool-widget.test.tsx
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,125 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -247,8 +248,10 @@ index 0000000..259936c
 +    expect(frame.src).toBe('https://assistant.example.org/.well-known/ai-organisation-widget')
 +
 +    const sent: unknown[] = []
-+    frame.contentWindow!.postMessage = ((message: unknown) => sent.push(message)) as never
-+    const say = (data: unknown, source: unknown = frame.contentWindow) =>
++    // The test page loads no frame, so the frame's window is a stand-in.
++    const inside = { postMessage: (message: unknown) => sent.push(message) }
++    Object.defineProperty(frame, 'contentWindow', { value: inside })
++    const say = (data: unknown, source: unknown = inside) =>
 +      act(async () => void window.dispatchEvent(new MessageEvent('message', { data, source: source as Window })))
 +    const link = { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url: 'https://example.org/more' } }
 +    await say({ holder: 'ready' }, window)
