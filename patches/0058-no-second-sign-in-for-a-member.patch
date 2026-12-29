@@ -33,15 +33,15 @@ index d62372a..fe2a93f 100644
      }
 diff --git a/src/org-setup/no-second-sign-in.test.tsx b/src/org-setup/no-second-sign-in.test.tsx
 new file mode 100644
-index 0000000..5dfd203
+index 0000000..2d5bc32
 --- /dev/null
 +++ b/src/org-setup/no-second-sign-in.test.tsx
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
-+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 +import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 +import type { ReactElement, ReactNode } from 'react'
 +import { MemoryRouter } from 'react-router'
@@ -111,7 +111,7 @@ index 0000000..5dfd203
 +    expect(screen.queryByRole('button', { name: 'Export Your Data' })).not.toBeNull()
 +  })
 +
-+  it('leaves what was already on in Settings, so it can be turned off', () => {
++  it('leaves what was already on in Settings, so it can be turned off', async () => {
 +    joined()
 +    localStorage.setItem('proxy_enabled', 'true')
 +    useLocalSettingsStore.setState(cloud)
@@ -119,6 +119,8 @@ index 0000000..5dfd203
 +    expect(offers()).toEqual([true, true])
 +    fireEvent.click(screen.getByRole('switch', { name: 'Use Cloud Proxy' }))
 +    expect(localStorage.getItem('proxy_enabled')).not.toBe('true')
++    fireEvent.click(screen.getByRole('switch', { name: 'Sync This Device With Cloud' }))
++    await waitFor(() => expect(useLocalSettingsStore.getState().syncEnabled).toBe(false))
 +    expect(offers()).toEqual([true, true])
 +    cleanup()
 +    useLocalSettingsStore.setState({ ...cloud, syncEnabled: false })
