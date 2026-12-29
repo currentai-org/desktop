@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+from member import no_cloud_for_a_member
+
 setup, name = Path(sys.argv[1]).resolve(), sys.argv[2]
 subprocess.run([str(setup), "/S"], check=True, timeout=300)
 app = Path(os.environ["LOCALAPPDATA"], name, "currentai-desktop.exe")
@@ -76,6 +78,7 @@ if "organisation's address" not in text:
     wrong.append("the first screen doesn't ask for the organisation's address")
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
+wrong += no_cloud_for_a_member(lambda script: page.evaluate("() => {" + script + "}"))
 print(text[:1500])
 print("\n".join(f"::error::{w}" for w in wrong) or "PASS")
 sys.stdout.flush()
