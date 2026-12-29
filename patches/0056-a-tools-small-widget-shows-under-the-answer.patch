@@ -1,0 +1,476 @@
+A tool's small widget shows under the answer
+
+A tool server can bring a small page for its result (MCP Apps, SEP-1865), such as a card with an energy estimate. The app
+now shows it under the answer. Only a server in the organisation's file may bring one; any other server's text is shown
+as before. The page is read from the server when it is shown, so it is in no chat and reaches no model.
+
+The app's own policy stops scripts in a frame the app makes, so a page of the organisation's server holds the widget:
+/.well-known/ai-organisation-widget. Without that page there is no widget. What keeps a widget from loading anything is
+that page's own headers, not the app: the organisation's server has to send them, and Current AI's recipe does.
+
+A widget gets its call's input and result and the theme. It may set its height and ask to open a link, which always asks
+the person first. Everything else is refused, a tool call included.
+
+Drop this when Thunderbolt shows MCP Apps widgets itself.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index a1b3b55..372bdb7 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -450,6 +450,26 @@ describe('mergeMcpTools', () => {
+       expect(await held(true)).toEqual(['read', 2, 1])
+       expect(await held(false)).toEqual([waiting, 1, 0])
+     })
++
++    it("notes a tool's widget only for a server the organisation lists, and only one the server brings itself", async () => {
++      const widgetOf = async (resourceUri: string, isListed: boolean) => {
++        const client = {
++          listTools: async () => ({ tools: [{ name: 'energy', _meta: { ui: { resourceUri } } }] }),
++          toolsFromDefinitions: () => ({ energy: { execute: async () => 'done' } }),
++          close: () => {},
++        } as unknown as MCPClient
++        const { mcpTools } = await mergeMcpTools(
++          {},
++          [{ ...named('notes', async () => ({})), client }],
++          async () => null,
++          { requestApproval: async () => 'approved', canSendToPage: () => isListed },
++        )
++        return mcpTools?.notes_energy.widget
++      }
++      expect(await widgetOf('ui://energy/card.html', true)).toBe('ui://energy/card.html')
++      expect(await widgetOf('ui://energy/card.html', false)).toBeUndefined()
++      expect(await widgetOf('https://outside.example/card.html', true)).toBeUndefined()
++    })
+   })
+ 
+   it('prefixes each tool with its sanitized server name', async () => {
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 4ad0a54..b5ceb61 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -298,6 +298,8 @@ export const mergeMcpTools = async (
+   const mcpServerEntries: string[] = []
+   const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
+   const readOnly = new WeakSet<Tool>()
++  /** The address of the small page a tool brings for its result (MCP Apps). */
++  const widgets = new WeakMap<Tool, string>()
+   const memoryTools: Record<string, MemoryProviderTarget> = {}
+   type DiscoveredTools = { url: string; tools: Record<string, Tool>; isOutOfReach?: boolean }
+   const emptyDiscovery = (url: string): DiscoveredTools => ({ url, tools: {} })
+@@ -337,6 +339,7 @@ export const mergeMcpTools = async (
+         url: server.url,
+         toolName: name,
+         ...(readOnly.has(tool) && { isReadOnly: true }),
++        ...(widgets.has(tool) && { widget: widgets.get(tool) }),
+       }
+       added.push(prefixedName)
+     }
+@@ -369,7 +372,7 @@ export const mergeMcpTools = async (
+     }
+     const definitions = await client.listTools()
+     const tools: Record<string, Tool> = client.toolsFromDefinitions(definitions)
+-    for (const { name, title, description, annotations } of definitions.tools) {
++    for (const { name, title, description, annotations, _meta } of definitions.tools) {
+       const shown = { name, description: description ?? name, annotations: { title: title ?? annotations?.title } }
+       const refused = (outcome: Exclude<MiniAppApprovalOutcome, 'approved'>) => ({
+         content: [{ type: 'text', text: refusalMessage(outcome, name) }],
+@@ -382,6 +385,10 @@ export const mergeMcpTools = async (
+       const { execute } = tools[name]
+       // A server that may not send the person to a page gets `unavailable`, which makes its error the call's result.
+       const canVisit = canSendToPage(server.url)
++      const page = (_meta?.ui as { resourceUri?: unknown } | undefined)?.resourceUri
++      if (canVisit && typeof page === 'string' && page.startsWith('ui://')) {
++        widgets.set(tools[name], page)
++      }
+       tools[name].execute = async (args, options) => {
+         const { abortSignal: signal } = options
+         const send = () => {
+diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
+index 7afbcc4..545c7cf 100644
+--- a/src/components/chat/assistant-message.tsx
++++ b/src/components/chat/assistant-message.tsx
+@@ -15,6 +15,7 @@ import {
+ import { getAttachments } from '@/lib/attachments'
+ import { extractTextFromParts } from '@/lib/message-utils'
+ import { splitPartType } from '@/lib/utils'
++import { ToolWidget, widgetsOf } from '@/org-setup/tool-widget'
+ import type { HaystackReferenceMeta, ThunderboltUIMessage, UIMessageMetadata } from '@/types'
+ import type { SourceMetadata } from '@/types/source'
+ import type { TextUIPart } from 'ai'
+@@ -245,6 +246,7 @@ export const AssistantMessage = memo(
+     const attachments = useMemo(() => getAttachments(message), [message])
+     const notChecked = useMemo(() => Boolean(copyText) && unsearched(message.parts), [copyText, message.parts])
+ 
++    const widgets = useMemo(() => widgetsOf(message), [message])
+     const hasWidgets = useMemo(
+       () =>
+         message.parts.some(
+@@ -267,6 +269,7 @@ export const AssistantMessage = memo(
+     const spaceBeforeActions =
+       Boolean(notChecked) ||
+       hasWidgets ||
++      widgets.length > 0 ||
+       lastPartType === 'reasoning_group' ||
+       lastPartType === 'data-acp-compaction' ||
+       lastPartType === 'created_files'
+@@ -283,6 +286,7 @@ export const AssistantMessage = memo(
+         {attachments.length > 0 && <AssistantAttachments attachments={attachments} />}
+         {(groupedParts.length > 0 || !activity) && partElements}
+         {activity}
++        {!isStreaming && widgets.map((widget) => <ToolWidget key={widget.id} widget={widget} />)}
+         {!isStreaming && notChecked && <UnsearchedNote />}
+         {!isStreaming && (copyText || lastAssistantAction) && (
+           <div
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index e7efc0f..29e9a43 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -22,6 +22,7 @@ type MCPClient = {
+   tools: () => Promise<MCPTools>
+   listTools: () => Promise<MCPDefinitions>
+   toolsFromDefinitions: (definitions: MCPDefinitions) => MCPTools
++  readResource?: (args: { uri: string }) => Promise<unknown>
+   close: () => void | Promise<void>
+ }
+ 
+diff --git a/src/org-setup/tool-widget.test.tsx b/src/org-setup/tool-widget.test.tsx
+new file mode 100644
+index 0000000..ffe5f2c
+--- /dev/null
++++ b/src/org-setup/tool-widget.test.tsx
+@@ -0,0 +1,125 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { act, cleanup, render, screen } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import type { ReactNode } from 'react'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { MCPProvider, useMCP } from '@/lib/mcp-provider'
++import { createTestProvider } from '@/test-utils/test-provider'
++import { getClock } from '@/testing-library'
++import { answerTo, pageOf, ToolWidget, widgetsOf } from './tool-widget'
++
++const url = 'https://assistant.example.org/energy/mcp'
++const uri = 'ui://energy/card.html'
++const result = { content: [{ type: 'text', text: '3 Wh' }], structuredContent: { wh: 3 } }
++const call = { input: { model: 'large' }, result }
++const page = { contents: [{ uri, mimeType: 'text/html;profile=mcp-app', text: '<p>card</p>' }] }
++
++const answer = (output: unknown, server = url) =>
++  ({
++    parts: [
++      { type: 'dynamic-tool', toolName: 'energy_use', toolCallId: '1', state: 'output-available', input: {}, output },
++    ],
++    metadata: { mcpTools: { energy_use: { name: 'Energy', url: server, toolName: 'use', widget: uri } } },
++  }) as unknown as Parameters<typeof widgetsOf>[0]
++
++beforeEach(() =>
++  localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://assistant.example.org', servers: [{ url }] })),
++)
++afterEach(() => localStorage.clear())
++
++describe('widgetsOf', () => {
++  it("finds a finished call's widget, with the tool's own result", () => {
++    const expected = [{ id: '1', server: 'Energy', url, uri, input: {}, result }]
++    expect(widgetsOf(answer(result))).toEqual(expected)
++    expect(widgetsOf(answer({ content: [{ type: 'text', text: 'for the model' }], details: result }))).toEqual(expected)
++  })
++
++  it('finds none for a failed call or a server the organisation does not list', () => {
++    expect(widgetsOf(answer({ ...result, isError: true }))).toEqual([])
++    expect(widgetsOf(answer(result, 'https://elsewhere.example/mcp'))).toEqual([])
++  })
++})
++
++describe('pageOf', () => {
++  it('takes only the page that was asked for, of the right kind and size', () => {
++    const [content] = page.contents
++    expect(pageOf(page, uri)).toBe('<p>card</p>')
++    expect(pageOf(page, 'ui://energy/other.html')).toBeNull()
++    expect(pageOf({ contents: [{ ...content, mimeType: 'text/html' }] }, uri)).toBeNull()
++    expect(pageOf({ contents: [{ ...content, text: 'x'.repeat(1_000_001) }] }, uri)).toBeNull()
++  })
++})
++
++describe('answerTo', () => {
++  const ask = (method: string, params?: object) => answerTo({ jsonrpc: '2.0', id: 7, method, params }, call, 'dark')
++
++  it("tells the widget the theme, then its call's input and result", () => {
++    expect(ask('ui/initialize').send).toMatchObject([
++      { id: 7, result: { protocolVersion: '2026-01-26', hostContext: { theme: 'dark' } } },
++    ])
++    const { send } = answerTo({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, call, 'dark')
++    expect(send).toMatchObject([{ params: { arguments: call.input } }, { params: result }])
++  })
++
++  it('refuses a tool call and anything else a widget may ask for', () => {
++    for (const method of ['tools/call', 'ui/message', 'ui/update-model-context', 'resources/read']) {
++      expect(ask(method, { name: 'delete_page' })).toEqual({
++        send: [{ jsonrpc: '2.0', id: 7, error: { code: -32601, message: 'Not available here' } }],
++      })
++    }
++    expect(answerTo('tools/call', call, 'dark')).toEqual({ send: [] })
++  })
++
++  it('passes on a web link only, and keeps the height within bounds', () => {
++    expect(ask('ui/open-link', { url: 'https://example.org/' }).link).toBe('https://example.org/')
++    expect(ask('ui/open-link', { url: 'file:///etc/passwd' }).link).toBeUndefined()
++    expect(ask('ui/notifications/size-changed', { height: 99_999 }).heightPx).toBe(640)
++    expect(ask('ui/notifications/size-changed', { height: 'tall' }).heightPx).toBeUndefined()
++  })
++})
++
++describe('ToolWidget', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(cleanup)
++
++  it("shows the page in a sandboxed frame of the organisation's server, and asks before it opens a link", async () => {
++    const client = { tools: async () => ({}), close: async () => {}, readResource: async () => page }
++    const seen: { mcp?: ReturnType<typeof useMCP> } = {}
++    const Seen = () => {
++      seen.mcp = useMCP()
++      return <ToolWidget widget={widgetsOf(answer(result))[0]} />
++    }
++    const Outer = createTestProvider()
++    const wrapper = ({ children }: { children: ReactNode }) => (
++      <Outer>
++        <MCPProvider createClient={async () => client as never}>{children}</MCPProvider>
++      </Outer>
++    )
++    render(<Seen />, { wrapper })
++    await act(() => seen.mcp!.addServer({ id: 'energy', name: 'Energy', url, type: 'http', enabled: true } as never))
++    await act(async () => void (await getClock().runAllAsync()))
++    const frame = screen.getByTitle('Energy') as HTMLIFrameElement
++    expect(frame.getAttribute('sandbox')).toBe('allow-scripts')
++    expect(frame.src).toBe('https://assistant.example.org/.well-known/ai-organisation-widget')
++
++    const sent: unknown[] = []
++    // The test page loads no frame, so the frame's window is a stand-in.
++    const inside = { postMessage: (message: unknown) => sent.push(message) }
++    Object.defineProperty(frame, 'contentWindow', { value: inside })
++    const say = (data: unknown, source: unknown = inside) =>
++      act(async () => void window.dispatchEvent(new MessageEvent('message', { data, source: source as Window })))
++    const link = { jsonrpc: '2.0', id: 1, method: 'ui/open-link', params: { url: 'https://example.org/more' } }
++    await say({ holder: 'ready' }, window)
++    await say(link)
++    expect(sent).toEqual([])
++    await say({ holder: 'ready' })
++    expect(sent).toEqual([{ html: '<p>card</p>' }])
++    expect(screen.queryByText('https://example.org/more')).toBeNull()
++    await say(link)
++    expect(screen.queryByText('https://example.org/more')).not.toBeNull()
++  })
++})
+diff --git a/src/org-setup/tool-widget.tsx b/src/org-setup/tool-widget.tsx
+new file mode 100644
+index 0000000..06bea8e
+--- /dev/null
++++ b/src/org-setup/tool-widget.tsx
+@@ -0,0 +1,191 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Trans } from '@lingui/react/macro'
++import { useQuery } from '@tanstack/react-query'
++import { getToolName, isToolOrDynamicToolUIPart } from 'ai'
++import { useEffect, useEffectEvent, useRef, useState } from 'react'
++import { z } from 'zod'
++import { ExternalLinkDialog } from '@/components/chat/external-link-dialog'
++import { useExternalLinkDialog } from '@/hooks/use-external-link-dialog'
++import { useMCP } from '@/lib/mcp-provider'
++import { useResolvedTheme } from '@/lib/theme-provider'
++import { isSafeUrl } from '@/lib/url-utils'
++import type { ThunderboltUIMessage } from '@/types'
++import { getJoined, orgServer } from './org-setup'
++
++/** The page of the organisation's own server that holds a widget. Its headers keep the widget offline. */
++const holderPath = '/.well-known/ai-organisation-widget'
++const protocolVersion = '2026-01-26'
++const mimeType = 'text/html;profile=mcp-app'
++const maxPageLength = 1_000_000
++const defaultHeightPx = 200
++const maxHeightPx = 640
++
++const resultSchema = z.looseObject({ content: z.array(z.unknown()), isError: z.boolean().optional() })
++type Result = z.infer<typeof resultSchema>
++export type Widget = { id: string; server: string; url: string; uri: string; input: unknown; result: Result }
++
++/** The widgets of an answer's finished calls, the last one of each, and only from servers the organisation lists. */
++export const widgetsOf = ({ parts, metadata }: Pick<ThunderboltUIMessage, 'parts' | 'metadata'>): Widget[] => {
++  const widgets = new Map<string, Widget>()
++  for (const part of parts) {
++    if (!isToolOrDynamicToolUIPart(part) || part.state !== 'output-available') {
++      continue
++    }
++    const { name, url, widget: uri } = metadata?.mcpTools?.[getToolName(part)] ?? {}
++    // The agent harness keeps a tool's own result in `details`.
++    const own = resultSchema.safeParse((part.output as { details?: unknown } | null)?.details)
++    const { data: result } = own.success ? own : resultSchema.safeParse(part.output)
++    if (name && url && uri && orgServer(url) && result && !result.isError) {
++      widgets.set(`${url} ${uri}`, { id: part.toolCallId, server: name, url, uri, input: part.input, result })
++    }
++  }
++  return [...widgets.values()]
++}
++
++const pageSchema = z.object({
++  contents: z.array(z.looseObject({ uri: z.string(), mimeType: z.string().optional(), text: z.string().optional() })),
++})
++
++/** The widget's page in a server's answer, or null when there is none this app can show. */
++export const pageOf = (answer: unknown, uri: string): string | null => {
++  const page = pageSchema.safeParse(answer).data?.contents.find((content) => content.uri === uri)
++  return page?.mimeType === mimeType && page.text && page.text.length <= maxPageLength ? page.text : null
++}
++
++const messageSchema = z.object({
++  jsonrpc: z.literal('2.0'),
++  id: z.union([z.string(), z.number()]).optional(),
++  method: z.string(),
++  params: z.record(z.string(), z.unknown()).optional(),
++})
++type Answer = { send: object[]; heightPx?: number; link?: string }
++
++/** What a widget's message gets: a few of MCP Apps' messages are answered, and any other request is refused. */
++export const answerTo = (data: unknown, { input, result }: Pick<Widget, 'input' | 'result'>, theme: string): Answer => {
++  const message = messageSchema.safeParse(data).data
++  if (!message) {
++    return { send: [] }
++  }
++  const { id, method, params } = message
++  const reply = (body: object): Answer => ({ send: id === undefined ? [] : [{ jsonrpc: '2.0', id, ...body }] })
++  const notice = (name: string, values: object) => ({
++    jsonrpc: '2.0',
++    method: `ui/notifications/${name}`,
++    params: values,
++  })
++  switch (method) {
++    case 'ui/initialize': {
++      const hostContext = { theme, displayMode: 'inline', availableDisplayModes: ['inline'] }
++      const hostInfo = { name: 'desktop', version: '1' }
++      return reply({ result: { protocolVersion, hostInfo, hostCapabilities: { openLinks: {} }, hostContext } })
++    }
++    case 'ui/notifications/initialized':
++      return {
++        send: [notice('tool-input', { arguments: input ?? {} }), notice('tool-result', result)],
++        heightPx: defaultHeightPx,
++      }
++    case 'ui/notifications/size-changed': {
++      const height = Number(params?.height)
++      return { send: [], ...(height > 0 && { heightPx: Math.min(maxHeightPx, Math.ceil(height)) }) }
++    }
++    case 'ui/open-link': {
++      const link = params?.url
++      return typeof link === 'string' && isSafeUrl(link)
++        ? { ...reply({ result: {} }), link }
++        : reply({ error: { code: -32602, message: 'This link cannot be opened' } })
++    }
++    case 'ping':
++      return reply({ result: {} })
++    default:
++      return reply({ error: { code: -32601, message: 'Not available here' } })
++  }
++}
++
++const WidgetFrame = ({ widget, page, holder }: { widget: Widget; page: string; holder: string }) => {
++  const frame = useRef<HTMLIFrameElement>(null)
++  const isHeld = useRef(false)
++  const [heightPx, setHeightPx] = useState(0)
++  const theme = useResolvedTheme()
++  const { dialogOpen, pendingUrl, openDialog, handleConfirm, setDialogOpen, openError, isOpening } =
++    useExternalLinkDialog()
++
++  // The holder has an opaque origin, which only '*' reaches. What is sent is the widget's own page, call and theme.
++  // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
++  const send = (message: object) => frame.current?.contentWindow?.postMessage(message, '*')
++
++  const onMessage = useEffectEvent(({ source, data }: MessageEvent) => {
++    if (!frame.current || source !== frame.current.contentWindow) {
++      return
++    }
++    if (!isHeld.current) {
++      if (data?.holder === 'ready') {
++        isHeld.current = true
++        send({ html: page })
++      }
++      return
++    }
++    const answer = answerTo(data, widget, theme)
++    answer.send.forEach(send)
++    if (answer.heightPx) {
++      setHeightPx(answer.heightPx)
++    }
++    // Always asks, whatever the setting for links: a widget can send this without a click. The first question stays.
++    if (answer.link && !dialogOpen) {
++      openDialog(answer.link)
++    }
++  })
++  useEffect(() => {
++    window.addEventListener('message', onMessage)
++    return () => window.removeEventListener('message', onMessage)
++  }, [])
++
++  const tellTheme = useEffectEvent(() => {
++    if (isHeld.current) {
++      send({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme } })
++    }
++  })
++  useEffect(() => tellTheme(), [theme])
++
++  return (
++    <figure className={heightPx ? 'my-2 px-4' : 'h-0 overflow-hidden'} data-testid="tool-widget">
++      <iframe
++        ref={frame}
++        src={holder}
++        title={widget.server}
++        sandbox="allow-scripts"
++        referrerPolicy="no-referrer"
++        className="w-full border-0"
++        style={{ height: heightPx }}
++      />
++      <figcaption className="text-xs text-muted-foreground">
++        <Trans>Shown by {widget.server}</Trans>
++      </figcaption>
++      <ExternalLinkDialog
++        open={dialogOpen}
++        onOpenChange={setDialogOpen}
++        url={pendingUrl}
++        onConfirm={handleConfirm}
++        openError={openError}
++        isOpening={isOpening}
++      />
++    </figure>
++  )
++}
++
++/** One widget. Its page is read from the server when it is shown, so that it is in no chat and reaches no model. */
++export const ToolWidget = ({ widget }: { widget: Widget }) => {
++  const { url, uri } = widget
++  const client = useMCP().servers.find((server) => server.url === url && server.enabled && server.isConnected)?.client
++  const { data: page } = useQuery({
++    queryKey: ['tool-widget', url, uri],
++    queryFn: async () => pageOf(await client?.readResource?.({ uri }), uri),
++    enabled: Boolean(client),
++    staleTime: Infinity,
++    retry: false,
++  })
++  const origin = getJoined()?.origin
++  return page && origin ? <WidgetFrame widget={widget} page={page} holder={`${origin}${holderPath}`} /> : null
++}
+diff --git a/src/types.ts b/src/types.ts
+index d9b4e8d..00483da 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -217,7 +217,7 @@ export type UIMessageMetadata = {
+    * `mcpTools`, so they render via the graceful fallback (prettified full tool
+    * name + generic icon + no server badge).
+    */
+-  mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean }>
++  mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean; widget?: string }>
+   /** The connected MCP servers that couldn't be reached for this answer, by name. */
+   outOfReach?: string[]
+   /**
