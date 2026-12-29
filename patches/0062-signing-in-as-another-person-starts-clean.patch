@@ -1,0 +1,1070 @@
+Signing in as another person starts clean
+
+An organisation's app holds several sign-ins: to the models, to the organisation's tools and to the services a person
+added. They belong together. The app now remembers which person they are for, by the id in the sign-in to the tools. When
+that sign-in is somebody else's, or no longer says whose it is, the app removes every stored sign-in and the stored name
+except the one just made, and connects again. A key to the models made in the same press is theirs and stays. Any other key is
+ended, however new it is, because the earlier person may have made it.
+
+A new key to the models doesn't say who asked for it, so the sign-in to the tools follows in the browser: one more tab each
+time that key is renewed, also for the same person, for whom nothing is removed. Until it is done, answers use no name and none
+of the tool servers' sign-ins, and the chat says what to press. A search service or model the person added with a key of their own
+works until then.
+
+The chats and memories stay, and answers may draw on the memories. The app says once that somebody else may have used it
+before, that whoever uses the app can read what is still here, and where to delete it. Where the tools never say who signed
+in, a new key counts as somebody else's: the services are signed in to again, and the key stays.
+
+Drop this when Thunderbolt keeps the sign-ins of one organisation together by person.
+
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 07abc3c..a7375ab 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -26,7 +26,7 @@ import {
+ import { type AccessReport, noteRefused, noteShared } from '@/org-setup/access-report'
+ import { type AskToVisit, callOnceVisited, type SignInsUnderWay } from '@/org-setup/call-once-visited'
+ import { sendOnceMoreIfLost } from '@/org-setup/lost-connection'
+-import { orgServer } from '@/org-setup/org-setup'
++import { isSamePerson, orgServer } from '@/org-setup/org-setup'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -864,7 +864,7 @@ export const selectPromptSkillDefinitions = (
+ /** Load model/profile/settings and build one send's app + MCP tools and prompt. */
+ export const prepareAiRequestConfig = async ({
+   modelId,
+-  mcpClients = [],
++  mcpClients: connected = [],
+   reconnectClient = async () => null,
+   httpClient,
+   webToolBudget,
+@@ -889,7 +889,13 @@ export const prepareAiRequestConfig = async ({
+     memory_provider: 'builtin',
+     session_history_enabled: false,
+   })
+-  const integrationStatus = await getIntegrationStatus(db)
++  // Until it is known who is there, no stored sign-in is used, not even by a connection that is still open, and no name.
++  const isSame = await isSamePerson(db)
++  const mcpClients = isSame ? connected : []
++  const integrations = await getIntegrationStatus(db)
++  const integrationStatus = isSame
++    ? integrations
++    : { ...integrations, microsoftConnected: false, microsoftEnabled: false }
+   const model = await getModel(db, modelId)
+   if (!model) {
+     throw new Error('Model not found')
+@@ -1115,7 +1121,7 @@ export const prepareAiRequestConfig = async ({
+           .filter((section) => section !== null)
+           .join('\n\n') || null
+       : null,
+-    preferredName: settings.preferredName,
++    preferredName: isSame ? settings.preferredName : '',
+     location: {
+       name: settings.locationName,
+       lat: settings.locationLat ? parseFloat(settings.locationLat) : undefined,
+diff --git a/src/hooks/use-mcp-server-oauth.ts b/src/hooks/use-mcp-server-oauth.ts
+index ad8b79d..db2e005 100644
+--- a/src/hooks/use-mcp-server-oauth.ts
++++ b/src/hooks/use-mcp-server-oauth.ts
+@@ -13,6 +13,7 @@ import { clearMcpOAuthState, getMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-s
+ import { completeMcpOAuthFlow, startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import { comeForward } from '@/org-setup/come-forward'
++import { settlePerson } from '@/org-setup/org-setup'
+ import { signInFor } from '@/org-setup/shared-sign-in'
+ import { useReducer, useRef } from 'react'
+ import { useAuthAttempt } from './use-auth-attempt'
+@@ -179,6 +180,7 @@ export const handleMcpOAuthCallback = async (
+           }
+         : {}),
+     })
++    await settlePerson(db, serverId, deps.signal ?? getIdentitySignal())
+     deps.onAuthorized(serverId)
+     deps.setCard(serverId, null)
+     await deps.reconnectServer(serverId)
+@@ -325,6 +327,7 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+         saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, id, url, credentials, attempt.signal),
+       })
+       if (result.status === 'completed') {
++        await settlePerson(db, id, attempt.signal)
+         reportAuthorized(id)
+       }
+       if (attempt.isCurrent() && result.status === 'redirected') {
+diff --git a/src/lib/mcp-client.ts b/src/lib/mcp-client.ts
+index 8cbc4ba..677fabf 100644
+--- a/src/lib/mcp-client.ts
++++ b/src/lib/mcp-client.ts
+@@ -5,6 +5,7 @@
+ import { createMCPClient } from '@ai-sdk/mcp'
+ import { getMcpServerCredentialsFor, type McpServerCredentials } from '@/dal/mcp-secrets'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { isSamePerson } from '@/org-setup/org-setup'
+ import { signInFor } from '@/org-setup/shared-sign-in'
+ import { getAuthToken } from './auth-token'
+ import { getClientInfo } from './client-identity'
+@@ -54,6 +55,10 @@ type ConnectMcpClientOptions = {
+  *  saved for another URL is left out, so the server sees an unauthenticated request instead. */
+ export const connectMcpClient = async ({ db, httpClient, serverId, url, type, cloudUrl }: ConnectMcpClientOptions) => {
+   const signIn = async () => {
++    // Until it is known who is there, a stored sign-in may be somebody else's: the server is asked without one.
++    if (!(await isSamePerson(db))) {
++      return { credentials: null, token: undefined }
++    }
+     const from = await signInFor(db, { id: serverId, url })
+     const credentials = await getMcpServerCredentialsFor(db, from.id, from.url)
+     return { credentials, token: await resolveMcpAccessToken(db, from.id, from.url, credentials, cloudUrl) }
+diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
+index de42bc2..f97e216 100644
+--- a/src/lib/mcp-provider.tsx
++++ b/src/lib/mcp-provider.tsx
+@@ -5,6 +5,7 @@
+ import type { createMCPClient } from '@ai-sdk/mcp'
+ import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+ import { useDatabase, useHttpClient } from '@/contexts'
++import { signInsChanged } from '@/org-setup/org-setup'
+ import { sharedSignIn } from '@/org-setup/shared-sign-in'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import { isUnauthorizedError, needsSignIn } from './mcp-unauthorized-error'
+@@ -499,6 +500,16 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+     return getEnabledClients()
+   }
+ 
++  // An open connection keeps the sign-in it was made with.
++  const redialAll = useRef(() => {})
++  redialAll.current = () =>
++    serversRef.current.filter(({ enabled }) => enabled).forEach(({ id }) => void redialServer(id))
++  useEffect(() => {
++    const redial = () => redialAll.current()
++    window.addEventListener(signInsChanged, redial)
++    return () => window.removeEventListener(signInsChanged, redial)
++  }, [])
++
+   // Cleanup on unmount
+   useEffect(() => {
+     const clientsRef = clientRefs
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+index dcc0350..66ec334 100644
+--- a/src/org-setup/org-setup-dialog.tsx
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -85,7 +85,7 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+       const members = await refreshOrg(db, fetch, signal)
+       if (members) {
+         setStatus({ busy: `One more in your browser: allow ${org.name}'s tools.` })
+-        const serverId = await signInToTools(db, members, fetch, signal)
++        const serverId = await signInToTools(db, members, fetch, signal, true)
+         if (serverId) {
+           void reconnectServer(serverId)
+         }
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index ed49a64..a17be10 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -203,6 +203,7 @@ describe('organisation setup', () => {
+         { ...members, schemaVersion: 1, mcpServers: [tools] } as never,
+         answering({}),
+         signal,
++        false,
+         (async () => {
+           await save(claims)
+           return { status: 'completed' }
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index bf62335..f05e02f 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { useQuery } from '@tanstack/react-query'
+-import { and, inArray, isNull, like } from 'drizzle-orm'
++import { and, inArray, isNull, like, ne } from 'drizzle-orm'
+ import { decodeJwt } from 'jose'
+ import { z } from 'zod'
+ import type { ImageSupport, ImageSupportModel } from '@shared/models'
+@@ -13,12 +13,21 @@ import { getMcpServerCredentialsFor, saveMcpAuthorizationCredentials } from '@/d
+ import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
+ import { getSettings, updateSettings } from '@/dal/settings'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+-import { mcpServersTable, orgSkillsTable } from '@/db/tables'
++import {
++  agentsSecretsTable,
++  integrationsSecretsTable,
++  mcpSecretsTable,
++  mcpServersTable,
++  modelsSecretsTable,
++  orgSkillsTable,
++  providerConnectionSecretsTable,
++} from '@/db/tables'
+ import { loadOtariSearchStatus } from '@/integrations/otari-search/capabilities'
+ import { useDebounce } from '@/hooks/use-debounce'
+ import { fetch } from '@/lib/fetch'
+ import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+-import { connectOtari, getOtariEndpoints, normalizeOtariOrigin } from '@/lib/otari-auth'
++import { connectOtari, getOtariEndpoints, normalizeOtariOrigin, revokeOtariToken } from '@/lib/otari-auth'
++import { generateCodeChallenge } from '@/lib/pkce'
+ import { getProviderConnectionAttempt } from '@/lib/provider-connection-attempt'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import { addProviderModels } from '@/providers/models'
+@@ -94,11 +103,25 @@ type Joined = Org & {
+   readsPictures?: boolean
+   /** Whose name the app has had, by their sign-in. An empty one is then their choice, which Settings stores as if never set. */
+   namedFor?: string
+-} & Pick<Members, 'registration'>
++  /** Who last signed in to the tools. A key to the models doesn't say whose it is. */
++  person?: string
++  /** A digest of the models' key that person had. With another key, nobody knows yet who is there. */
++  checkedKey?: string
++  /** Somebody else used this app before, and the chat hasn't said yet that their chats are still here. */
++  hasEarlierChats?: boolean
++} & Pick<Members, 'registration' | 'signInTo'>
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+ const setJoined = (joined: Joined) => localStorage.setItem(storageKey, JSON.stringify(joined))
++/** Read again at each change: a sign-in may have finished since the caller looked. */
++const updateJoined = (change: Partial<Joined>) => {
++  const joined = getJoined()
++  if (joined) {
++    setJoined({ ...joined, ...change })
++  }
++}
++export const saidEarlierChats = () => updateJoined({ hasEarlierChats: false })
+ 
+ /** What the organisation says about the tool server at this address. Nothing for a server a person added. */
+ export const orgServer = (url: string) => getJoined()?.servers?.find((server) => server.url === url)
+@@ -202,9 +225,9 @@ export const useOrgLookup = (address: string, fetchFn: FetchFn = fetch) => {
+ /** Who signed in to the organisation's tools. The name is never an email address or a user name, which some sign-ins put there. */
+ const signedIn = async (
+   db: AnyDrizzleDatabase,
+-  { mcpServers, signInTo }: Members,
++  { servers = [], signInTo }: Pick<Joined, 'servers' | 'signInTo'>,
+ ): Promise<{ person: string; name: string | null } | null> => {
+-  const server = mcpServers.find(({ name }) => name === signInTo)
++  const server = servers.find(({ name }) => name === signInTo)
+   const credentials = server && (await getMcpServerCredentialsFor(db, serverIdPrefix + server.name, server.url))
+   if (credentials?.type !== 'oauth') {
+     return null
+@@ -226,9 +249,9 @@ const signedIn = async (
+  * Tell the assistant who it works for, once for each person: a name they typed or cleared stays as it is, also when they sign
+  * in again. Somebody else who signs in on the same app never keeps the name of the one before.
+  */
+-const fillName = async (db: AnyDrizzleDatabase, members: Members, signal: AbortSignal) => {
++const fillName = async (db: AnyDrizzleDatabase, signal: AbortSignal) => {
+   const joined = getJoined()
+-  const now = joined && (await signedIn(db, members))
++  const now = joined && (await signedIn(db, joined))
+   if (!now || joined.namedFor === now.person) {
+     return
+   }
+@@ -237,7 +260,104 @@ const fillName = async (db: AnyDrizzleDatabase, members: Members, signal: AbortS
+     await updateSettings(db, { preferred_name: now.name }, { signal })
+   }
+   if (joined.namedFor || preferredName !== null || now.name) {
+-    setJoined({ ...joined, namedFor: now.person })
++    updateJoined({ namedFor: now.person })
++  }
++}
++
++const noKey = 'none'
++
++/** The key the app has for the organisation's models, as a digest that is safe to keep beside the settings. */
++const modelsKey = async (db: AnyDrizzleDatabase): Promise<{ id?: string; key?: string; digest: string }> => {
++  const joined = getJoined()
++  const connection =
++    joined && (await getProviderConnections(db)).find(({ url }) => url && new URL(url).origin === joined.origin)
++  const key = connection && (await getProviderCredentials(db, connection.id))?.access_token
++  if (!key) {
++    return { id: connection?.id, digest: noKey }
++  }
++  return { id: connection.id, key, digest: await generateCodeChallenge(key) }
++}
++
++/** Told when stored sign-ins may no longer be used, or may be again, so that every open connection is made anew. */
++export const signInsChanged = 'org-setup-sign-ins-changed'
++const tellSignInsChanged = () => window.dispatchEvent(new Event(signInsChanged))
++
++/**
++ * What the person has to sign in to before the app knows who they are. Until then it uses no stored sign-in to a service and
++ * no stored name: a new key to the models may be somebody else's.
++ */
++export const missingSignIn = async (db: AnyDrizzleDatabase): Promise<'models' | 'tools' | null> => {
++  const joined = getJoined()
++  if (!joined?.checkedKey) {
++    return null
++  }
++  const { digest } = await modelsKey(db)
++  if (digest === noKey) {
++    return joined.checkedKey === noKey ? 'models' : null
++  }
++  return digest === joined.checkedKey ? null : 'tools'
++}
++
++/** Whether stored sign-ins and the name are known to be of the person who is there. */
++export const isSamePerson = async (db: AnyDrizzleDatabase) => (await missingSignIn(db)) === null
++
++/** Remember the key of someone who set the app up before it kept count, so that the next one is noticed. */
++const rememberKey = async (db: AnyDrizzleDatabase) => {
++  if (getJoined()?.checkedKey) {
++    return
++  }
++  const { digest } = await modelsKey(db)
++  if (!getJoined()?.checkedKey) {
++    updateJoined({ checkedKey: digest })
++  }
++}
++
++/**
++ * After a sign-in to the organisation's tools: if it is somebody else's than the last one, every other stored sign-in goes,
++ * and the name with them. Chats and memories stay, and the chat says so. The same person keeps everything.
++ * `hasNewKey` says that the key to the models was made in the same press as this sign-in, so it is theirs and stays. Any other
++ * key may be the earlier person's, however new it is.
++ */
++export const settlePerson = async (
++  db: AnyDrizzleDatabase,
++  serverId: string | null,
++  signal: AbortSignal,
++  hasNewKey = false,
++) => {
++  const joined = getJoined()
++  if (!joined || (serverId && serverId !== serverIdPrefix + joined.signInTo)) {
++    return
++  }
++  const [now, { id, key, digest }] = [await signedIn(db, joined), await modelsKey(db)]
++  const wasSettled = await isSamePerson(db)
++  const known = joined.person ?? joined.namedFor
++  const isOther = known ? now?.person !== known : !wasSettled
++  // Where the sign-in never says who it is, the new key is all there is to go by, so it stays.
++  const keepsKey = !isOther || hasNewKey || (!known && !now)
++  if (isOther) {
++    await db.transaction(async (tx) => {
++      signal.throwIfAborted()
++      await tx.delete(mcpSecretsTable).where(ne(mcpSecretsTable.id, serverId ?? ''))
++      for (const table of [integrationsSecretsTable, agentsSecretsTable, modelsSecretsTable]) {
++        await tx.delete(table)
++      }
++      await tx
++        .delete(providerConnectionSecretsTable)
++        .where(ne(providerConnectionSecretsTable.id, (keepsKey && id) || ''))
++    })
++    await updateSettings(db, { preferred_name: null })
++    if (key && !keepsKey) {
++      revokeOtariToken(joined.origin, key).catch((error) => console.warn('The old key could not be ended', error))
++    }
++  }
++  updateJoined({
++    person: now?.person,
++    checkedKey: keepsKey ? digest : noKey,
++    ...(isOther && { namedFor: undefined, hasEarlierChats: true }),
++  })
++  await fillName(db, signal)
++  if (isOther || !wasSettled) {
++    tellSignInsChanged()
+   }
+ }
+ 
+@@ -290,14 +410,21 @@ export const refreshOrg = async (
+         .values(members.skills.map((skill) => ({ id: serverIdPrefix + skill.name, ...skill })))
+     }
+   })
+-  setJoined({
+-    ...joined,
++  updateJoined({
+     settings: members.settings,
+     servers: members.mcpServers,
+     readsPictures: members.readsPictures,
+     registration: members.registration,
++    signInTo: members.signInTo,
+   })
+-  await fillName(db, members, signal)
++  await rememberKey(db)
++  const now = getJoined()
++  const there = now?.person && (await signedIn(db, now))
++  if (there && there.person !== now?.person && (await isSamePerson(db))) {
++    // The app was closed between somebody else's sign-in and what follows it.
++    await settlePerson(db, serverIdPrefix + members.signInTo, signal)
++  }
++  await fillName(db, signal)
+   return members
+ }
+ 
+@@ -310,6 +437,7 @@ export const renewModelsKey = async (
+   signal: AbortSignal,
+   deps = signIns,
+ ) => {
++  await rememberKey(db)
+   const { api } = getOtariEndpoints(org.origin)
+   const attempt = await getProviderConnectionAttempt(db, 'otari')
+   const key = await deps.connect(org.origin, signal)
+@@ -322,6 +450,9 @@ export const renewModelsKey = async (
+     attempt,
+     signal,
+   })
++  if (!(await isSamePerson(db))) {
++    tellSignInsChanged()
++  }
+   useSearchProviderStore.getState().configureProviderSearch(connectionId, await deps.searchStatus(api, key, signal))
+   return connectionId
+ }
+@@ -332,7 +463,9 @@ export const signInToModels = async (db: AnyDrizzleDatabase, org: Org, signal: A
+   // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
+   const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
+   await updateSettings(db, { selected_model: selected }, { signal })
+-  setJoined({ ...org, settings: {}, namedFor: getJoined()?.namedFor })
++  const { namedFor, person, checkedKey, hasEarlierChats } = getJoined() ?? {}
++  setJoined({ ...org, settings: {}, namedFor, person, checkedKey, hasEarlierChats })
++  await rememberKey(db)
+ }
+ 
+ /** Sign in to the organisation's own tools, on the sign-in the browser already has. */
+@@ -341,11 +474,13 @@ export const signInToTools = async (
+   members: Members,
+   fetchFn: FetchFn,
+   signal: AbortSignal,
++  hasNewKey: boolean,
+   startSignIn = startMcpOAuthFlow,
+ ): Promise<string | null> => {
+   const { mcpServers, signInTo } = members
+   const server = mcpServers.find(({ name }) => name === signInTo)
+   if (!server) {
++    await settlePerson(db, null, signal, hasNewKey)
+     return null
+   }
+   const serverId = serverIdPrefix + server.name
+@@ -357,6 +492,6 @@ export const signInToTools = async (
+     signal,
+     saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, serverId, server.url, credentials, signal),
+   })
+-  await fillName(db, members, signal)
++  await settlePerson(db, serverId, signal, hasNewKey)
+   return serverId
+ }
+diff --git a/src/org-setup/second-person.test.ts b/src/org-setup/second-person.test.ts
+new file mode 100644
+index 0000000..ec49505
+--- /dev/null
++++ b/src/org-setup/second-person.test.ts
+@@ -0,0 +1,274 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
++import { eq } from 'drizzle-orm'
++import { prepareAiRequestConfig } from '@/ai/fetch'
++import { handleMcpOAuthCallback, useMcpServerOAuth } from '@/hooks/use-mcp-server-oauth'
++import { http } from '@/lib/http'
++import { clearMcpOAuthState, setMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
++import { connectMcpClient } from '@/lib/mcp-client'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { createQueryTestWrapper } from '@/test-utils/react-query'
++import { act, renderHook } from '@testing-library/react'
++import { getAvailableModels, getSettings, updateSettings } from '@/dal'
++import { getMcpServerCredentials, saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
++import { getProviderConnections, getProviderCredentials } from '@/dal/provider-connections'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import { chatThreadsTable, integrationsSecretsTable } from '@/db/tables'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import {
++  getJoined,
++  missingSignIn,
++  refreshOrg,
++  renewModelsKey,
++  settlePerson,
++  signInsChanged,
++  signInToModels,
++  signInToTools,
++} from './org-setup'
++
++const signal = new AbortController().signal
++const org = { schemaVersion: 1, name: 'Example', model: 'm', company: 'C', origin: 'https://ai.example.org' } as const
++const tools = { name: 'tools', url: 'https://tools.example.org/mcp' }
++const linear = { name: 'linear', url: 'https://linear.example.org/mcp' }
++const members = { schemaVersion: 1, mcpServers: [tools, linear], signInTo: 'tools', skills: [], settings: {} }
++const fetchFn = Object.assign(async () => new Response(JSON.stringify(members)), {
++  preconnect: () => {},
++}) as unknown as FetchFn
++const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
++const token = (claims: object) => `${part({ alg: 'none' })}.${part({ iss: 'https://id.example.org', ...claims })}.x`
++const ana = token({ sub: 'ana', name: 'Ana Ribeiro' })
++const ben = token({ sub: 'ben', name: 'Ben Okafor' })
++
++const save = ({ name, url }: typeof tools, access_token: string) =>
++  saveMcpAuthorizationCredentials(getDb(), `org-setup-${name}`, url, { type: 'oauth', access_token }, signal)
++const models = (key: string) =>
++  renewModelsKey(getDb(), org, signal, { connect: async () => key, searchStatus: async () => 'available' as const })
++const toTools = (start: () => Promise<unknown>, hasNewKey = false) =>
++  signInToTools(getDb(), members as never, fetchFn, signal, hasNewKey, start as never)
++const signIn = (access_token: string, hasNewKey?: boolean) => toTools(async () => save(tools, access_token), hasNewKey)
++
++const stored = async () => {
++  const connection = (await getProviderConnections(getDb())).find(({ url }) => url)!
++  const at = async (name: string) =>
++    ((await getMcpServerCredentials(getDb(), `org-setup-${name}`)) as { access_token?: string } | null)?.access_token
++  return {
++    models: (await getProviderCredentials(getDb(), connection.id))?.access_token || undefined,
++    tools: await at('tools'),
++    linear: await at('linear'),
++    other: (await getDb().select().from(integrationsSecretsTable)).length,
++    name: (await getSettings(getDb(), { preferred_name: String })).preferredName,
++  }
++}
++const chats = async () => (await getDb().select().from(chatThreadsTable)).length
++
++/** What one question would use: which connected servers are asked for their tools, and the name in the instructions. */
++const used = async () => {
++  const asked: string[] = []
++  const server = (name: string) => {
++    const client = { listTools: async () => (asked.push(name), { tools: [] }), toolsFromDefinitions: () => ({}) }
++    return { id: `org-setup-${name}`, name, url: `https://${name}.example.org/mcp`, client }
++  }
++  const [model] = await getAvailableModels(getDb())
++  const config = await prepareAiRequestConfig({
++    modelId: model.id,
++    mcpClients: [server('tools'), server('linear')] as never,
++    httpClient: {} as never,
++  })
++  const microsoft = Object.keys(config.toolset ?? {}).some((name) => name.startsWith('microsoft'))
++  return { asked, microsoft, named: JSON.stringify(config).includes('Ana Ribeiro') }
++}
++const all = { asked: ['tools', 'linear'], microsoft: true, named: true }
++const nothing = { asked: [], microsoft: false, named: false }
++
++describe('who is there', () => {
++  const before = { models: 'ana-key', tools: ana, linear: 'ana-linear', other: 1, name: 'Ana Ribeiro' }
++  const told: string[] = []
++  const tell = () => void told.push('changed')
++
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  const settings = useLocalSettingsStore.getState()
++  afterEach(() => {
++    window.removeEventListener(signInsChanged, tell)
++    useLocalSettingsStore.setState(settings)
++    clearMcpOAuthState()
++    localStorage.clear()
++    mock.restore()
++  })
++  beforeEach(async () => {
++    await resetTestDatabase()
++    localStorage.clear()
++    spyOn(globalThis, 'fetch').mockImplementation((async () => new Response('{}')) as never) // ends a replaced key
++    const deps = { connect: async () => 'ana-key', searchStatus: async () => 'available' as const }
++    await signInToModels(getDb(), org as never, signal, deps)
++    await refreshOrg(getDb(), fetchFn, signal)
++    await signIn(ana)
++    await save(linear, 'ana-linear')
++    await getDb().insert(integrationsSecretsTable).values({ provider: 'microsoft', credentials: '{}', enabled: 1 })
++    await getDb().insert(chatThreadsTable).values({ id: 'c', title: 'A chat' })
++    told.length = 0
++    window.addEventListener(signInsChanged, tell)
++  })
++
++  it('is known after the first set-up, and everything is used', async () => {
++    expect(await stored()).toEqual(before)
++    expect(await missingSignIn(getDb())).toBeNull()
++    expect(await used()).toEqual(all)
++    expect(getJoined()?.hasEarlierChats).toBeUndefined()
++  })
++
++  it('stays the same person after a new key and the sign-in to the tools, who keeps everything', async () => {
++    await models('ana-key-2')
++    await signIn(ana)
++    expect(await stored()).toEqual({ ...before, models: 'ana-key-2' })
++    expect(await missingSignIn(getDb())).toBeNull()
++    expect(await used()).toEqual(all)
++    expect([await chats(), getJoined()?.hasEarlierChats]).toEqual([1, undefined])
++  })
++
++  it('stays the same person, asked nothing and with no connection made again, after a new sign-in to the tools', async () => {
++    await signIn(ana)
++    expect(await stored()).toEqual(before)
++    expect(told).toEqual([])
++  })
++
++  it.each([
++    ['is cancelled', () => Promise.reject(new DOMException('Aborted', 'AbortError'))],
++    ['runs out of time', () => Promise.reject(new Error('Timed out'))],
++  ])('is unknown while the sign-in to the tools %s, so nothing stored is used', async (_how, start) => {
++    await models('new-key')
++    await expect(toTools(start)).rejects.toThrow()
++    await refreshOrg(getDb(), fetchFn, signal) // the app looks again every few minutes, with the old sign-in still there
++    expect(await missingSignIn(getDb())).toBe('tools')
++    expect(await used()).toEqual(nothing)
++    expect(told).toEqual(['changed'])
++    await signIn(ana) // pressed again
++    expect(await used()).toEqual(all)
++  })
++
++  it('is somebody else when the sign-in to the tools no longer says who it is, so nothing stored is left to use', async () => {
++    await models('new-key')
++    await signIn('opaque')
++    expect(await stored()).toEqual({ models: undefined, tools: 'opaque', linear: undefined, other: 0, name: null })
++    expect(await missingSignIn(getDb())).toBe('models')
++    await models('newer-key')
++    await signIn('opaque') // it never will say, and the app must not ask for ever
++    expect(await missingSignIn(getDb())).toBeNull()
++  })
++
++  it.each([
++    ['the models, and to the tools in another press', async () => (await models('ben-key'), await signIn(ben))],
++    ['the tools alone', () => signIn(ben)],
++    [
++      'a service of the same server, from Settings or the chat',
++      async () => {
++        await save(tools, ben)
++        await settlePerson(getDb(), 'org-setup-tools', signal)
++      },
++    ],
++    [
++      'the tools, and the app closed at once',
++      async () => (await save(tools, ben), await refreshOrg(getDb(), fetchFn, signal)),
++    ],
++  ])('is somebody else who signs in to %s: only theirs is left, and the chats', async (_door, enter) => {
++    await enter()
++    expect(await stored()).toEqual({ models: undefined, tools: ben, linear: undefined, other: 0, name: 'Ben Okafor' })
++    expect(await missingSignIn(getDb())).toBe('models')
++    expect([await chats(), getJoined()?.hasEarlierChats]).toEqual([1, true])
++    expect(told.at(-1)).toBe('changed')
++    await models('ben-key-2')
++    await signIn(ben)
++    expect(await missingSignIn(getDb())).toBeNull()
++    expect((await stored()).models).toBe('ben-key-2')
++  })
++
++  it('is somebody else who signs in to both in one press: their key stays, and nothing is asked again', async () => {
++    await models('ben-key')
++    await signIn(ben, true)
++    expect(await stored()).toEqual({ models: 'ben-key', tools: ben, linear: undefined, other: 0, name: 'Ben Okafor' })
++    expect(await missingSignIn(getDb())).toBeNull()
++    expect([await chats(), getJoined()?.hasEarlierChats]).toEqual([1, true])
++  })
++
++  it('is not told to a service: until it is known, a connection goes out without the stored sign-in', async () => {
++    const cloudUrl = 'https://cloud.example.org/v1'
++    useLocalSettingsStore.setState({ cloudUrl, localMode: false })
++    const sent: (string | null)[] = []
++    spyOn(globalThis, 'fetch').mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
++      const { headers, url: to } = new Request(input, init)
++      if (!to.startsWith(cloudUrl)) {
++        return new Response('{}') // the replaced key is ended
++      }
++      sent.push(headers.get('X-Proxy-Passthrough-Authorization') ?? headers.get('Authorization'))
++      return new Response(null, { status: 503 })
++    }) as never)
++    const { url } = linear
++    const pasted = { type: 'bearer', token: 'ana-linear' } as never // one that needs no refresh
++    await saveMcpAuthorizationCredentials(getDb(), 'org-setup-linear', url, pasted, signal)
++    const args = { db: getDb(), httpClient: http, serverId: 'org-setup-linear', url, type: 'http' as const }
++    const connect = () => connectMcpClient({ ...args, cloudUrl }).catch(() => {})
++    await connect()
++    expect(sent.join()).toContain('ana-linear')
++    await models('new-key')
++    sent.length = 0
++    await connect()
++    expect(sent.length).toBeGreaterThan(0)
++    expect(sent.join()).not.toContain('ana-linear')
++  })
++
++  it('is looked at after a sign-in pressed in the app, before the server is connected again', async () => {
++    const seen: unknown[] = []
++    const options = {
++      db: getDb(),
++      buildOAuthFetch: () => fetchFn,
++      reconnectServer: async () => void seen.push((await stored()).linear),
++      clearNavState: () => {},
++      startMcpOAuthFlow: async () => (await save(tools, ben), { status: 'completed' as const }),
++    }
++    const { result } = renderHook(() => useMcpServerOAuth(options), { wrapper: createQueryTestWrapper() })
++    await act(() => result.current.startAuthorize({ id: 'org-setup-tools', url: tools.url }))
++    expect(seen).toEqual([undefined])
++    expect((await stored()).name).toBe('Ben Okafor')
++  })
++
++  it('is looked at after a sign-in that comes back by a redirect, too', async () => {
++    setMcpOAuthState({ serverId: 'org-setup-tools', startedAt: Date.now() })
++    const seen: unknown[] = []
++    await handleMcpOAuthCallback({ code: 'code', state: 'nonce' } as never, getDb(), {
++      completeMcpOAuthFlow: (async () => save(tools, ben)) as never,
++      reconnectServer: async () => void seen.push((await stored()).linear),
++      fetchFn,
++      setCard: () => {},
++      clearNavState: () => {},
++      onAuthorized: () => {},
++    })
++    expect(seen).toEqual([undefined])
++  })
++
++  it('does not change with a sign-in to another service', async () => {
++    await save(linear, 'new-linear')
++    await settlePerson(getDb(), 'org-setup-linear', signal)
++    expect(await stored()).toEqual({ ...before, linear: 'new-linear' })
++  })
++
++  it('is noticed in an app that was set up before it kept count', async () => {
++    localStorage.setItem('org-setup', JSON.stringify({ ...getJoined()!, person: undefined, checkedKey: undefined }))
++    expect(await used()).toEqual(all)
++    await models('new-key')
++    expect(await used()).toEqual(nothing)
++    await signIn(ben)
++    expect((await stored()).linear).toBeUndefined()
++  })
++
++  it('leaves a name the person typed', async () => {
++    await updateSettings(getDb(), { preferred_name: 'Ana R.' })
++    await models('ana-key-2')
++    await signIn(ana)
++    expect((await stored()).name).toBe('Ana R.')
++    await getDb().delete(chatThreadsTable).where(eq(chatThreadsTable.id, 'c'))
++  })
++})
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index f3ad8ba..3efc55b 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -13,7 +13,8 @@ import { ChatMessages } from '@/components/chat/chat-messages'
+ import { ExternalLinkDialogProvider, markdownComponents } from '@/components/chat/markdown-utils'
+ import { ContentViewProvider } from '@/content-view/context'
+ import { createMcpServer } from '@/dal'
+-import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { saveProviderConnection } from '@/dal/provider-connections'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import type { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
+@@ -27,8 +28,10 @@ import {
+   hydrateStore,
+   resetStore,
+ } from '@/test-utils/chat-store-mocks'
++import { getClock } from '@/testing-library'
+ import { createTestProvider } from '@/test-utils/test-provider'
+ import type { ThunderboltUIMessage } from '@/types'
++import { signInsChanged } from './org-setup'
+ import { isOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
+ import { ModelsSignInAgain, ServerSignIn } from './sign-in-again'
+ 
+@@ -474,3 +477,121 @@ describe("the organisation's models, whose key has ended", () => {
+     resetStore()
+   })
+ })
++
++describe('an app that does not know who is there', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    await resetTestDatabase()
++    localStorage.clear()
++    spyOn(console, 'error').mockImplementation(() => {})
++  })
++  afterEach(() => {
++    cleanup()
++    localStorage.clear()
++    mock.restore()
++  })
++
++  const saveKey = (access_token: string) =>
++    saveProviderConnection(getDb(), {
++      name: 'Otari',
++      provider: 'otari' as const,
++      url: `${origin}/api/v1`,
++      authMethod: 'oauth' as const,
++      credentials: { access_token },
++    })
++  /** An app whose key to the models is this one, and was that one when it last knew who was there. */
++  const show = async (key: string | undefined, checkedKey: string, more = {}) => {
++    localStorage.setItem(
++      'org-setup',
++      JSON.stringify({ name: 'Example Shelter', origin, servers: [], checkedKey, ...more }),
++    )
++    if (key) {
++      await saveKey(key)
++    }
++    const renew = mock(async () => 'key')
++    const identify = mock(async (_db: unknown, _signal: AbortSignal, _hasNewKey: boolean) => {})
++    const chat = new Chat<ThunderboltUIMessage>({ messages: [] })
++    const useSession = () => ({ chatInstance: chat, selectedModel: { provider: 'otari' } })
++    render(<ModelsSignInAgain useSession={useSession as never} renew={renew as never} identify={identify as never} />, {
++      wrapper: createTestProvider(),
++    })
++    await act(async () => void (await getClock().runAllAsync()))
++    return { renew, identify }
++  }
++  const words = () => screen.queryAllByRole('status').map(({ textContent }) => textContent)
++
++  it.each([
++    ['cancelled', new DOMException('Aborted', 'AbortError')],
++    ['timed out', new Error('Timed out')],
++  ])('says what to press, and still does after a sign-in that was %s', async (_how, reason) => {
++    const { identify, renew } = await show('new-key', 'old')
++    const next = "One more step: press Sign in to allow Example Shelter's tools."
++    expect(words()).toEqual([expect.stringContaining(next)])
++    identify.mockRejectedValue(reason)
++    await press('Sign in')
++    expect(renew).not.toHaveBeenCalled()
++    expect(words()).toEqual([expect.stringContaining(next)])
++    expect(words()[0]).toContain('The sign-in did not finish.')
++    expect((screen.getByRole('button', { name: 'Sign in' }) as HTMLButtonElement).disabled).toBe(false)
++  })
++
++  it('says of a key made in the same press that it is new, and never of one that was there', async () => {
++    const both = await show(undefined, 'none')
++    both.renew.mockImplementation(async () => (await saveKey('new-key'), 'new-key'))
++    await press('Sign in')
++    await act(async () => void (await getClock().runAllAsync()))
++    await act(async () => void (await getClock().runAllAsync()))
++    expect(both.identify.mock.calls[0]?.[2]).toBe(true)
++    cleanup()
++    const toolsOnly = await show('new-key', 'old')
++    await press('Sign in')
++    expect(toolsOnly.identify.mock.calls[0]?.[2]).toBe(false)
++  })
++
++  it('asks for the models where the key was removed with the rest', async () => {
++    const { renew, identify } = await show(undefined, 'none')
++    expect(words()).toEqual([expect.stringContaining('Sign in to Example Shelter to get answers.')])
++    await press('Sign in')
++    expect([renew.mock.calls.length, identify.mock.calls.length]).toEqual([1, 0])
++  })
++
++  it('says once that the chats of somebody else are still here, and how to remove them', async () => {
++    await show(undefined, 'some', { hasEarlierChats: true })
++    expect(words()).toEqual([
++      expect.stringMatching(/^Somebody else may have used this app before\..*memories.*Delete All Local Data\./),
++    ])
++    await press('OK')
++    expect(words()).toEqual([])
++    cleanup()
++    render(<ModelsSignInAgain useSession={(() => ({ chatInstance: new Chat({}), selectedModel: null })) as never} />, {
++      wrapper: createTestProvider(),
++    })
++    expect(words()).toEqual([])
++  })
++
++  it('makes every connection again once that may have changed', async () => {
++    const createClient = mock(async () => client)
++    const Outer = createTestProvider()
++    const seen: { mcp?: ReturnType<typeof useMCP> } = {}
++    const Seen = () => {
++      seen.mcp = useMCP()
++      return null
++    }
++    render(
++      <Outer>
++        <MCPProvider createClient={createClient}>
++          <Seen />
++        </MCPProvider>
++      </Outer>,
++    )
++    const server = { type: 'http' as const, name: 'x', url: 'https://x.example.org/mcp' }
++    await act(async () => {
++      await seen.mcp!.addServer({ ...server, id: 'on', enabled: true })
++      await seen.mcp!.addServer({ ...server, id: 'off', enabled: false })
++    })
++    createClient.mockClear()
++    await act(async () => void window.dispatchEvent(new Event(signInsChanged)))
++    expect(createClient).toHaveBeenCalledTimes(1)
++  })
++})
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index a026a76..6372d8a 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -3,26 +3,54 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { useChat } from '@ai-sdk/react'
++import { useQuery } from '@tanstack/react-query'
+ import { Trans } from '@lingui/react/macro'
+ import { KeyRound } from 'lucide-react'
+ import { type ReactNode, useEffect, useRef, useState } from 'react'
+ import { useCurrentChatSession } from '@/chats/chat-store'
+ import { Button } from '@/components/ui/button'
+ import { useDatabase } from '@/contexts'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
+ import { useMcpServerOAuth, type UseMcpServerOAuthOptions } from '@/hooks/use-mcp-server-oauth'
+ import { getAuthToken } from '@/lib/auth-token'
+ import { getErrorStatusCode } from '@/lib/error-utils'
+ import { createIdentityController } from '@/lib/identity-lifetime'
+ import { type MCPServerConnection, useMCP } from '@/lib/mcp-provider'
+ import { isUnauthorizedError } from '@/lib/mcp-unauthorized-error'
++import { fetch } from '@/lib/fetch'
+ import { createProxyFetch } from '@/lib/proxy-fetch'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { ThunderboltUIMessage } from '@/types'
+ import { comeForward } from './come-forward'
+-import { getJoined, orgServer, renewModelsKey } from './org-setup'
++import {
++  getJoined,
++  missingSignIn,
++  orgServer,
++  refreshOrg,
++  renewModelsKey,
++  saidEarlierChats,
++  signInsChanged,
++  signInToTools,
++} from './org-setup'
+ import { hasOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
+ import { sharedSignIn } from './shared-sign-in'
+ 
++/** The sign-in the app needs before it knows who is there, looked up again whenever that may have changed. */
++const useMissingSignIn = () => {
++  const db = useDatabase()
++  const { data, refetch } = useQuery({
++    queryKey: ['org-setup', 'missing-sign-in'],
++    queryFn: () => missingSignIn(db),
++    staleTime: 0,
++  })
++  useEffect(() => {
++    const look = () => void refetch()
++    window.addEventListener(signInsChanged, look)
++    return () => window.removeEventListener(signInsChanged, look)
++  }, [refetch])
++  return data ?? null
++}
++
+ type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
+   useSession?: typeof useCurrentChatSession
+ }
+@@ -94,6 +122,7 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+     ({ enabled, error, name, url }) =>
+       enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
+   )
++  const missing = useMissingSignIn()
+   const mayRepeat = mayHaveChanged(messages.at(-1))
+   const askAgain = () => {
+     useOpenedSignIn.setState({ questionId: undefined })
+@@ -144,6 +173,9 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+     setNotNow(urls)
+   }
+ 
++  if (missing) {
++    return null // the one sign-in that says who is there comes first
++  }
+   return (
+     <>
+       {ended &&
+@@ -177,7 +209,20 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+   )
+ }
+ 
+-type ModelsSignInAgainProps = { useSession?: typeof useCurrentChatSession; renew?: typeof renewModelsKey }
++/** Sign in to the organisation's tools, which says who is there. */
++const signInAsSomebody = async (db: AnyDrizzleDatabase, signal: AbortSignal, hasNewKey: boolean) => {
++  const members = await refreshOrg(db, fetch, signal)
++  if (!members) {
++    throw new Error("The organisation's tools could not be looked up")
++  }
++  await signInToTools(db, members, fetch, signal, hasNewKey)
++}
++
++type ModelsSignInAgainProps = {
++  useSession?: typeof useCurrentChatSession
++  renew?: typeof renewModelsKey
++  identify?: typeof signInAsSomebody
++}
+ 
+ /** The organisation's own models are the only ones from Otari, whose refusal has no body the app can read. */
+ export const modelsKeyEnded = (error?: Error, model?: { provider: string } | null) =>
+@@ -185,10 +230,14 @@ export const modelsKeyEnded = (error?: Error, model?: { provider: string } | nul
+   model?.provider === 'otari' &&
+   (getErrorStatusCode(error) === 401 || /^401 /.test(error?.message ?? ''))
+ 
+-/** The organisation's models refused the app's key, so no question gets an answer: says so, signs in and asks again. */
++/**
++ * The organisation's models refused the app's key, so no question gets an answer: says so, signs in and asks again. A new key
++ * may be somebody else's, so the sign-in to the tools follows. Until that is done, this offers it.
++ */
+ export const ModelsSignInAgain = ({
+   useSession = useCurrentChatSession,
+   renew = renewModelsKey,
++  identify = signInAsSomebody,
+ }: ModelsSignInAgainProps) => {
+   const db = useDatabase()
+   const { chatInstance, selectedModel } = useSession()
+@@ -197,8 +246,26 @@ export const ModelsSignInAgain = ({
+   const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
+   useEffect(() => () => attempt.current?.abort(), [])
+   const org = getJoined()
+-  if (!org || !modelsKeyEnded(error, selectedModel)) {
+-    return null
++  const missing = useMissingSignIn()
++  const [, setSaid] = useState(false)
++  const earlier = org?.hasEarlierChats && (
++    <Notice
++      action={<Trans>OK</Trans>}
++      onPress={() => {
++        saidEarlierChats()
++        setSaid(true)
++      }}
++    >
++      <Trans>
++        Somebody else may have used this app before. The chats and memories from then are still here: anyone who uses
++        the app can read them, and answers may draw on the memories. To remove them, open Settings, Preferences, and
++        choose Delete All Local Data.
++      </Trans>
++    </Notice>
++  )
++  const hasEnded = modelsKeyEnded(error, selectedModel) && missing !== 'tools'
++  if (!org || (!hasEnded && !missing)) {
++    return earlier || null
+   }
+ 
+   const signIn = async () => {
+@@ -206,10 +273,18 @@ export const ModelsSignInAgain = ({
+     attempt.current = controller
+     setStatus('waiting')
+     try {
+-      await renew(db, org, controller.signal)
++      const hasNewKey = missing !== 'tools'
++      if (hasNewKey) {
++        await renew(db, org, controller.signal)
++      }
++      if ((await missingSignIn(db)) === 'tools') {
++        await identify(db, controller.signal, hasNewKey)
++      }
+       comeForward()
+       setStatus(null)
+-      void regenerate()
++      if (modelsKeyEnded(error, selectedModel) && !(await missingSignIn(db))) {
++        void regenerate()
++      }
+     } catch (reason) {
+       console.error('The sign-in to the models did not finish', reason)
+       setStatus('failed')
+@@ -217,16 +292,29 @@ export const ModelsSignInAgain = ({
+   }
+ 
+   return (
+-    <Notice isWaiting={status === 'waiting'} onPress={signIn}>
+-      {status === 'waiting'
+-        ? 'Sign in in your browser, then come back here.'
+-        : `Your sign-in to ${org.name} has ended. Sign in again to get answers.`}
+-      {status === 'failed' && <span className="block text-destructive">The sign-in did not finish.</span>}
+-    </Notice>
++    <>
++      {earlier}
++      <Notice isWaiting={status === 'waiting'} onPress={signIn}>
++        {status === 'waiting'
++          ? 'Sign in in your browser, then come back here.'
++          : missing === 'tools'
++            ? `One more step: press Sign in to allow ${org.name}'s tools. Until then, answers can't use them or the services you signed in to.`
++            : missing === 'models'
++              ? `Sign in to ${org.name} to get answers.`
++              : `Your sign-in to ${org.name} has ended. Sign in again to get answers.`}
++        {status === 'failed' && <span className="block text-destructive">The sign-in did not finish.</span>}
++      </Notice>
++    </>
+   )
+ }
+ 
+-type NoticeProps = { isWaiting?: boolean; action?: string; onPress: () => void; other?: ReactNode; children: ReactNode }
++type NoticeProps = {
++  isWaiting?: boolean
++  action?: ReactNode
++  onPress: () => void
++  other?: ReactNode
++  children: ReactNode
++}
+ 
+ const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (
+   <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
