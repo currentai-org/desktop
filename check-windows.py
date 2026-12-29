@@ -61,8 +61,7 @@ late = threading.Timer(240, too_late)
 late.daemon = True  # an error below ends the run at once
 late.start()
 # Playwright takes any version of the app's browser part; Microsoft's Edge driver refuses every version but its own.
-playwright = sync_playwright().start()
-page = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
+page = sync_playwright().start().chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
 text, title = page.inner_text("body"), page.title()
 page.screenshot(path="first-screen.png")
 
@@ -80,39 +79,52 @@ if "organisation's address" not in text:
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
 wrong += no_cloud_for_a_member(lambda script: page.evaluate("() => {" + script + "}"))
-# TRIAL, not to merge: does a timer in the app keep its pace while another window covers the whole screen?
+# TRIAL, not to merge: does the app come in front of a window the person is using, as after a sign-in in the browser?
+import ctypes
+
 late.cancel()
+user32 = ctypes.windll.user32
+user32.GetForegroundWindow.restype = ctypes.c_void_p
 COVER = """
 Add-Type -AssemblyName System.Windows.Forms
 $f = New-Object System.Windows.Forms.Form
-$f.FormBorderStyle = 'None'; $f.WindowState = 'Maximized'; $f.TopMost = $true
+$f.Text = 'cover'; $f.WindowState = 'Maximized'
 $f.Add_Shown({ $f.Activate() }); [System.Windows.Forms.Application]::Run($f)
 """
-def at(script):
-    """Runs one script in the app. The driver makes a page act as if in front, so it is connected only this long."""
-    with sync_playwright() as p:
-        browser = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
-        try:
-            return browser.contexts[0].pages[0].evaluate(script)
-        finally:
-            browser.close()
 
 
-playwright.stop()
-at("() => { window.ticks = []; setInterval(() => window.ticks.push([Date.now(), document.visibilityState, document.hasFocus()]), 3000) }")
-time.sleep(30)
-covered = time.time()
+def front():
+    """The title and the program of the window in front."""
+    window, title, process = user32.GetForegroundWindow(), ctypes.create_unicode_buffer(200), ctypes.c_ulong()
+    user32.GetWindowTextW(ctypes.c_void_p(window), title, 200)
+    user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(process))
+    return f"{title.value!r}, process {process.value}, the app's is {running.pid}"
+
+
+def click():
+    """A real click in the middle of the screen, so the window there had the person's last input."""
+    user32.SetCursorPos(user32.GetSystemMetrics(0) // 2, user32.GetSystemMetrics(1) // 2)
+    user32.mouse_event(2, 0, 0, 0, 0)
+    user32.mouse_event(4, 0, 0, 0, 0)
+
+
 cover = subprocess.Popen(["powershell", "-NoProfile", "-Sta", "-Command", COVER])
 time.sleep(10)
-state()  # the picture shows whether the screen is covered
-time.sleep(8 * 60)
-shown = time.time()
-at("() => void window.__TAURI_INTERNALS__.invoke('show_main_window')")
-time.sleep(5)
-for minute in range(-1, 9):
-    of = [t for t in at("() => window.ticks") if minute <= (t[0] / 1000 - covered) / 60 < minute + 1 and t[0] / 1000 < shown]
-    print(f"TRIAL minute {minute} from the covering: {len(of)} ticks of 20 {of[-1:]}", flush=True)
-state()
+for turn in range(1, 6):
+    click()
+    time.sleep(3)
+    print(f"TRIAL {turn}, before: {front()}", flush=True)
+    if turn == 1:
+        state()
+        Path("screen.png").replace("trial-before.png")
+    page.evaluate("() => void window.__TAURI_INTERNALS__.invoke('show_main_window')")
+    time.sleep(3)
+    print(f"TRIAL {turn}, after: {front()}", flush=True)
+    if turn == 1:
+        state()
+        Path("screen.png").replace("trial-after.png")
+    user32.ShowWindow(ctypes.c_void_p(user32.FindWindowW(None, name)), 6)  # minimised, so the next click is on the cover
+    time.sleep(2)
 cover.kill()
 print(text[:1500])
 print("\n".join(f"::error::{w}" for w in wrong) or "PASS")
