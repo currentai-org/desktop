@@ -2,8 +2,9 @@ Say which service an answer was written without
 
 A connected service that can't be reached is left out of a question, and only the app's log said so. The answer read like
 any other, and the model answered as if the service had never been connected. A line under the answer now names every
-service that was left out, and the model is told that it hasn't looked there. A service that waits for a sign-in keeps
-its own notice, also when that only turns out while the question is being sent, and one that answers in time shows nothing.
+service that was left out, and stays with that answer when the chat goes on. The model is told that it hasn't looked there.
+A service that waits for a sign-in keeps its own notice, also when that only turns out while the question is being sent, and
+one that answers in time shows nothing.
 
 Drop this when Thunderbolt shows in the chat that a connected server's tools were missing from an answer.
 
@@ -250,26 +251,37 @@ index d0b3313..8358661 100644
  ${skillDisclosure ? `\n${skillDisclosure}` : ''}
  
  ## Link Previews
-diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
-index 49b89c3..441a720 100644
---- a/src/components/chat/chat-ui.tsx
-+++ b/src/components/chat/chat-ui.tsx
-@@ -23,6 +23,7 @@ import { AppLogo } from '../app-logo'
- import { getGreeting } from './chat-ui-greeting'
- import { useLingui } from '@lingui/react/macro'
- import { ChatContentReady } from './chat-content-ready'
-+import { OutOfReach } from '@/org-setup/out-of-reach'
- import { ModelsSignInAgain, ServerSignIn } from '@/org-setup/sign-in-again'
- import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
+diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
+index 7afbcc4..811a7bb 100644
+--- a/src/components/chat/assistant-message.tsx
++++ b/src/components/chat/assistant-message.tsx
+@@ -28,6 +28,7 @@ import { ReasoningGroup } from './reasoning-group'
+ import { SyntheticLoadingPart } from './synthetic-loading-part'
+ import { TextPart } from './text-part'
+ import { unsearched, UnsearchedNote } from './unsearched-note'
++import { OutOfReachNote } from '@/org-setup/out-of-reach'
  
-@@ -227,6 +228,7 @@ export default function ChatUI() {
-             <div className="w-full max-w-[696px] min-w-[268px]">
-               <PermissionDialogHost />
-               <ServerSignIn />
-+              <OutOfReach />
-               <ModelsSignInAgain />
-               {/* The head of the queue is on screen; the rest wait their turn. */}
-               {skillDeleteQueue[0] && (
+ type AssistantMessageProps = {
+   message: ThunderboltUIMessage
+@@ -264,8 +265,10 @@ export const AssistantMessage = memo(
+     )
+ 
+     const lastPartType = groupedParts.at(-1)?.type
++    const outOfReach = copyText && metadata?.outOfReach?.length ? metadata.outOfReach : null
+     const spaceBeforeActions =
+       Boolean(notChecked) ||
++      Boolean(outOfReach) ||
+       hasWidgets ||
+       lastPartType === 'reasoning_group' ||
+       lastPartType === 'data-acp-compaction' ||
+@@ -284,6 +287,7 @@ export const AssistantMessage = memo(
+         {(groupedParts.length > 0 || !activity) && partElements}
+         {activity}
+         {!isStreaming && notChecked && <UnsearchedNote />}
++        {!isStreaming && outOfReach && <OutOfReachNote services={outOfReach} />}
+         {!isStreaming && (copyText || lastAssistantAction) && (
+           <div
+             className={`flex items-center gap-1.5 px-4 ${spaceBeforeActions ? 'mt-1' : '-mt-6'} ${showCopyOnHover ? 'md:pointer-events-none md:opacity-0 md:transition-opacity md:group-hover/assistant-message:pointer-events-auto md:group-hover/assistant-message:opacity-100' : ''}`}
 diff --git a/src/lib/mcp-provider.test.tsx b/src/lib/mcp-provider.test.tsx
 index 004b2ac..dab60f9 100644
 --- a/src/lib/mcp-provider.test.tsx
@@ -381,124 +393,90 @@ index 02908e3..402ef9b 100644
 +  isUnauthorizedError(error) || (error instanceof Error && error.name === 'McpOAuthNeedsReauthError')
 diff --git a/src/org-setup/out-of-reach.test.tsx b/src/org-setup/out-of-reach.test.tsx
 new file mode 100644
-index 0000000..1b69059
+index 0000000..b5b2406
 --- /dev/null
 +++ b/src/org-setup/out-of-reach.test.tsx
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,51 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
-+import { Chat } from '@ai-sdk/react'
-+import { act, cleanup, render, screen } from '@testing-library/react'
-+import { afterAll, afterEach, beforeAll, describe, expect, it, spyOn } from 'bun:test'
-+import type { ReactNode } from 'react'
-+import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
-+import { MCPProvider, useMCP } from '@/lib/mcp-provider'
-+import { createTestProvider } from '@/test-utils/test-provider'
-+import type { ThunderboltUIMessage } from '@/types'
-+import { OutOfReach } from './out-of-reach'
++import { cleanup, render, screen } from '@testing-library/react'
++import { afterEach, describe, expect, it } from 'bun:test'
++import { AssistantMessage } from '@/components/chat/assistant-message'
++import { ContentViewProvider } from '@/content-view/context'
 +
-+/** The line under an answer with this text that was written without these services, while the app gets this error. */
-+const show = async (outOfReach: string[] | undefined, text = 'Done.', error?: Error) => {
-+  spyOn(console, 'warn').mockImplementation(() => {})
-+  spyOn(console, 'error').mockImplementation(() => {})
-+  const messages: ThunderboltUIMessage[] = [
-+    { id: 'q', role: 'user', parts: [{ type: 'text', text: 'Any open tickets?' }] },
-+    { id: 'a', role: 'assistant', parts: [{ type: 'text', text }], metadata: { outOfReach } },
-+  ]
-+  const chat = new Chat<ThunderboltUIMessage>({ messages })
-+  const Outer = createTestProvider()
-+  const wrapper = ({ children }: { children: ReactNode }) => (
-+    <Outer>
-+      <MCPProvider createClient={() => Promise.reject(error)}>{children}</MCPProvider>
-+    </Outer>
++type Answer = { outOfReach?: string[]; text?: string; isStreaming?: boolean }
++
++/** The lines under these answers of one chat, oldest first. */
++const lines = (...answers: Answer[]) => {
++  cleanup()
++  render(
++    answers.map(({ outOfReach, text = 'Done.', isStreaming = false }, i) => (
++      <AssistantMessage
++        key={i}
++        message={{ id: `${i}`, role: 'assistant', parts: [{ type: 'text', text }], metadata: { outOfReach } }}
++        isStreaming={isStreaming}
++        isLastAssistantMessage={i === answers.length - 1}
++      />
++    )),
++    { wrapper: ContentViewProvider },
 +  )
-+  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
-+  const Seen = () => {
-+    seen.mcp = useMCP()
-+    return <OutOfReach useSession={(() => ({ chatInstance: chat })) as never} />
-+  }
-+  render(<Seen />, { wrapper })
-+  if (error) {
-+    const linear = { id: 'linear', name: 'linear', url: 'https://linear.example.org/mcp', type: 'http', enabled: true }
-+    await act(() => seen.mcp!.addServer(linear as never))
-+  }
-+  return screen.queryByRole('status')?.textContent ?? null
++  return screen.queryAllByRole('note').map((note) => note.textContent)
 +}
 +
 +describe('an answer written without a connected service', () => {
-+  beforeAll(setupTestDatabase)
-+  afterAll(teardownTestDatabase)
 +  afterEach(cleanup)
 +
-+  it('names the service, or all of them in one line', async () => {
-+    expect(await show(['linear'])).toBe('Linear could not be reached, so this answer was written without it.')
-+    cleanup()
-+    expect(await show(['linear', 'notion'])).toBe(
++  const alone = 'Linear could not be reached, so this answer was written without it.'
++
++  it('names the service, or all of them in one line', () => {
++    expect(lines({ outOfReach: ['linear'] })).toEqual([alone])
++    expect(lines({ outOfReach: ['linear', 'notion'] })).toEqual([
 +      'Linear and notion could not be reached, so this answer was written without them.',
-+    )
++    ])
 +  })
 +
-+  it('says nothing when nothing was left out, or when there is no answer', async () => {
-+    expect(await show(undefined)).toBeNull()
-+    cleanup()
-+    expect(await show(['linear'], '')).toBeNull()
++  it('keeps its line when the chat goes on, and the next answer has none', () => {
++    expect(lines({ outOfReach: ['linear'] }, { isStreaming: true })).toEqual([alone])
++    expect(lines({ outOfReach: ['linear'] }, {})).toEqual([alone])
 +  })
 +
-+  it('leaves a service that waits for a sign-in to its own notice, and names one that is down', async () => {
-+    expect(await show(['linear'], 'Done.', Object.assign(new Error('no'), { status: 401 }))).toBeNull()
-+    cleanup()
-+    expect(await show(['linear'], 'Done.', new Error('Load failed'))).toContain('Linear could not be reached')
++  it('has no line when nothing was left out, while it is being written, or when there is no answer', () => {
++    expect(lines({}, { outOfReach: [] })).toEqual([])
++    expect(lines({ outOfReach: ['linear'], isStreaming: true })).toEqual([])
++    expect(lines({ outOfReach: ['linear'], text: '' })).toEqual([])
 +  })
 +})
 diff --git a/src/org-setup/out-of-reach.tsx b/src/org-setup/out-of-reach.tsx
 new file mode 100644
-index 0000000..db1335f
+index 0000000..26ff4d2
 --- /dev/null
 +++ b/src/org-setup/out-of-reach.tsx
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,25 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
-+import { useChat } from '@ai-sdk/react'
 +import { Trans } from '@lingui/react/macro'
-+import { Unplug } from 'lucide-react'
-+import { useCurrentChatSession } from '@/chats/chat-store'
 +import { useFormatters } from '@/i18n/use-formatters'
-+import { useMCP } from '@/lib/mcp-provider'
-+import { needsSignIn } from '@/lib/mcp-unauthorized-error'
 +
 +/**
-+ * Says which connected services the last answer was written without. The app can't know whether the answer needed them.
-+ * A service that waits for a sign-in has a notice of its own.
++ * Drawn under an answer: which connected services it was written without. It stays with that answer when the chat goes on. The
++ * app can't know whether the answer needed them. A service that waited for a sign-in isn't among them.
 + */
-+export const OutOfReach = ({ useSession = useCurrentChatSession }: { useSession?: typeof useCurrentChatSession }) => {
-+  const { chatInstance } = useSession()
-+  const { messages, status } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
-+  const { servers } = useMCP()
++export const OutOfReachNote = ({ services }: { services: string[] }) => {
 +  const { list } = useFormatters()
-+  const answer = messages.at(-1)
-+  const names = (answer?.metadata?.outOfReach ?? []).filter(
-+    (name) => !servers.some((server) => server.name === name && needsSignIn(server.error)),
-+  )
-+  if (status !== 'ready' || names.length === 0 || !answer?.parts.some((part) => part.type === 'text' && part.text)) {
-+    return null
-+  }
-+  const [first, ...rest] = list(names)
-+  const services = first.toLocaleUpperCase() + rest.join('')
++  const [first, ...rest] = list(services)
++  const named = first.toLocaleUpperCase() + rest.join('')
 +  return (
-+    <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
-+      <Unplug className="size-[var(--icon-size-sm)] shrink-0" />
-+      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">
-+        {names.length === 1 ? (
-+          <Trans>{services} could not be reached, so this answer was written without it.</Trans>
-+        ) : (
-+          <Trans>{services} could not be reached, so this answer was written without them.</Trans>
-+        )}
-+      </p>
-+    </div>
++    <p role="note" className="mb-2 px-4 text-[length:var(--font-size-sm)] text-muted-foreground">
++      {services.length === 1 ? (
++        <Trans>{named} could not be reached, so this answer was written without it.</Trans>
++      ) : (
++        <Trans>{named} could not be reached, so this answer was written without them.</Trans>
++      )}
++    </p>
 +  )
 +}
 diff --git a/src/types.ts b/src/types.ts
