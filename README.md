@@ -155,6 +155,9 @@ UPDATE_URL="https://github.com/$APP_REPO/releases/latest/download/latest.json" .
 the result, and publishes it as a prerelease. If a patch no longer applies, or its tests fail, the run is red, says which,
 and opens an issue. It also tries the patches and their tests on Thunderbolt's main, so a clash shows before the release.
 
+**A sentence the app shows.** Mark it with `<Trans>` or `t`, as Thunderbolt does, and add it to `translations.json` in every
+language there. `translate.ts` stops the build when one is missing. It can't see a sentence that nobody marked.
+
 **Windows and macOS.** The Windows and Linux files are built from the same prepared source and go out in one release, or not at
 all: one bad entry in `latest.json` stops updates for everybody. A pull request also builds the macOS app and opens it. That
 build is kept with the run for a week and only for trying: no release holds it. Neither is signed with a certificate.

@@ -4,7 +4,8 @@
 # The names below are fixed for good: the installed package, the program and the folder with people's chats are called
 # after them, so changing one leaves everyone with a second, empty app. The name people see is brand/name.
 set -euo pipefail
-version=$2 key=$(base64 < "$3" | tr -d '\r\n') name=$(cat "$(dirname "$0")/brand/name")
+here=$(cd "$(dirname "$0")" && pwd)
+version=$2 key=$(base64 < "$3" | tr -d '\r\n') name=$(cat "$here/brand/name")
 cd "$1"
 # product: what the installed app is called. On Windows and macOS people see it, in the Start menu and in Applications.
 case $(uname -s) in
@@ -26,7 +27,7 @@ jq --arg version "$version" --arg key "$key" --arg url "$UPDATE_URL" --arg name 
                           dangerousInsecureTransportProtocol: ($url | startswith("http://")) } } }
   ' "src-tauri/$base" > our-tauri.json
 bun install --frozen-lockfile
-bun lingui extract >/dev/null # a text a patch adds shows as a code until the language files have it
+bun "$here/translate.ts" # a text a patch adds shows as a code until the language files have it
 bun tauri icon src-tauri/our-icon.svg >/dev/null
 cp src-tauri/icons/32x32.png public/favicon-32x32.png
 cp src-tauri/icons/icon.ico public/favicon.ico
