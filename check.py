@@ -18,6 +18,8 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.webdriver.common.options import ArgOptions
 
+from member import no_cloud_for_a_member
+
 deb, name = Path(sys.argv[1]).resolve(), sys.argv[2]
 app = "/usr/bin/currentai-desktop"
 subprocess.run(["sudo", "apt-get", "install", "-y", "-q", str(deb)], check=True, stdout=subprocess.DEVNULL)
@@ -133,6 +135,8 @@ if {host for host, *_ in received} != set(websites) or {path for _, path, _ in r
     wrong.append(f"the app asked for something else: {[r[:2] for r in received]}")
 if any("silva" in "".join(r) for r in received):
     wrong.append("the app sent the part of the email before the @")
+wrong += no_cloud_for_a_member(d.execute_script)
+d.save_screenshot("settings.png")
 d.quit()
 
 subprocess.run(["sudo", "bash", "-c", "mkdir -p /etc/currentai-desktop && echo ai.example.org > /etc/currentai-desktop/organisation"], check=True)
