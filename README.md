@@ -114,10 +114,11 @@ one the person signed in to.
 
 ## Privacy
 
-Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what
-they keep is up to them. The app asks GitHub whether there is a new version. If you type a work email, it asks the
-website of the email's domain where your organisation's server is, and sends it only that domain. It asks that server what is
-in its two files.
+Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what they
+keep is up to them. Your name goes to the AI provider with each chat, if the app has it: you typed it, or it came with your
+organisation's or Google's sign-in. You can change or clear it under **Settings**, **Preferences**. The app asks GitHub
+whether there is a new version. If you type a work email, it asks the website of the email's domain where your organisation's
+server is, and sends it only that domain. It asks that server what is in its two files.
 
 If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
 sync, and usage data if you allow it.

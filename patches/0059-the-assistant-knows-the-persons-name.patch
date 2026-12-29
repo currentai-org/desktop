@@ -1,0 +1,231 @@
+The assistant knows the name of the person it works for
+
+Upstream tells the model the person's name, from its own setup or a Google sign-in. An organisation's setup skips that
+step, so the assistant didn't know who "me" is in the notes it was given. Saving such notes for a team, it could write
+"us", or take a colleague for the person.
+
+The app now takes the name from the sign-in to the organisation's tools, once, and only if none was ever set. It takes the
+display name, never an email address, a user name or an id. A name the person typed or cleared stays as it is. Settings
+stores a cleared name as if it was never set, so the app remembers that it had one. A name somebody cleared before this
+version can't be told from one never set, and is filled in once.
+
+The name then goes to the model with every chat. It is under Settings, Preferences, where the person can change or clear it.
+
+Drop this when Thunderbolt takes the name from an organisation's sign-in.
+
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index 1d26b5f..80e5b9c 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -5,12 +5,13 @@
+ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+ import { getKnownImageSupport, setCachedImageSupport } from '@/ai/image-support'
+ import { getAllMcpServers, getAvailableModels, getSettings, updateSettings } from '@/dal'
++import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
+ import { getOrgSkills } from '@/dal/org-skills'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import type { ImageSupportModel } from '@shared/models'
+-import { fetchOrg, getJoined, isPersonalEmail, orgServer, refreshOrg, signInToModels } from './org-setup'
++import { fetchOrg, getJoined, isPersonalEmail, orgServer, refreshOrg, signInToModels, signInToTools } from './org-setup'
+ 
+ const signal = new AbortController().signal
+ const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
+@@ -188,4 +189,80 @@ describe('organisation setup', () => {
+     await refresh()
+     expect(await memory()).toBe(true)
+   })
++
++  describe("the person's name", () => {
++    const ana = { name: 'Ana Ribeiro', preferred_username: 'ana', email: 'ana@example.org', sub: '5f0c' }
++    const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
++    const save = (claims: object) => {
++      const credentials = { type: 'oauth' as const, access_token: `${part({ alg: 'none' })}.${part(claims)}.x` }
++      return saveMcpAuthorizationCredentials(getDb(), 'org-setup-tools', tools.url, credentials, signal)
++    }
++    const signIn = (claims: object) =>
++      signInToTools(
++        getDb(),
++        { ...members, schemaVersion: 1, mcpServers: [tools] } as never,
++        answering({}),
++        signal,
++        (async () => {
++          await save(claims)
++          return { status: 'completed' }
++        }) as never,
++      )
++    const name = async () => (await getSettings(getDb(), { preferred_name: String })).preferredName
++
++    it('comes from the sign-in to the tools on a new computer', async () => {
++      await join()
++      expect(await name()).toBeNull()
++      await signIn(ana)
++      expect(await name()).toBe('Ana Ribeiro')
++    })
++
++    it('comes from the sign-in an app already has, when none was ever set', async () => {
++      await join()
++      await save(ana)
++      await refresh()
++      expect(await name()).toBe('Ana Ribeiro')
++    })
++
++    it('stays away once the person cleared it, whoever wrote it', async () => {
++      await join()
++      await signIn(ana)
++      await updateSettings(getDb(), { preferred_name: null }) // what Settings stores for an empty field
++      await refresh()
++      expect(await name()).toBeNull()
++    })
++
++    it('leaves a typed or skipped name alone, also when it is cleared later', async () => {
++      for (const own of ['Ana R.', '']) {
++        await resetTestDatabase()
++        localStorage.clear()
++        await join()
++        await updateSettings(getDb(), { preferred_name: own })
++        await signIn(ana)
++        expect(await name()).toBe(own)
++        await updateSettings(getDb(), { preferred_name: null })
++        await refresh()
++        expect(await name()).toBeNull()
++      }
++    })
++
++    it('stays empty when the sign-in has no name, or an address or a user name in its place', async () => {
++      await join()
++      for (const wrong of [undefined, '', '  ', 7, 'ana@example.org', 'ana', '5f0c', 'a'.repeat(101)]) {
++        await signIn({ ...ana, name: wrong })
++        expect(await name()).toBeNull()
++      }
++      await saveMcpAuthorizationCredentials(
++        getDb(),
++        'org-setup-tools',
++        tools.url,
++        { type: 'oauth', access_token: 'not-a-jwt' },
++        signal,
++      )
++      await refresh()
++      expect(await name()).toBeNull()
++      await signIn(ana) // a name that comes later still counts
++      expect(await name()).toBe('Ana Ribeiro')
++    })
++  })
+ })
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 74ff92c..dda4c49 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -4,13 +4,14 @@
+ 
+ import { useQuery } from '@tanstack/react-query'
+ import { and, inArray, isNull, like } from 'drizzle-orm'
++import { decodeJwt } from 'jose'
+ import { z } from 'zod'
+ import type { ImageSupport, ImageSupportModel } from '@shared/models'
+ import { redirectStatuses } from '@shared/proxy-protocol'
+ import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
+-import { saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
++import { getMcpServerCredentialsFor, saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
+ import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
+-import { updateSettings } from '@/dal/settings'
++import { getSettings, updateSettings } from '@/dal/settings'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+ import { mcpServersTable, orgSkillsTable } from '@/db/tables'
+ import { loadOtariSearchStatus } from '@/integrations/otari-search/capabilities'
+@@ -87,10 +88,13 @@ export type { Members, Org }
+ 
+ export const serverIdPrefix = 'org-setup-'
+ const storageKey = 'org-setup'
+-type Joined = Org & { settings: Members['settings']; servers?: Members['mcpServers']; readsPictures?: boolean } & Pick<
+-    Members,
+-    'registration'
+-  >
++type Joined = Org & {
++  settings: Members['settings']
++  servers?: Members['mcpServers']
++  readsPictures?: boolean
++  /** The app has had a name for this person. An empty one is then their choice, which Settings stores as if never set. */
++  named?: boolean
++} & Pick<Members, 'registration'>
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+@@ -195,6 +199,40 @@ export const useOrgLookup = (address: string, fetchFn: FetchFn = fetch) => {
+   }
+ }
+ 
++/** The name in the sign-in to the organisation's tools. Never an email address or a user name, which some sign-ins put there. */
++const signedInName = async (db: AnyDrizzleDatabase, { mcpServers, signInTo }: Members): Promise<string | null> => {
++  const server = mcpServers.find(({ name }) => name === signInTo)
++  const credentials = server && (await getMcpServerCredentialsFor(db, serverIdPrefix + server.name, server.url))
++  if (credentials?.type !== 'oauth') {
++    return null
++  }
++  try {
++    const { name, preferred_username: userName, sub } = decodeJwt(credentials.access_token)
++    const written = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : ''
++    return written && written.length <= 100 && !written.includes('@') && written !== userName && written !== sub
++      ? written
++      : null
++  } catch {
++    return null // a token only its server can read
++  }
++}
++
++/** Tell the assistant who it works for, once: a name the person typed or cleared stays as it is. */
++const fillName = async (db: AnyDrizzleDatabase, members: Members, signal: AbortSignal) => {
++  const joined = getJoined()
++  if (!joined || joined.named) {
++    return
++  }
++  const { preferredName } = await getSettings(db, { preferred_name: String })
++  const name = preferredName === null ? await signedInName(db, members) : null
++  if (name) {
++    await updateSettings(db, { preferred_name: name }, { signal })
++  }
++  if (name || preferredName !== null) {
++    setJoined({ ...joined, named: true })
++  }
++}
++
+ /** Make the app match what the organisation gives its members. When it can't be read, everything stays as it was. */
+ export const refreshOrg = async (
+   db: AnyDrizzleDatabase,
+@@ -251,6 +289,7 @@ export const refreshOrg = async (
+     readsPictures: members.readsPictures,
+     registration: members.registration,
+   })
++  await fillName(db, members, signal)
+   return members
+ }
+ 
+@@ -291,16 +330,18 @@ export const signInToModels = async (db: AnyDrizzleDatabase, org: Org, signal: A
+ /** Sign in to the organisation's own tools, on the sign-in the browser already has. */
+ export const signInToTools = async (
+   db: AnyDrizzleDatabase,
+-  { mcpServers, signInTo }: Members,
++  members: Members,
+   fetchFn: FetchFn,
+   signal: AbortSignal,
++  startSignIn = startMcpOAuthFlow,
+ ): Promise<string | null> => {
++  const { mcpServers, signInTo } = members
+   const server = mcpServers.find(({ name }) => name === signInTo)
+   if (!server) {
+     return null
+   }
+   const serverId = serverIdPrefix + server.name
+-  await startMcpOAuthFlow({
++  await startSignIn({
+     db,
+     serverId,
+     serverUrl: server.url,
+@@ -308,5 +349,6 @@ export const signInToTools = async (
+     signal,
+     saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, serverId, server.url, credentials, signal),
+   })
++  await fillName(db, members, signal)
+   return serverId
+ }
