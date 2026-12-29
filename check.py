@@ -163,6 +163,29 @@ if any("silva" in "".join(r) for r in received):
     wrong.append("the app sent the part of the email before the @")
 wrong += no_cloud_for_a_member(d.execute_script)
 d.save_screenshot("settings.png")
+
+
+def opens_again(how):
+    """Leaves the page this way: whether the app then opens, after how long, and whether the browser kept the old page."""
+    d.execute_script(f"""window.before = true
+      localStorage.removeItem('kept'); addEventListener('pagehide', (e) => localStorage.setItem('kept', e.persisted))
+      setTimeout(() => {how})""")
+    start = time.time()
+    while time.time() < start + 45:
+        time.sleep(0.5)
+        try:
+            state = d.execute_script("""const text = document.getElementById('root')?.textContent ?? ''
+              return window.before ? '' : text.includes('Failed to initialize app') ? 'failed' : text.includes('Search across chats') || document.querySelector('#root [data-sidebar]') ? 'open' : ''""")
+        except Exception:  # the page is being left
+            continue
+        if state:
+            break
+    return f"{how}: {state or 'neither'} after {time.time() - start:.0f} s, old page kept: {d.execute_script('return localStorage.getItem(arguments[0])', 'kept')}"
+
+
+for how in ("location.reload()", "location.reload()", "location.replace('/')", "location.assign('/settings/preferences')", "location.reload()", "location.reload()"):
+    print("LEAVING", opens_again(how), flush=True)
+d.save_screenshot("left.png")
 d.quit()
 
 subprocess.run(["sudo", "bash", "-c", "mkdir -p /etc/currentai-desktop && echo ai.example.org > /etc/currentai-desktop/organisation"], check=True)
