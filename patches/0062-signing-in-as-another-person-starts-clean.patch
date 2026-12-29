@@ -719,7 +719,7 @@ index 0000000..ec49505
 +  })
 +})
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index f3ad8ba..3efc55b 100644
+index f3ad8ba..3f5e3be 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -13,7 +13,8 @@ import { ChatMessages } from '@/components/chat/chat-messages'
@@ -743,7 +743,7 @@ index f3ad8ba..3efc55b 100644
  import { isOrgSignIn, useOpenedSignIn } from './org-sign-in-link'
  import { ModelsSignInAgain, ServerSignIn } from './sign-in-again'
  
-@@ -474,3 +477,121 @@ describe("the organisation's models, whose key has ended", () => {
+@@ -474,3 +477,122 @@ describe("the organisation's models, whose key has ended", () => {
      resetStore()
    })
  })
@@ -780,14 +780,15 @@ index f3ad8ba..3efc55b 100644
 +      await saveKey(key)
 +    }
 +    const renew = mock(async () => 'key')
-+    const identify = mock(async (_db: unknown, _signal: AbortSignal, _hasNewKey: boolean) => {})
++    const asked = Promise.withResolvers<void>()
++    const identify = mock(async (_db: unknown, _signal: AbortSignal, _hasNewKey: boolean) => asked.resolve())
 +    const chat = new Chat<ThunderboltUIMessage>({ messages: [] })
 +    const useSession = () => ({ chatInstance: chat, selectedModel: { provider: 'otari' } })
 +    render(<ModelsSignInAgain useSession={useSession as never} renew={renew as never} identify={identify as never} />, {
 +      wrapper: createTestProvider(),
 +    })
 +    await act(async () => void (await getClock().runAllAsync()))
-+    return { renew, identify }
++    return { renew, identify, identified: () => act(() => asked.promise) }
 +  }
 +  const words = () => screen.queryAllByRole('status').map(({ textContent }) => textContent)
 +
@@ -810,12 +811,12 @@ index f3ad8ba..3efc55b 100644
 +    const both = await show(undefined, 'none')
 +    both.renew.mockImplementation(async () => (await saveKey('new-key'), 'new-key'))
 +    await press('Sign in')
-+    await act(async () => void (await getClock().runAllAsync()))
-+    await act(async () => void (await getClock().runAllAsync()))
++    await both.identified()
 +    expect(both.identify.mock.calls[0]?.[2]).toBe(true)
 +    cleanup()
 +    const toolsOnly = await show('new-key', 'old')
 +    await press('Sign in')
++    await toolsOnly.identified()
 +    expect(toolsOnly.identify.mock.calls[0]?.[2]).toBe(false)
 +  })
 +
