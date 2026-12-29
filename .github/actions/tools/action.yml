@@ -51,4 +51,7 @@ runs:
       if: inputs.keep == 'true' && steps.crates.outputs.cache-hit == 'true'
       shell: bash
       run: |
-        [ -d src/src-tauri/target/release/deps ] || { echo "::error::the kept dependencies are empty: delete that cache"; exit 1; }
+        # Cargo puts them in deps/ or in build/, depending on its version. The app has several hundred.
+        n=$(find src/src-tauri/target/release -mindepth 2 -maxdepth 2 | wc -l)
+        echo "$n kept"
+        [ "$n" -gt 100 ] || { echo "::error::the kept dependencies are empty: delete that cache"; exit 1; }
