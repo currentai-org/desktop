@@ -32,6 +32,8 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   still under Settings.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
+- When your organisation's rules refused something an answer tried to do, or a service answered from shared access instead of your
+  own account, a line under the answer says so and names the service.
 - When a question fails, the line that says why comes into view, and a spending limit that is used up is named as that.
 - When a tool server's sign-in runs out during a long reply, the app renews it and sends the refused call once more.
 - A tool server that was down is tried again at your next question, and when your sign-in to one has ended, the chat says so and
@@ -114,10 +116,11 @@ one the person signed in to.
 
 ## Privacy
 
-Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what
-they keep is up to them. The app asks GitHub whether there is a new version. If you type a work email, it asks the
-website of the email's domain where your organisation's server is, and sends it only that domain. It asks that server what is
-in its two files.
+Chats are kept on your computer. What you type goes to the AI provider you connect, and to the tools you turn on; what they
+keep is up to them. Your name goes to the AI provider with each chat, if the app has it: you typed it, or it came with your
+organisation's or Google's sign-in. You can change or clear it under **Settings**, **Preferences**. The app asks GitHub
+whether there is a new version. If you type a work email, it asks the website of the email's domain where your organisation's
+server is, and sends it only that domain. It asks that server what is in its two files.
 
 If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
 sync, and usage data if you allow it.
