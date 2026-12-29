@@ -1,0 +1,281 @@
+Our own sentences can be translated
+
+The window that sets an organisation up and the notices about signing in were not marked for translation, so they stayed
+English in every language. Now they are marked. Their translations, and those of the sentences other patches add, are in
+translations.json at the top of this repository; translate.ts puts them into the language files.
+
+Two changes to waiting for a sign-in (0063). When the half hour is over, the notice stops saying that the question is asked
+again by itself. When the first look at the services fails, the app stops looking at once, as it can't tell what changed; it
+then asks once when the person comes back, as in 0020.
+
+Drop each mark together with the patch that adds the sentence.
+
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+index 66ec334..7945713 100644
+--- a/src/org-setup/org-setup-dialog.tsx
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { Trans, useLingui } from '@lingui/react/macro'
+ import { useQuery, useQueryClient } from '@tanstack/react-query'
+ import { readTextFile } from '@tauri-apps/plugin-fs'
+ import { type FormEvent, useEffect, useRef, useState } from 'react'
+@@ -61,6 +62,7 @@ export const OrgSetupDialog = () => {
+ 
+ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+   const db = useDatabase()
++  const { t } = useLingui()
+   const appName = useAppName()
+   const queryClient = useQueryClient()
+   const { reconnectServer } = useMCP()
+@@ -79,12 +81,13 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+   }, [])
+ 
+   const signIn = async (org: Org, signal: AbortSignal) => {
+-    setStatus({ busy: 'Sign in in your browser, then come back here.' })
++    const { name } = org
++    setStatus({ busy: t`Sign in in your browser, then come back here.` })
+     await signInToModels(db, org, signal)
+     try {
+       const members = await refreshOrg(db, fetch, signal)
+       if (members) {
+-        setStatus({ busy: `One more in your browser: allow ${org.name}'s tools.` })
++        setStatus({ busy: t`One more in your browser: allow ${name}'s tools.` })
+         const serverId = await signInToTools(db, members, fetch, signal, true)
+         if (serverId) {
+           void reconnectServer(serverId)
+@@ -119,38 +122,45 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+         return
+       }
+       console.error('Setup stopped', error)
+-      setStatus({ error: 'The sign-in did not finish. Press Sign in to try again.' })
++      setStatus({ error: t`The sign-in did not finish. Press Sign in to try again.` })
+     }
+   }
+ 
++  const domain = address.split('@').pop()
++  const { name, company, origin } = found ?? {}
++  const host = origin && new URL(origin).host
+   const error = failed
+     ? address.includes('@')
+-      ? `${address.split('@').pop()} doesn't say where its assistant is. Type the address on your staff page instead.`
+-      : 'No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.'
++      ? t`${domain} doesn't say where its assistant is. Type the address on your staff page instead.`
++      : t`No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.`
+     : status.error
+   const hint = found
+-    ? `${found.name}, at ${new URL(found.origin).host}. What you type in a chat goes to ${found.company}, whose model answers.`
++    ? t`${name}, at ${host}. What you type in a chat goes to ${company}, whose model answers.`
+     : looking
+-      ? 'Looking up your organisation…'
++      ? t`Looking up your organisation…`
+       : isPersonalEmail(address)
+-        ? 'That is a personal email. Type your work email, or the address on your staff page.'
+-        : unfinished && 'Type your whole work email, such as you@example.org.'
++        ? t`That is a personal email. Type your work email, or the address on your staff page.`
++        : unfinished && t`Type your whole work email, such as you@example.org.`
+ 
+   return (
+     <Dialog open>
+       <ResponsiveModalContentComposable showCloseButton={false}>
+-        <DialogTitle className="sr-only">Set up {appName}</DialogTitle>
++        <DialogTitle className="sr-only">
++          <Trans>Set up {appName}</Trans>
++        </DialogTitle>
+         <DialogDescription className="sr-only">
+-          Type your work email or your organisation's address, then sign in.
++          <Trans>Type your work email or your organisation's address, then sign in.</Trans>
+         </DialogDescription>
+         <form onSubmit={submit} className="flex flex-col gap-5 p-4">
+           <OnboardingStepHeader
+             icon={<AppLogo size={64} />}
+-            title={`Welcome to ${appName}`}
+-            description="It works with the models and tools of your organisation. Sign in with your work account."
++            title={t`Welcome to ${appName}`}
++            description={t`It works with the models and tools of your organisation. Sign in with your work account.`}
+           />
+           <div className="flex flex-col gap-2">
+-            <Label htmlFor="org-address">Your work email, or your organisation's address</Label>
++            <Label htmlFor="org-address">
++              <Trans>Your work email, or your organisation's address</Trans>
++            </Label>
+             <Input
+               id="org-address"
+               autoFocus
+@@ -174,12 +184,12 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+                 {status.busy}
+               </p>
+               <Button type="button" variant="outline" onClick={() => attempt.current?.abort()}>
+-                Cancel
++                <Trans>Cancel</Trans>
+               </Button>
+             </>
+           ) : (
+             <Button type="submit" disabled={!found && !failed}>
+-              {failed ? 'Try again' : 'Sign in'}
++              {failed ? <Trans>Try again</Trans> : <Trans>Sign in</Trans>}
+             </Button>
+           )}
+           {error && (
+@@ -188,7 +198,7 @@ const OrgSetupForm = ({ onByHand }: { onByHand: () => void }) => {
+             </p>
+           )}
+           <Button type="button" variant="link" size="sm" disabled={Boolean(status.busy)} onClick={onByHand}>
+-            Set up without an organisation
++            <Trans>Set up without an organisation</Trans>
+           </Button>
+         </form>
+       </ResponsiveModalContentComposable>
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index eeb572e..cf18117 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -430,14 +430,32 @@ describe('a sign-in opened from a link in an answer, where the server says which
+ 
+   it('goes on looking after a look that failed', async () => {
+     const { lookUp, missing, regenerate } = await chatMissing('linear')
+-    lookUp.mockRejectedValueOnce(new Error('Failed to fetch'))
+     await openLink()
++    lookUp.mockRejectedValueOnce(new Error('Failed to fetch'))
+     await wait()
+     missing.delete('linear')
+     await wait()
+     expect(regenerate).toHaveBeenCalledTimes(1)
+   })
+ 
++  it('asks again when they come back where the first look failed, as a later one would not show that sign-in', async () => {
++    const { lookUp, missing, regenerate } = await chatMissing('linear')
++    lookUp.mockRejectedValueOnce(new Error('Failed to fetch'))
++    await openLink()
++    missing.delete('linear')
++    await comeBack()
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
++  it('no longer promises to ask by itself when it has stopped looking, and asks when they come back', async () => {
++    const { regenerate } = await chatMissing('linear')
++    await openLink()
++    await act(async () => void (await getClock().tickAsync(30 * 60_000)))
++    expect(screen.getByRole('status').textContent).toContain('come back here and ask again')
++    await comeBack()
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
+   it('asks again when they come back, once, where no look ever succeeds', async () => {
+     const { lookUp, regenerate } = await chatMissing('linear')
+     lookUp.mockRejectedValue(new Error('Failed to fetch'))
+@@ -447,7 +465,7 @@ describe('a sign-in opened from a link in an answer, where the server says which
+     await comeBack()
+     await comeBack()
+     expect(regenerate).toHaveBeenCalledTimes(1)
+-    expect(lookUp).toHaveBeenCalledTimes(3)
++    expect(lookUp).toHaveBeenCalledTimes(1)
+   })
+ 
+   it('does not ask over a draft', async () => {
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index aa69a36..789f65b 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -131,6 +131,8 @@ export const ServerSignIn = ({
+     ({ enabled, error, name, url }) =>
+       enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
+   )
++  const endedName = ended?.name
++  const unusedName = unused?.name
+   const missing = useMissingSignIn()
+   const mayRepeat = mayHaveChanged(messages.at(-1))
+   const askAgain = () => {
+@@ -172,7 +174,6 @@ export const ServerSignIn = ({
+     const controller = createIdentityController()
+     const { signal } = controller
+     const { before } = opened
+-    let failures = 0
+     let isLooking = false
+     const look = async () => {
+       if (isLooking) {
+@@ -204,9 +205,8 @@ export const ServerSignIn = ({
+       } catch (error) {
+         if (!signal.aborted) {
+           console.warn('Could not look whether the sign-in is done', error)
+-          failures += 1
+-          if (!before && failures === 3) {
+-            giveUp()
++          if (!before) {
++            giveUp() // a sign-in finished by the next look would not show there
+           }
+         }
+       } finally {
+@@ -214,7 +214,7 @@ export const ServerSignIn = ({
+       }
+     }
+     const timer = setInterval(look, lookEveryMs)
+-    const end = setTimeout(() => clearInterval(timer), lookForMs)
++    const end = setTimeout(() => giveUp(), lookForMs)
+     window.addEventListener('focus', look)
+     const stop = () => {
+       clearInterval(timer)
+@@ -260,10 +260,10 @@ export const ServerSignIn = ({
+       {ended &&
+         offer(
+           ended,
+-          <Trans>Your sign-in to {ended.name} has ended. Until you sign in again, answers can't use its tools.</Trans>,
++          <Trans>Your sign-in to {endedName} has ended. Until you sign in again, answers can't use its tools.</Trans>,
+         )}
+       {hasOpenedLink && (
+-        <Notice action="Ask again" onPress={askAgain}>
++        <Notice action={<Trans>Ask again</Trans>} onPress={askAgain}>
+           {mayRepeat ? (
+             <Trans>
+               Once you've signed in, ask again. This answer used a tool that can change things, so the same change could
+@@ -283,7 +283,7 @@ export const ServerSignIn = ({
+         unused &&
+         offer(
+           unused,
+-          <Trans>You haven't signed in to {unused.name} yet. Sign in, and your question is asked again.</Trans>,
++          <Trans>You haven't signed in to {unusedName} yet. Sign in, and your question is asked again.</Trans>,
+           <Button size="sm" variant="ghost" onClick={() => putAway(unused.url)}>
+             <Trans>Not now</Trans>
+           </Button>,
+@@ -350,6 +350,7 @@ export const ModelsSignInAgain = ({
+   if (!org || (!hasEnded && !missing)) {
+     return earlier || null
+   }
++  const { name } = org
+ 
+   const signIn = async () => {
+     const controller = createIdentityController()
+@@ -378,14 +379,23 @@ export const ModelsSignInAgain = ({
+     <>
+       {earlier}
+       <Notice isWaiting={status === 'waiting'} onPress={signIn}>
+-        {status === 'waiting'
+-          ? 'Sign in in your browser, then come back here.'
+-          : missing === 'tools'
+-            ? `One more step: press Sign in to allow ${org.name}'s tools. Until then, answers can't use them or the services you signed in to.`
+-            : missing === 'models'
+-              ? `Sign in to ${org.name} to get answers.`
+-              : `Your sign-in to ${org.name} has ended. Sign in again to get answers.`}
+-        {status === 'failed' && <span className="block text-destructive">The sign-in did not finish.</span>}
++        {status === 'waiting' ? (
++          <Trans>Sign in in your browser, then come back here.</Trans>
++        ) : missing === 'tools' ? (
++          <Trans>
++            One more step: press Sign in to allow {name}'s tools. Until then, answers can't use them or the services you
++            signed in to.
++          </Trans>
++        ) : missing === 'models' ? (
++          <Trans>Sign in to {name} to get answers.</Trans>
++        ) : (
++          <Trans>Your sign-in to {name} has ended. Sign in again to get answers.</Trans>
++        )}
++        {status === 'failed' && (
++          <span className="block text-destructive">
++            <Trans>The sign-in did not finish.</Trans>
++          </span>
++        )}
+       </Notice>
+     </>
+   )

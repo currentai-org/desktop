@@ -1,0 +1,338 @@
+{
+  "The spending limit for this model is used up. Ask your administrator to raise it, or wait until it starts again.": {
+    "de": "Das Ausgabenlimit für dieses Modell ist aufgebraucht. Bitten Sie Ihren Administrator, es zu erhöhen, oder warten Sie, bis es zurückgesetzt wird.",
+    "fr": "Le plafond de dépenses de ce modèle est atteint. Demandez à votre administrateur de l'augmenter, ou attendez qu'il soit réinitialisé.",
+    "es": "Se ha agotado el límite de gasto de este modelo. Pide a tu administrador que lo aumente o espera a que se reinicie.",
+    "pt-BR": "O limite de gastos deste modelo se esgotou. Peça ao seu administrador para aumentá-lo ou espere até que ele seja reiniciado.",
+    "ja": "このモデルの利用上限額に達しました。管理者に上限の引き上げを依頼するか、上限がリセットされるまでお待ちください。"
+  },
+  "Saved memories go to the model with your new chats. You can change them in Settings → Memory.": {
+    "de": "Gespeicherte Erinnerungen gehen mit Ihren neuen Chats an das Modell. Sie können sie unter Einstellungen → Gedächtnis ändern.",
+    "fr": "Les souvenirs enregistrés sont envoyés au modèle avec vos nouvelles conversations. Vous pouvez les modifier dans Paramètres → Mémoire.",
+    "es": "Las memorias guardadas se envían al modelo con tus chats nuevos. Puedes cambiarlas en Ajustes → Memoria.",
+    "pt-BR": "As memórias salvas são enviadas ao modelo com suas novas conversas. Você pode alterá-las em Configurações → Memória.",
+    "ja": "保存されたメモリは、新しいチャットのたびにモデルに送信されます。設定 → メモリ で変更できます。"
+  },
+  "Change your saved memories?": {
+    "de": "Gespeicherte Erinnerungen ändern?",
+    "fr": "Modifier vos souvenirs enregistrés ?",
+    "es": "¿Cambiar tus memorias guardadas?",
+    "pt-BR": "Alterar suas memórias salvas?",
+    "ja": "保存されたメモリを変更しますか？"
+  },
+  "Approving sends this request, with the details shown, to {appName}.": {
+    "de": "Mit der Genehmigung wird diese Anfrage mit den angezeigten Angaben an {appName} gesendet.",
+    "fr": "Si vous approuvez, cette demande est envoyée à {appName} avec les informations affichées.",
+    "es": "Si lo apruebas, esta solicitud se envía a {appName} con los datos que se muestran.",
+    "pt-BR": "Ao aprovar, esta solicitação é enviada para {appName} com os detalhes mostrados.",
+    "ja": "承認すると、このリクエストが表示中の内容とともに {appName} に送信されます。"
+  },
+  "The assistant can use a skill in your later chats. You can change it in Settings → Skills.": {
+    "de": "Der Assistent kann einen Skill in Ihren späteren Chats verwenden. Sie können ihn unter Einstellungen → Skills ändern.",
+    "fr": "L'assistant peut utiliser une compétence dans vos prochaines conversations. Vous pouvez la modifier dans Paramètres → Compétences.",
+    "es": "El asistente puede usar una habilidad en tus próximos chats. Puedes cambiarla en Ajustes → Habilidades.",
+    "pt-BR": "O assistente pode usar uma habilidade nas suas próximas conversas. Você pode alterá-la em Configurações → Habilidades.",
+    "ja": "アシスタントは、今後のチャットでスキルを使用できます。設定 → スキル で変更できます。"
+  },
+  "Add this skill?": {
+    "de": "Diesen Skill hinzufügen?",
+    "fr": "Ajouter cette compétence ?",
+    "es": "¿Añadir esta habilidad?",
+    "pt-BR": "Adicionar esta habilidade?",
+    "ja": "このスキルを追加しますか？"
+  },
+  "Change this skill?": {
+    "de": "Diesen Skill ändern?",
+    "fr": "Modifier cette compétence ?",
+    "es": "¿Cambiar esta habilidad?",
+    "pt-BR": "Alterar esta habilidade?",
+    "ja": "このスキルを変更しますか？"
+  },
+  "No web search worked or found anything, so nothing in this answer was checked on the web.": {
+    "de": "Keine Websuche hat funktioniert oder ein Ergebnis geliefert. Daher wurde nichts in dieser Antwort im Web geprüft.",
+    "fr": "Aucune recherche web n'a fonctionné ou donné de résultat. Rien dans cette réponse n'a donc été vérifié sur le web.",
+    "es": "Ninguna búsqueda web funcionó ni encontró nada, así que nada de esta respuesta se ha comprobado en la web.",
+    "pt-BR": "Nenhuma busca na web funcionou ou encontrou algo, então nada nesta resposta foi verificado na web.",
+    "ja": "Web 検索が失敗したか、結果が見つからなかったため、この回答の内容は Web で確認されていません。"
+  },
+  "According to {shared}, this answer used shared access, not your own account.": {
+    "de": "Laut {shared} wurde für diese Antwort ein gemeinsamer Zugang verwendet, nicht Ihr eigenes Konto.",
+    "fr": "Selon {shared}, cette réponse a utilisé un accès partagé, et non votre propre compte.",
+    "es": "Según {shared}, esta respuesta usó un acceso compartido, no tu propia cuenta.",
+    "pt-BR": "Segundo {shared}, esta resposta usou um acesso compartilhado, não a sua própria conta.",
+    "ja": "{shared} によると、この回答には、ご自身のアカウントではなく共有アクセスが使用されました。"
+  },
+  "{refused} refused something this answer tried to do there.": {
+    "de": "{refused} hat etwas abgelehnt, das diese Antwort dort tun wollte.",
+    "fr": "{refused} a refusé une action que cette réponse a tenté d'y effectuer.",
+    "es": "{refused} rechazó algo que esta respuesta intentó hacer allí.",
+    "pt-BR": "{refused} recusou algo que esta resposta tentou fazer lá.",
+    "ja": "この回答で行おうとした操作の一部を、{refused} が拒否しました。"
+  },
+  "{named} could not be reached, so this answer was written without it.": {
+    "de": "{named} war nicht erreichbar. Diese Antwort wurde daher ohne diesen Dienst geschrieben.",
+    "fr": "{named} n'a pas pu être joint. Cette réponse a donc été rédigée sans ce service.",
+    "es": "No se pudo acceder a {named}, así que esta respuesta se escribió sin ese servicio.",
+    "pt-BR": "Não foi possível acessar {named}, então esta resposta foi escrita sem esse serviço.",
+    "ja": "{named} に接続できなかったため、この回答はそのサービスを使わずに作成されました。"
+  },
+  "{named} could not be reached, so this answer was written without them.": {
+    "de": "{named} waren nicht erreichbar. Diese Antwort wurde daher ohne diese Dienste geschrieben.",
+    "fr": "{named} n'ont pas pu être joints. Cette réponse a donc été rédigée sans ces services.",
+    "es": "No se pudo acceder a {named}, así que esta respuesta se escribió sin esos servicios.",
+    "pt-BR": "Não foi possível acessar {named}, então esta resposta foi escrita sem esses serviços.",
+    "ja": "{named} に接続できなかったため、この回答はこれらのサービスを使わずに作成されました。"
+  },
+  "Sign in to {name} in your browser, then come back here.": {
+    "de": "Melden Sie sich in Ihrem Browser bei {name} an und kommen Sie dann hierher zurück.",
+    "fr": "Connectez-vous à {name} dans votre navigateur, puis revenez ici.",
+    "es": "Inicia sesión en {name} en tu navegador y vuelve aquí.",
+    "pt-BR": "Entre em {name} no seu navegador e depois volte aqui.",
+    "ja": "ブラウザーで {name} にサインインしてから、ここに戻ってください。"
+  },
+  "Your sign-in to {endedName} has ended. Until you sign in again, answers can't use its tools.": {
+    "de": "Sie sind bei {endedName} nicht mehr angemeldet. Bis Sie sich erneut anmelden, können Antworten die Tools dieses Dienstes nicht verwenden.",
+    "fr": "Votre connexion à {endedName} a pris fin. Tant que vous ne vous reconnectez pas, les réponses ne peuvent pas utiliser ses outils.",
+    "es": "Tu sesión en {endedName} ha terminado. Hasta que vuelvas a iniciar sesión, las respuestas no pueden usar sus herramientas.",
+    "pt-BR": "Sua sessão em {endedName} terminou. Até você entrar de novo, as respostas não podem usar as ferramentas desse serviço.",
+    "ja": "{endedName} へのサインインが無効になりました。もう一度サインインするまで、回答でそのツールを使用できません。"
+  },
+  "Once you've signed in, ask again. This answer used a tool that can change things, so the same change could be made twice.": {
+    "de": "Fragen Sie erneut, sobald Sie sich angemeldet haben. Für diese Antwort wurde ein Tool verwendet, das etwas ändern kann. Dieselbe Änderung könnte daher zweimal erfolgen.",
+    "fr": "Une fois la connexion terminée, posez à nouveau la question. Cette réponse a utilisé un outil qui peut faire des modifications : la même modification pourrait donc être faite deux fois.",
+    "es": "Cuando hayas iniciado sesión, vuelve a preguntar. Esta respuesta usó una herramienta que puede hacer cambios, así que el mismo cambio podría hacerse dos veces.",
+    "pt-BR": "Depois de entrar, pergunte de novo. Esta resposta usou uma ferramenta que pode fazer alterações, então a mesma alteração pode ser feita duas vezes.",
+    "ja": "サインインしたら、もう一度質問してください。この回答では変更を加えられるツールが使用されたため、同じ変更が 2 回行われる可能性があります。"
+  },
+  "Finish the sign-in in your browser, then come back here and ask again.": {
+    "de": "Schließen Sie die Anmeldung in Ihrem Browser ab, kommen Sie dann hierher zurück und fragen Sie erneut.",
+    "fr": "Terminez la connexion dans votre navigateur, puis revenez ici et posez à nouveau la question.",
+    "es": "Termina de iniciar sesión en tu navegador, vuelve aquí y pregunta de nuevo.",
+    "pt-BR": "Conclua o login no seu navegador, depois volte aqui e pergunte de novo.",
+    "ja": "ブラウザーでサインインを完了してから、ここに戻ってもう一度質問してください。"
+  },
+  "Waiting for you to finish the sign-in in your browser. Then your question is asked again by itself.": {
+    "de": "Schließen Sie die Anmeldung in Ihrem Browser ab. Danach wird Ihre Frage automatisch erneut gestellt.",
+    "fr": "En attente de la fin de votre connexion dans le navigateur. Votre question sera ensuite posée à nouveau automatiquement.",
+    "es": "Esperando a que termines de iniciar sesión en tu navegador. Después, tu pregunta se volverá a hacer automáticamente.",
+    "pt-BR": "Aguardando você concluir o login no seu navegador. Depois, sua pergunta será feita de novo automaticamente.",
+    "ja": "ブラウザーでのサインインの完了を待っています。完了すると、質問が自動的にもう一度送信されます。"
+  },
+  "You haven't signed in to {unusedName} yet. Sign in, and your question is asked again.": {
+    "de": "Sie haben sich noch nicht bei {unusedName} angemeldet. Melden Sie sich an, dann wird Ihre Frage erneut gestellt.",
+    "fr": "Vous ne vous êtes pas encore connecté à {unusedName}. Connectez-vous, et votre question sera posée à nouveau.",
+    "es": "Todavía no has iniciado sesión en {unusedName}. Inicia sesión y tu pregunta se volverá a hacer.",
+    "pt-BR": "Você ainda não entrou em {unusedName}. Entre, e sua pergunta será feita de novo.",
+    "ja": "{unusedName} にまだサインインしていません。サインインすると、質問がもう一度送信されます。"
+  },
+  "OK": {
+    "de": "OK",
+    "fr": "OK",
+    "es": "Aceptar",
+    "pt-BR": "OK",
+    "ja": "OK"
+  },
+  "Ask again": {
+    "de": "Erneut fragen",
+    "fr": "Reposer la question",
+    "es": "Preguntar de nuevo",
+    "pt-BR": "Perguntar de novo",
+    "ja": "もう一度質問"
+  },
+  "Somebody else may have used this app before. The chats and memories from then are still here: anyone who uses the app can read them, and answers may draw on the memories. To remove them, open Settings, Preferences, and choose Delete All Local Data.": {
+    "de": "Möglicherweise hat zuvor jemand anderes diese App verwendet. Die Chats und Erinnerungen aus dieser Zeit sind noch vorhanden: Alle, die die App verwenden, können sie lesen, und Antworten können auf die Erinnerungen zurückgreifen. Um sie zu entfernen, öffnen Sie Einstellungen → Einstellungen und wählen Sie „Alle lokalen Daten löschen“.",
+    "fr": "Il est possible qu'une autre personne ait utilisé cette application avant vous. Ses conversations et ses souvenirs sont toujours là : toute personne qui utilise l'application peut les lire, et les réponses peuvent s'appuyer sur ces souvenirs. Pour les supprimer, ouvrez Paramètres → Préférences et choisissez « Supprimer toutes les données locales ».",
+    "es": "Es posible que otra persona haya usado esta aplicación antes. Los chats y las memorias de entonces siguen aquí: cualquiera que use la aplicación puede leerlos, y las respuestas pueden basarse en esas memorias. Para quitarlos, abre Ajustes → Preferencias y elige «Eliminar todos los datos locales».",
+    "pt-BR": "Talvez outra pessoa tenha usado este aplicativo antes. As conversas e memórias dessa época ainda estão aqui: qualquer pessoa que use o aplicativo pode lê-las, e as respostas podem se basear nessas memórias. Para removê-las, abra Configurações → Preferências e escolha “Excluir todos os dados locais”.",
+    "ja": "以前に別の人がこのアプリを使用した可能性があります。そのときのチャットとメモリはまだ残っています。このアプリを使う人は誰でもそれらを読むことができ、回答にメモリの内容が使われることもあります。削除するには、設定 → 環境設定 を開いて「すべてのローカルデータを削除」を選択してください。"
+  },
+  "Sign in in your browser, then come back here.": {
+    "de": "Melden Sie sich in Ihrem Browser an und kommen Sie dann hierher zurück.",
+    "fr": "Connectez-vous dans votre navigateur, puis revenez ici.",
+    "es": "Inicia sesión en tu navegador y vuelve aquí.",
+    "pt-BR": "Entre pelo seu navegador e depois volte aqui.",
+    "ja": "ブラウザーでサインインしてから、ここに戻ってください。"
+  },
+  "One more step: press Sign in to allow {name}'s tools. Until then, answers can't use them or the services you signed in to.": {
+    "de": "Noch ein Schritt: Klicken Sie auf „Anmelden“, um die Tools von {name} zu erlauben. Bis dahin können Antworten weder diese Tools noch die Dienste verwenden, bei denen Sie sich angemeldet haben.",
+    "fr": "Encore une étape : appuyez sur « Se connecter » pour autoriser les outils de {name}. En attendant, les réponses ne peuvent utiliser ni ces outils ni les services auxquels vous vous êtes connecté.",
+    "es": "Un paso más: pulsa «Iniciar sesión» para permitir las herramientas de {name}. Hasta entonces, las respuestas no pueden usarlas, ni tampoco los servicios en los que has iniciado sesión.",
+    "pt-BR": "Falta um passo: clique em “Entrar” para permitir as ferramentas de {name}. Até lá, as respostas não podem usá-las nem usar os serviços em que você entrou.",
+    "ja": "あと 1 ステップです。「サインイン」を押して {name} のツールを許可してください。それまで、回答ではこれらのツールも、サインイン済みのサービスも使用できません。"
+  },
+  "Sign in to {name} to get answers.": {
+    "de": "Melden Sie sich bei {name} an, um Antworten zu erhalten.",
+    "fr": "Connectez-vous à {name} pour obtenir des réponses.",
+    "es": "Inicia sesión en {name} para obtener respuestas.",
+    "pt-BR": "Entre em {name} para receber respostas.",
+    "ja": "回答を得るには、{name} にサインインしてください。"
+  },
+  "Your sign-in to {name} has ended. Sign in again to get answers.": {
+    "de": "Sie sind bei {name} nicht mehr angemeldet. Melden Sie sich erneut an, um Antworten zu erhalten.",
+    "fr": "Votre connexion à {name} a pris fin. Reconnectez-vous pour obtenir des réponses.",
+    "es": "Tu sesión en {name} ha terminado. Vuelve a iniciar sesión para obtener respuestas.",
+    "pt-BR": "Sua sessão em {name} terminou. Entre de novo para receber respostas.",
+    "ja": "{name} へのサインインが無効になりました。回答を得るには、もう一度サインインしてください。"
+  },
+  "The sign-in did not finish.": {
+    "de": "Die Anmeldung wurde nicht abgeschlossen.",
+    "fr": "La connexion n'a pas abouti.",
+    "es": "El inicio de sesión no se completó.",
+    "pt-BR": "O login não foi concluído.",
+    "ja": "サインインが完了しませんでした。"
+  },
+  "Shown by {0}": {
+    "de": "Angezeigt von {0}",
+    "fr": "Affiché par {0}",
+    "es": "Mostrado por {0}",
+    "pt-BR": "Mostrado por {0}",
+    "ja": "{0} による表示"
+  },
+  "{appName} needs you on {host} first": {
+    "de": "Für {appName} müssen Sie zuerst etwas auf {host} erledigen",
+    "fr": "{appName} a d'abord besoin de vous sur {host}",
+    "es": "{appName} necesita que hagas algo en {host} primero",
+    "pt-BR": "{appName} precisa que você faça algo em {host} primeiro",
+    "ja": "{appName} を使うには、先に {host} での操作が必要です"
+  },
+  "When you are done there, come back here. The answer goes on by itself.": {
+    "de": "Kommen Sie hierher zurück, wenn Sie dort fertig sind. Die Antwort wird automatisch fortgesetzt.",
+    "fr": "Quand vous avez terminé, revenez ici. La réponse reprend automatiquement.",
+    "es": "Cuando termines allí, vuelve aquí. La respuesta continúa automáticamente.",
+    "pt-BR": "Quando terminar lá, volte aqui. A resposta continua automaticamente.",
+    "ja": "そちらでの操作が終わったら、ここに戻ってください。回答は自動的に再開します。"
+  },
+  "The page opens in your browser. It asks you to sign in, or to allow what the assistant wants to do.": {
+    "de": "Die Seite wird in Ihrem Browser geöffnet. Dort werden Sie gebeten, sich anzumelden oder zu erlauben, was der Assistent tun möchte.",
+    "fr": "La page s'ouvre dans votre navigateur. Elle vous demande de vous connecter ou d'autoriser ce que l'assistant veut faire.",
+    "es": "La página se abre en tu navegador. Te pide que inicies sesión o que permitas lo que el asistente quiere hacer.",
+    "pt-BR": "A página abre no seu navegador. Ela pede que você entre ou permita o que o assistente quer fazer.",
+    "ja": "ページがブラウザーで開きます。そこで、サインインするか、アシスタントが行おうとしている操作を許可するよう求められます。"
+  },
+  "Message from {appName}:": {
+    "de": "Nachricht von {appName}:",
+    "fr": "Message de {appName} :",
+    "es": "Mensaje de {appName}:",
+    "pt-BR": "Mensagem de {appName}:",
+    "ja": "{appName} からのメッセージ:"
+  },
+  "Open again": {
+    "de": "Erneut öffnen",
+    "fr": "Rouvrir",
+    "es": "Abrir de nuevo",
+    "pt-BR": "Abrir de novo",
+    "ja": "もう一度開く"
+  },
+  "Go on": {
+    "de": "Weiter",
+    "fr": "Continuer",
+    "es": "Continuar",
+    "pt-BR": "Continuar",
+    "ja": "続行"
+  },
+  "One more in your browser: allow {name}'s tools.": {
+    "de": "Noch ein Schritt in Ihrem Browser: Erlauben Sie die Tools von {name}.",
+    "fr": "Encore une étape dans votre navigateur : autorisez les outils de {name}.",
+    "es": "Un paso más en tu navegador: permite las herramientas de {name}.",
+    "pt-BR": "Mais um passo no seu navegador: permita as ferramentas de {name}.",
+    "ja": "ブラウザーであと 1 ステップです。{name} のツールを許可してください。"
+  },
+  "The sign-in did not finish. Press Sign in to try again.": {
+    "de": "Die Anmeldung wurde nicht abgeschlossen. Klicken Sie auf „Anmelden“, um es erneut zu versuchen.",
+    "fr": "La connexion n'a pas abouti. Appuyez sur « Se connecter » pour réessayer.",
+    "es": "El inicio de sesión no se completó. Pulsa «Iniciar sesión» para intentarlo de nuevo.",
+    "pt-BR": "O login não foi concluído. Clique em “Entrar” para tentar novamente.",
+    "ja": "サインインが完了しませんでした。「サインイン」を押して、もう一度お試しください。"
+  },
+  "{domain} doesn't say where its assistant is. Type the address on your staff page instead.": {
+    "de": "{domain} gibt nicht an, wo sich der Assistent befindet. Geben Sie stattdessen die Adresse von Ihrer Mitarbeiterseite ein.",
+    "fr": "{domain} n'indique pas où se trouve son assistant. Saisissez plutôt l'adresse qui figure sur votre page du personnel.",
+    "es": "{domain} no indica dónde está su asistente. Escribe en su lugar la dirección que aparece en la página para el personal.",
+    "pt-BR": "{domain} não informa onde está o assistente. Em vez disso, digite o endereço que está na página da sua equipe.",
+    "ja": "{domain} にはアシスタントの場所が登録されていません。代わりに、スタッフ用ページに記載されているアドレスを入力してください。"
+  },
+  "No organisation found there. Check the address and your internet connection, or ask whoever gave you the address.": {
+    "de": "Dort wurde keine Organisation gefunden. Prüfen Sie die Adresse und Ihre Internetverbindung oder fragen Sie die Person, von der Sie die Adresse haben.",
+    "fr": "Aucune organisation trouvée à cette adresse. Vérifiez l'adresse et votre connexion Internet, ou demandez à la personne qui vous l'a donnée.",
+    "es": "No se encontró ninguna organización allí. Comprueba la dirección y tu conexión a internet, o pregunta a quien te dio la dirección.",
+    "pt-BR": "Nenhuma organização foi encontrada nesse endereço. Verifique o endereço e sua conexão com a internet, ou pergunte a quem passou o endereço para você.",
+    "ja": "そのアドレスに組織が見つかりませんでした。アドレスとインターネット接続を確認するか、アドレスを教えてくれた人に確認してください。"
+  },
+  "{name}, at {host}. What you type in a chat goes to {company}, whose model answers.": {
+    "de": "{name}, unter {host}. Was Sie in einen Chat eingeben, geht an {company}. Ein Modell dieses Unternehmens antwortet.",
+    "fr": "{name}, à l'adresse {host}. Ce que vous saisissez dans une conversation est envoyé à {company}, dont le modèle répond.",
+    "es": "{name}, en {host}. Lo que escribes en un chat se envía a {company}, cuyo modelo responde.",
+    "pt-BR": "{name}, em {host}. O que você digita em uma conversa é enviado para {company}, cujo modelo responde.",
+    "ja": "{name}（{host}）。チャットに入力した内容は {company} に送信され、同社のモデルが回答します。"
+  },
+  "Looking up your organisation…": {
+    "de": "Ihre Organisation wird gesucht…",
+    "fr": "Recherche de votre organisation…",
+    "es": "Buscando tu organización…",
+    "pt-BR": "Procurando sua organização…",
+    "ja": "組織を検索しています…"
+  },
+  "That is a personal email. Type your work email, or the address on your staff page.": {
+    "de": "Das ist eine private E-Mail-Adresse. Geben Sie Ihre geschäftliche E-Mail-Adresse oder die Adresse von Ihrer Mitarbeiterseite ein.",
+    "fr": "C'est une adresse e-mail personnelle. Saisissez votre e-mail professionnel ou l'adresse qui figure sur votre page du personnel.",
+    "es": "Ese es un correo personal. Escribe tu correo de trabajo o la dirección que aparece en la página para el personal.",
+    "pt-BR": "Esse é um e-mail pessoal. Digite seu e-mail de trabalho ou o endereço que está na página da sua equipe.",
+    "ja": "これは個人用のメールアドレスです。仕事用のメールアドレスか、スタッフ用ページに記載されているアドレスを入力してください。"
+  },
+  "Type your whole work email, such as you@example.org.": {
+    "de": "Geben Sie Ihre vollständige geschäftliche E-Mail-Adresse ein, zum Beispiel you@example.org.",
+    "fr": "Saisissez votre e-mail professionnel complet, par exemple you@example.org.",
+    "es": "Escribe tu correo de trabajo completo, por ejemplo you@example.org.",
+    "pt-BR": "Digite seu e-mail de trabalho completo, por exemplo you@example.org.",
+    "ja": "仕事用のメールアドレス全体を入力してください（例: you@example.org）。"
+  },
+  "Set up {appName}": {
+    "de": "{appName} einrichten",
+    "fr": "Configurer {appName}",
+    "es": "Configurar {appName}",
+    "pt-BR": "Configurar {appName}",
+    "ja": "{appName} を設定"
+  },
+  "Type your work email or your organisation's address, then sign in.": {
+    "de": "Geben Sie Ihre geschäftliche E-Mail-Adresse oder die Adresse Ihrer Organisation ein und melden Sie sich dann an.",
+    "fr": "Saisissez votre e-mail professionnel ou l'adresse de votre organisation, puis connectez-vous.",
+    "es": "Escribe tu correo de trabajo o la dirección de tu organización y luego inicia sesión.",
+    "pt-BR": "Digite seu e-mail de trabalho ou o endereço da sua organização e depois entre.",
+    "ja": "仕事用のメールアドレスまたは組織のアドレスを入力してから、サインインしてください。"
+  },
+  "Welcome to {appName}": {
+    "de": "Willkommen bei {appName}",
+    "fr": "Bienvenue dans {appName}",
+    "es": "Te damos la bienvenida a {appName}",
+    "pt-BR": "Boas-vindas ao {appName}",
+    "ja": "{appName} へようこそ"
+  },
+  "It works with the models and tools of your organisation. Sign in with your work account.": {
+    "de": "Die App arbeitet mit den Modellen und Tools Ihrer Organisation. Melden Sie sich mit Ihrem Arbeitskonto an.",
+    "fr": "L'application fonctionne avec les modèles et les outils de votre organisation. Connectez-vous avec votre compte professionnel.",
+    "es": "Funciona con los modelos y las herramientas de tu organización. Inicia sesión con tu cuenta de trabajo.",
+    "pt-BR": "Funciona com os modelos e as ferramentas da sua organização. Entre com sua conta de trabalho.",
+    "ja": "組織のモデルとツールで動作します。仕事用のアカウントでサインインしてください。"
+  },
+  "Your work email, or your organisation's address": {
+    "de": "Ihre geschäftliche E-Mail-Adresse oder die Adresse Ihrer Organisation",
+    "fr": "Votre e-mail professionnel ou l'adresse de votre organisation",
+    "es": "Tu correo de trabajo o la dirección de tu organización",
+    "pt-BR": "Seu e-mail de trabalho ou o endereço da sua organização",
+    "ja": "仕事用のメールアドレスまたは組織のアドレス"
+  },
+  "Set up without an organisation": {
+    "de": "Ohne Organisation einrichten",
+    "fr": "Configurer sans organisation",
+    "es": "Configurar sin una organización",
+    "pt-BR": "Configurar sem uma organização",
+    "ja": "組織なしで設定"
+  },
+  "Open": {
+    "de": "Öffnen",
+    "fr": "Ouvrir",
+    "es": "Abrir",
+    "pt-BR": "Abrir",
+    "ja": "開く"
+  }
+}
