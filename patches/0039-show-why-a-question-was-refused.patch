@@ -95,7 +95,7 @@ index 98adbf1..6134689 100644
          kind: 'network',
 -        message: 'Connection problem. Check your internet and try again.',
 +        message:
-+          "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment.",
++          "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment.",
        },
        {
          kind: 'connection-lost',
@@ -116,8 +116,8 @@ index 98adbf1..6134689 100644
 +  })
 +
 +  it.each([
-+    ['the computer is offline', 'Failed to fetch', /^Can't reach your organisation's AI service\./],
-+    ['the server is down', 'Connection error.', /^Can't reach your organisation's AI service\./],
++    ['the computer is offline', 'Failed to fetch', /^Can't reach the AI service\./],
++    ['the server is down', 'Connection error.', /^Can't reach the AI service\./],
 +    ['the server answers with an error of its own', '500: {"message":"Refused"}', /^The AI provider is having trouble right now\./],
 +  ])('says what happened when %s', (_, text, said) => {
 +    render(<ErrorMessage retryCount={maxRetries} retriesExhausted={true} error={new Error(text)} />)
@@ -137,7 +137,7 @@ index 6ef9bc3..a7ac7e4 100644
    timeout: msg`The AI provider took too long to respond. Try again.`,
    provider: msg`The AI provider is having trouble right now. Try again in a moment.`,
 -  network: msg`Connection problem. Check your internet and try again.`,
-+  network: msg`Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment.`,
++  network: msg`Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment.`,
    'connection-lost': msg`The agent connection was lost during the previous turn. Retrying may repeat actions the agent already performed.`,
    'tools-unsupported': msg`This model doesn't support tools.`,
    'context-too-small': msg`This model's context window is too small for the assistant's instructions and tools. Turn off tools, or choose a model with a larger context window.`,
@@ -239,8 +239,8 @@ diff --git a/src/locales/de/messages.po b/src/locales/de/messages.po
  #: src/components/chat/error-message.tsx
 -msgid "Connection problem. Check your internet and try again."
 -msgstr "Verbindungsproblem. Prüfen Sie Ihre Internetverbindung und versuchen Sie es erneut."
-+msgid "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment."
-+msgstr "Der KI-Dienst Ihrer Organisation ist nicht erreichbar. Wenn sich andere Websites öffnen lassen, liegt es nicht an Ihrer Internetverbindung. Versuchen Sie es in einem Moment erneut."
++msgid "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment."
++msgstr "Der KI-Dienst ist nicht erreichbar. Wenn sich andere Websites öffnen lassen, liegt es nicht an Ihrer Internetverbindung. Versuchen Sie es in einem Moment erneut."
  
  #: admin/api/audit-action-labels.ts
  msgid "Connection retired"
@@ -253,8 +253,8 @@ diff --git a/src/locales/es/messages.po b/src/locales/es/messages.po
  #: src/components/chat/error-message.tsx
 -msgid "Connection problem. Check your internet and try again."
 -msgstr "Problema de conexión. Revisa tu Internet e inténtalo de nuevo."
-+msgid "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment."
-+msgstr "No se puede conectar con el servicio de IA de tu organización. Si otros sitios web se abren, el problema no es tu conexión a Internet. Inténtalo de nuevo en un momento."
++msgid "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment."
++msgstr "No se puede conectar con el servicio de IA. Si otros sitios web se abren, el problema no es tu conexión a Internet. Inténtalo de nuevo en un momento."
  
  #: admin/api/audit-action-labels.ts
  msgid "Connection retired"
@@ -267,8 +267,8 @@ diff --git a/src/locales/fr/messages.po b/src/locales/fr/messages.po
  #: src/components/chat/error-message.tsx
 -msgid "Connection problem. Check your internet and try again."
 -msgstr "Problème de connexion. Vérifiez votre connexion Internet et réessayez."
-+msgid "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment."
-+msgstr "Impossible de joindre le service d'IA de votre organisation. Si d'autres sites web s'ouvrent, le problème ne vient pas de votre connexion Internet. Réessayez dans un instant."
++msgid "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment."
++msgstr "Impossible de joindre le service d'IA. Si d'autres sites web s'ouvrent, le problème ne vient pas de votre connexion Internet. Réessayez dans un instant."
  
  #: admin/api/audit-action-labels.ts
  msgid "Connection retired"
@@ -281,8 +281,8 @@ diff --git a/src/locales/ja/messages.po b/src/locales/ja/messages.po
  #: src/components/chat/error-message.tsx
 -msgid "Connection problem. Check your internet and try again."
 -msgstr "接続に問題があります。インターネット接続を確認して、もう一度お試しください。"
-+msgid "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment."
-+msgstr "組織の AI サービスに接続できません。ほかのウェブサイトが開く場合、原因はインターネット接続ではありません。少し待ってからもう一度お試しください。"
++msgid "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment."
++msgstr "AI サービスに接続できません。ほかのウェブサイトが開く場合、原因はインターネット接続ではありません。少し待ってからもう一度お試しください。"
  
  #: admin/api/audit-action-labels.ts
  msgid "Connection retired"
@@ -295,8 +295,8 @@ diff --git a/src/locales/pt-BR/messages.po b/src/locales/pt-BR/messages.po
  #: src/components/chat/error-message.tsx
 -msgid "Connection problem. Check your internet and try again."
 -msgstr "Problema de conexão. Verifique sua Internet e tente novamente."
-+msgid "Can't reach your organisation's AI service. If other websites open, the problem isn't your internet. Try again in a moment."
-+msgstr "Não foi possível acessar o serviço de IA da sua organização. Se outros sites abrirem, o problema não é a sua Internet. Tente novamente em instantes."
++msgid "Can't reach the AI service. If other websites open, the problem isn't your internet. Try again in a moment."
++msgstr "Não foi possível acessar o serviço de IA. Se outros sites abrirem, o problema não é a sua Internet. Tente novamente em instantes."
  
  #: admin/api/audit-action-labels.ts
  msgid "Connection retired"

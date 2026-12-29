@@ -1,0 +1,157 @@
+Copying an answer keeps the addresses of its sources
+
+In the app a source is a button beside the sentence it supports. The Copy button took the text without the buttons, so an
+answer pasted into a mail or a document had lost where its facts came from. The copy now ends with one line for each page
+the answer cites, its title and its address, in the order they are cited. A page whose address the text already holds is not
+listed again, and an answer that cites nothing is copied as before.
+
+Drop this when Thunderbolt's own Copy button keeps the sources.
+
+diff --git a/src/components/chat/assistant-message.test.tsx b/src/components/chat/assistant-message.test.tsx
+index 15fe8c9..980ae87 100644
+--- a/src/components/chat/assistant-message.test.tsx
++++ b/src/components/chat/assistant-message.test.tsx
+@@ -5,7 +5,8 @@
+ import type { GroupedUIPart, ReasoningGroupUIPart } from '@/lib/assistant-message'
+ import type { ThunderboltUIMessage } from '@/types'
+ import type { ReasoningUIPart, TextUIPart, ToolUIPart } from 'ai'
+-import { describe, expect, it } from 'bun:test'
++import type { SourceMetadata } from '@/types/source'
++import { describe, expect, it, spyOn } from 'bun:test'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { getClock } from '@/testing-library'
+ import { ContentViewProvider } from '@/content-view/context'
+@@ -330,6 +331,28 @@ describe('AssistantMessage actions', () => {
+   })
+ })
+ 
++describe('AssistantMessage copy', () => {
++  const copied = async (text: string, sources?: SourceMetadata[]) => {
++    const writeText = spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined)
++    const message: ThunderboltUIMessage = { id: 'assistant-1', role: 'assistant', parts: [{ type: 'text', text }] }
++    render(<AssistantMessage message={message} isStreaming={false} isLastAssistantMessage sources={sources} />)
++    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Copy message' })))
++    const value = writeText.mock.calls.at(-1)?.[0]
++    writeText.mockRestore()
++    cleanup()
++    return value
++  }
++
++  it('puts the cited pages under the text, where the buttons are gone', async () => {
++    const source: SourceMetadata = { index: 1, url: 'https://nlnet.nl/propose/', title: 'Apply', toolName: 'search' }
++    expect(await copied('Due in March.[1]', [source])).toBe('Due in March.\n\nApply: https://nlnet.nl/propose/')
++  })
++
++  it('copies an answer without sources as it was', async () => {
++    expect(await copied('Due in March.')).toBe('Due in March.')
++  })
++})
++
+ describe('AssistantMessage attachments', () => {
+   it('shows the files an imported reply carries, beside its text', () => {
+     const message: ThunderboltUIMessage = {
+diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
+index 7afbcc4..102f75e 100644
+--- a/src/components/chat/assistant-message.tsx
++++ b/src/components/chat/assistant-message.tsx
+@@ -26,7 +26,7 @@ import { CopyMessageButton } from './copy-message-button'
+ import { CreatedFileVersionGroup } from './created-file-version-group'
+ import { ReasoningGroup } from './reasoning-group'
+ import { SyntheticLoadingPart } from './synthetic-loading-part'
+-import { TextPart } from './text-part'
++import { citedPages, TextPart } from './text-part'
+ import { unsearched, UnsearchedNote } from './unsearched-note'
+ 
+ type AssistantMessageProps = {
+@@ -241,7 +241,10 @@ export const AssistantMessage = memo(
+       ],
+     )
+ 
+-    const copyText = useMemo(() => extractTextFromParts(message.parts), [message.parts])
++    const copyText = useMemo(() => {
++      const raw = message.parts.map((part) => (part.type === 'text' ? part.text : '')).join('\n\n')
++      return [extractTextFromParts(message.parts), citedPages(raw, sources ?? [])].filter(Boolean).join('\n\n')
++    }, [message.parts, sources])
+     const attachments = useMemo(() => getAttachments(message), [message])
+     const notChecked = useMemo(() => Boolean(copyText) && unsearched(message.parts), [copyText, message.parts])
+ 
+diff --git a/src/components/chat/text-part.test.ts b/src/components/chat/text-part.test.ts
+index 57e810a..cbacf5c 100644
+--- a/src/components/chat/text-part.test.ts
++++ b/src/components/chat/text-part.test.ts
+@@ -12,6 +12,7 @@ import type { SourceMetadata } from '@/types/source'
+ import {
+   buildDocumentCitationPlaceholders,
+   buildSourceCitationPlaceholders,
++  citedPages,
+   deduplicateLinkPreviews,
+ } from './text-part'
+ 
+@@ -500,3 +501,39 @@ describe('buildDocumentCitationPlaceholders', () => {
+     expect(citations.size).toBe(0)
+   })
+ })
++
++describe('citedPages', () => {
++  const sources: SourceMetadata[] = [
++    { ...makeSource(1, 'Apertus (LLM)'), url: 'https://en.wikipedia.org/wiki/Apertus_(LLM)' },
++    { ...makeSource(2, 'Apply'), url: 'https://nlnet.nl/propose' },
++    { ...makeSource(3, 'Apply again'), url: 'https://nlnet.nl/propose' },
++    { ...makeSource(4, 'An old chat'), url: '/chats/7' },
++    { ...makeSource(5, ''), url: 'https://example.org/5' },
++  ]
++  const wiki = 'Apertus (LLM): https://en.wikipedia.org/wiki/Apertus_(LLM)'
++
++  test('lists each cited page once, in the order cited', () => {
++    expect(citedPages('Due in March [2][1]. Up to 50,000 [3]. More [5].', sources)).toBe(
++      `Apply: https://nlnet.nl/propose\n${wiki}\nhttps://example.org/5`,
++    )
++  })
++
++  test('is empty without a citation, for an unknown number and for an old chat', () => {
++    expect(citedPages('Nothing cited. See [1](https://x.example).', sources)).toBe('')
++    expect(citedPages('Gone [9], and a chat [4].', sources)).toBe('')
++    expect(citedPages('Cited [1].', [])).toBe('')
++  })
++
++  test('leaves out an index in a code block', () => {
++    expect(citedPages('Read `row[2]`:\n\n```js\nconst a = row[5]\n```\n\nSee [1].', sources)).toBe(wiki)
++  })
++
++  test('leaves out a page the text already links, and only that page', () => {
++    expect(citedPages('See [1][2] (https://en.wikipedia.org/wiki/Apertus_(LLM)).', sources)).toBe(
++      'Apply: https://nlnet.nl/propose',
++    )
++    expect(citedPages('See [2] and https://nlnet.nl/propose/form.html.', sources)).toBe(
++      'Apply: https://nlnet.nl/propose',
++    )
++  })
++})
+diff --git a/src/components/chat/text-part.tsx b/src/components/chat/text-part.tsx
+index 23fe3e2..48ceee5 100644
+--- a/src/components/chat/text-part.tsx
++++ b/src/components/chat/text-part.tsx
+@@ -135,6 +135,23 @@ export const buildSourceCitationPlaceholders = (
+   return { fullText, citations }
+ }
+ 
++/** The web pages `text` cites, one line each in the order cited, for a copy, where the buttons are gone.
++ *  Leaves out a page whose address the text already holds. */
++export const citedPages = (text: string, sources: SourceMetadata[]): string => {
++  const written = (url: string) =>
++    text
++      .split(url)
++      .slice(1)
++      .some((rest) => !/^(?:[\w/?#&=%(-]|\.\w)/.test(rest))
++  const lines = new Map<string, string>()
++  for (const { title, url } of [...buildSourceCitationPlaceholders(text, sources).citations.values()].flat()) {
++    if (/^https?:/.test(url) && !lines.has(url) && !written(url)) {
++      lines.set(url, title && title !== url ? `${title}: ${url}` : url)
++    }
++  }
++  return [...lines.values()].join('\n')
++}
++
+ /**
+  * Detects `[N]` citation patterns and builds a CitationMap from Haystack references.
+  * `position` on each reference matches the `[N]` index (1-based) in the text.

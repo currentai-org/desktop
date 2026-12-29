@@ -3,7 +3,7 @@ Say which service an answer was written without
 A connected service that can't be reached is left out of a question, and only the app's log said so. The answer read like
 any other, and the model answered as if the service had never been connected. A line under the answer now names every
 service that was left out, and the model is told that it hasn't looked there. A service that waits for a sign-in keeps
-its own notice, and one that answers in time shows nothing.
+its own notice, also when that only turns out while the question is being sent, and one that answers in time shows nothing.
 
 Drop this when Thunderbolt shows in the chat that a connected server's tools were missing from an answer.
 
@@ -22,10 +22,10 @@ index 7d8b238..d412347 100644
          },
        },
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
-index 01a68c8..a1b3b55 100644
+index 01a68c8..b22661f 100644
 --- a/src/ai/fetch.test.ts
 +++ b/src/ai/fetch.test.ts
-@@ -591,6 +591,25 @@ describe('mergeMcpTools', () => {
+@@ -591,6 +591,36 @@ describe('mergeMcpTools', () => {
      expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('skipping its tools for this send'), second)
    })
  
@@ -39,8 +39,19 @@ index 01a68c8..a1b3b55 100644
 +    const slow = named('github', () => new Promise((resolve) => setTimeout(() => resolve({ beta: tool('b') }), 60)))
 +    const { client: _, ...linear } = named('linear', async () => ({}))
 +    const stuck = { ...linear, client: null, connecting: new Promise<null>(() => {}) }
++    // The sign-in ended: one connect is under way as the question is sent, the other only starts with it.
++    const ended = {
++      ...linear,
++      name: 'slack',
++      client: null,
++      connecting: Promise.resolve(null),
++      waitsForSignIn: () => true,
++    }
++    const endedLater = { ...named('files', async () => Promise.reject(closedError())), waitsForSignIn: () => true }
 +
-+    const merging = mergeMcpTools({}, [down, refused, slow, stuck], async () => null, { reconnectTimeoutMs: 20 })
++    const merging = mergeMcpTools({}, [down, refused, slow, stuck, ended, endedLater], async () => null, {
++      reconnectTimeoutMs: 20,
++    })
 +    await getClock().tickAsync(60)
 +    const result = await merging
 +
@@ -52,7 +63,7 @@ index 01a68c8..a1b3b55 100644
      const boom = new Error('boom — capability missing')
      const dropped = named('render', async () => {
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
-index fccad80..4ad0a54 100644
+index fccad80..045ecb1 100644
 --- a/src/ai/fetch.ts
 +++ b/src/ai/fetch.ts
 @@ -113,6 +113,7 @@ import {
@@ -124,11 +135,14 @@ index fccad80..4ad0a54 100644
      }
    }
  
-@@ -486,11 +495,13 @@ export const mergeMcpTools = async (
+@@ -486,11 +495,16 @@ export const mergeMcpTools = async (
      }
    }
  
-+  const outOfReach = servers.filter((_, i) => discovered[i].isOutOfReach).map(({ entry }) => entry.name)
++  // A connect made for this question ends without its reason, so ask whether it was a sign-in: that has its own notice.
++  const outOfReach = servers
++    .filter(({ entry }, i) => discovered[i].isOutOfReach && !entry.waitsForSignIn?.())
++    .map(({ entry }) => entry.name)
    const connectionToolNames = new Set(Object.keys(mcpTools).filter((name) => !memoryTools[name]))
    return {
      toolset,
@@ -138,7 +152,7 @@ index fccad80..4ad0a54 100644
      connectionToolNames,
      memoryTools,
    }
-@@ -756,6 +767,7 @@ export type PreparedAiRequestConfig = {
+@@ -756,6 +770,7 @@ export type PreparedAiRequestConfig = {
    readonly toolset: Record<string, Tool>
    readonly skills: readonly RequestSkillDefinition[]
    readonly mcpToolsMetadata: UIMessageMetadata['mcpTools']
@@ -146,7 +160,7 @@ index fccad80..4ad0a54 100644
    /** MCP connection tools: registered in `toolset` but inactive until `load_tools` loads them. */
    readonly connectionToolNames: ReadonlySet<string>
    readonly stableSystemPrompt: string
-@@ -1001,6 +1013,7 @@ export const prepareAiRequestConfig = async ({
+@@ -1001,6 +1016,7 @@ export const prepareAiRequestConfig = async ({
          toolset: appToolset,
          summary: undefined,
          mcpTools: undefined,
@@ -154,7 +168,7 @@ index fccad80..4ad0a54 100644
          connectionToolNames: new Set<string>(),
          memoryTools: {},
        }
-@@ -1083,6 +1096,7 @@ export const prepareAiRequestConfig = async ({
+@@ -1083,6 +1099,7 @@ export const prepareAiRequestConfig = async ({
      integrationStatus: integrationStatuses.length > 0 ? integrationStatuses.join(', ') : 'READY',
      availableToolNames: Object.keys(merged.toolset),
      mcpServersSummary: merged.summary,
@@ -162,7 +176,7 @@ index fccad80..4ad0a54 100644
      skills: selectPromptSkillDefinitions(storedSkills, supportsTools, loadsSkillsByTool),
      supportsTools: loadsSkillsByTool,
      // The resolved locale rather than a `language` settings read: it is synchronous, so
-@@ -1099,6 +1113,7 @@ export const prepareAiRequestConfig = async ({
+@@ -1099,6 +1116,7 @@ export const prepareAiRequestConfig = async ({
      toolset: merged.toolset,
      skills,
      mcpToolsMetadata: merged.mcpTools,
@@ -170,7 +184,7 @@ index fccad80..4ad0a54 100644
      connectionToolNames: merged.connectionToolNames,
      stableSystemPrompt: prompt.stablePrompt,
      // The note rides the volatile prompt rather than a separate field so every
-@@ -1183,6 +1198,7 @@ export const aiFetchStreamingResponse = async ({
+@@ -1183,6 +1201,7 @@ export const aiFetchStreamingResponse = async ({
      toolset,
      skills,
      mcpToolsMetadata,
@@ -178,7 +192,7 @@ index fccad80..4ad0a54 100644
      connectionToolNames,
      stableSystemPrompt,
      volatileSystemPrompt,
-@@ -1432,6 +1448,7 @@ export const aiFetchStreamingResponse = async ({
+@@ -1432,6 +1451,7 @@ export const aiFetchStreamingResponse = async ({
              sourceCollector,
              mcpToolsMetadata,
              embeddedSurface ?? undefined,
@@ -256,8 +270,45 @@ index 49b89c3..441a720 100644
                <ModelsSignInAgain />
                {/* The head of the queue is on screen; the rest wait their turn. */}
                {skillDeleteQueue[0] && (
+diff --git a/src/lib/mcp-provider.test.tsx b/src/lib/mcp-provider.test.tsx
+index 004b2ac..dab60f9 100644
+--- a/src/lib/mcp-provider.test.tsx
++++ b/src/lib/mcp-provider.test.tsx
+@@ -526,6 +526,32 @@ describe('MCPProvider reconnect', () => {
+     }
+   })
+ 
++  it('says of a server it dials for a question that it waits for a sign-in, not that it is out of reach', async () => {
++    let failure: Error = new Error('Failed to fetch')
++    const { result } = renderProvider(async () => {
++      throw failure
++    })
++    const quiet = spyOn(console, 'error').mockImplementation(() => {})
++    const askNow = async () => {
++      let outOfReach: string[] = []
++      await act(async () => {
++        const { getClientsForSend, reconnectClient } = result.current
++        outOfReach = (await mergeMcpTools({}, getClientsForSend(), reconnectClient)).outOfReach
++      })
++      return outOfReach
++    }
++    try {
++      await act(async () => {
++        await result.current.addServer(server)
++      })
++      expect(await askNow()).toEqual([server.name])
++      failure = Object.assign(new Error('no'), { status: 401 })
++      expect(await askNow()).toEqual([])
++    } finally {
++      quiet.mockRestore()
++    }
++  })
++
+   it.each([
+     ['refuses the sign-in', Object.assign(new Error('no'), { status: 401 })],
+     ['needs a new sign-in', new McpOAuthNeedsReauthError(server.id)],
 diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
-index 74e863c..e7efc0f 100644
+index 74e863c..c77fa65 100644
 --- a/src/lib/mcp-provider.tsx
 +++ b/src/lib/mcp-provider.tsx
 @@ -7,7 +7,7 @@ import { createContext, useContext, useEffect, useRef, useState, type ReactNode
@@ -269,7 +320,39 @@ index 74e863c..e7efc0f 100644
  import { withDeadline } from './timeout'
  import type { MCPTransportType } from './mcp-transport'
  import { bindMcpClientEndpoint } from './mcp-client-identity'
-@@ -482,10 +482,10 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+@@ -56,10 +56,13 @@ type ReconnectClient = (client: MCPClient, error?: Error) => Promise<MCPClient |
+  *  server (name, url, icon). A server still connecting (first connect or
+  *  reconnect) has no client yet and carries that connect instead, so a send can
+  *  wait for it rather than drop the server's tools for the turn. */
+-type NamedMCPClient = { id: string; name: string; url: string } & (
+-  | { client: MCPClient }
+-  | { client: null; connecting: Promise<MCPClient | null> }
+-)
++type NamedMCPClient = {
++  id: string
++  name: string
++  url: string
++  /** Whether its latest connect failed because the person has to sign in. */
++  waitsForSignIn?: () => boolean
++} & ({ client: MCPClient } | { client: null; connecting: Promise<MCPClient | null> })
+ 
+ type MCPContextType = {
+   servers: MCPServerConnection[]
+@@ -467,7 +470,12 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
+       if (!server.enabled) {
+         return []
+       }
+-      const identity = { id: server.id, name: server.name, url: server.url }
++      const identity = {
++        id: server.id,
++        name: server.name,
++        url: server.url,
++        waitsForSignIn: () => needsSignIn(serversRef.current.find(({ id }) => id === server.id)?.error),
++      }
+       // An in-flight reconnect wins over the row's client, which it has already
+       // closed even when the row still reads as connected. A first connect has
+       // no client yet either.
+@@ -482,10 +490,10 @@ export const MCPProvider = ({ children, createClient: injectedCreateClient }: MC
    // sign-in is left alone: only the person can give it one.
    const getClientsForSend = (): NamedMCPClient[] => {
      serversRef.current

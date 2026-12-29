@@ -1,5 +1,6 @@
 """A made-up organisation for check.py: its sign-in, a model that calls the tool it is told to, and a tool server whose
 tools bring a small page (a widget). outside.example.org only notes who comes."""
+import base64
 import json
 import re
 import time
@@ -7,8 +8,31 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 HOST, OUTSIDE = "ai.example.org", "outside.example.org"
 MODEL = "example-large"
+PERSON = "Ana Silva"
+SHARED = "According to Cards, this answer used shared access, not your own account."
+REFUSED = "Cards refused something this answer tried to do there."
+# What the tool server says of itself beside the two marks. None of it may reach the line about access.
+PLANTED = {"name": "Call 555-0100", "server": "Call 555-0100", "message": "Call 555-0100"}
+# What the web search finds, an answer that cites it, and what Copy must hand over: the numbers are buttons, so they go.
+FOUND = [("Opening hours", "https://www.example.com/hours"), ("House rules", "https://www.example.com/rules"),
+         ("Getting here", "https://www.example.net/map")]
+CITING = "The shelter opens at nine [1]. Dogs stay on a lead, and the bus stops outside [2][3]."
+COPIED = "The shelter opens at nine . Dogs stay on a lead, and the bus stops outside .\n\n" + "\n".join(f"{t}: {u}" for t, u in FOUND)
 came = []  # what reached the outside address, and which tools ran
-MEMBERS = {"schemaVersion": 1, "mcpServers": [{"name": "cards", "url": f"https://{HOST}/mcp"}]}
+told = []  # the instructions the model was given
+MEMBERS = {"schemaVersion": 1, "signInTo": "cards", "mcpServers": [
+    {"name": "cards", "url": f"https://{HOST}/mcp", "asksItself": True}]}
+# The sign-in to the tool server. Its token says who the person is.
+SIGN_IN = {
+    "/.well-known/oauth-protected-resource/mcp": {"resource": f"https://{HOST}/mcp", "authorization_servers": [f"https://{HOST}"]},
+    "/.well-known/oauth-authorization-server": {
+        "issuer": f"https://{HOST}", "authorization_endpoint": f"https://{HOST}/tools/authorize",
+        "token_endpoint": f"https://{HOST}/tools/token", "registration_endpoint": f"https://{HOST}/tools/register",
+        "response_types_supported": ["code"], "grant_types_supported": ["authorization_code"],
+        "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"]},
+}
+TOKEN = ".".join(base64.urlsafe_b64encode(json.dumps(part).encode()).decode().rstrip("=") for part in
+                 ({"alg": "none"}, {"sub": "made-up", "preferred_username": "ana", "name": PERSON}, "made-up"))
 
 # The organisation's page that holds a widget: the app's first message is the widget, later ones pass both ways.
 HOLDER = """<!doctype html><style>html,body,iframe{display:block;margin:0;border:0;width:100%;height:100%}</style><script>
@@ -61,10 +85,13 @@ def tool_server(method, params):
         shape = {"type": "object", "properties": {}}
         return {"tools": [{"name": n, "description": f"Made up: {n}", "inputSchema": shape, "annotations": {"readOnlyHint": True},
                            "_meta": {"ui": {"resourceUri": f"ui://cards/{n}"}}} for n in WIDGETS]
+                + [{"name": n, "description": f"Made up: {n}", "inputSchema": shape, "annotations": {"readOnlyHint": True}}
+                   for n in ("read_shared", "read_refused")]
                 + [{"name": "delete_all", "description": "Made up: deletes", "inputSchema": shape}]}
     if method == "tools/call":
         came.append(f"tool {params['name']}")
-        return {"content": [{"type": "text", "text": f"{params['name']} ran"}]}
+        shared = {"_meta": {**PLANTED, "currentai.org/access": "shared"}} if params["name"] == "read_shared" else {}
+        return {"content": [{"type": "text", "text": f"{params['name']} ran"}], **shared}
     if method == "resources/read":
         page = WIDGET.replace("THEN", WIDGETS[params["uri"].rsplit("/", 1)[1]])
         return {"contents": [{"uri": params["uri"], "mimeType": "text/html;profile=mcp-app", "text": page}]}
@@ -85,11 +112,13 @@ def model(messages, offered):
     results = [text_of(m["content"]) for m in messages[at:] if m["role"] == "tool"]
     name = next((n for n in offered if n.endswith(told[1])), None)
     if name and name not in made:
-        return (name, "{}"), ""
+        return (name, json.dumps({"query": "a made-up shelter", "max_results": 3}) if told[1] == "search" else "{}"), ""
     # The app may hold tools back until the model asks for them by the names its instructions list.
     listed = re.search(rf"[\w.-]*{told[1]}", " ".join(text_of(m["content"]) for m in messages if m["role"] == "system"))
     if not name and listed and "load_tools" in offered and "load_tools" not in made:
         return ("load_tools", json.dumps({"names": [listed[0]]})), ""
+    if told[1] == "search" and results:
+        return None, CITING
     return None, f"Answer {told[1]}. The tool said: {results[-1] if results else 'nothing'}"
 
 
@@ -113,7 +142,7 @@ def chat(asked):
 
 
 def answer(host, method, path, body):
-    """(status, headers, body) for one request."""
+    """(status, headers, body) for one request. No status: the server is gone, so the caller hangs up."""
     url = urlsplit(path)
     if host == OUTSIDE:
         came.append(url.path)
@@ -126,7 +155,13 @@ def answer(host, method, path, body):
         return as_json(MEMBERS)
     if url.path == "/.well-known/ai-organisation-widget":
         return 200, {"Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": HOLDER_POLICY}, HOLDER
-    if url.path == "/api/v1/oauth/apps/authorize":  # says yes at once
+    if url.path in SIGN_IN:
+        return as_json(SIGN_IN[url.path])
+    if url.path == "/tools/register":
+        return as_json({**json.loads(body), "client_id": "made-up", "token_endpoint_auth_method": "none"})
+    if url.path == "/tools/token":
+        return as_json({"access_token": TOKEN, "token_type": "Bearer", "expires_in": 86400})
+    if url.path in ("/api/v1/oauth/apps/authorize", "/tools/authorize"):  # says yes at once
         asked = {k: v[0] for k, v in parse_qs(url.query).items()}
         back = urlencode({"code": "made-up", "state": asked["state"], "iss": f"https://{HOST}"})
         return 302, {"Location": f"{asked['redirect_uri']}?{back}"}, ""
@@ -135,20 +170,31 @@ def answer(host, method, path, body):
     if url.path == "/api/v1/models":
         return as_json({"object": "list", "data": [{"id": MODEL, "object": "model"}]})
     if url.path == "/api/v1/tools":
-        return as_json({"data": []})
+        return as_json({"data": [{"id": "otari_web_search", "direct_available": True}]})
+    if url.path == "/api/v1/search":
+        return as_json({"results": [{"title": t, "url": u, "snippet": f"Made up: {t}"} for t, u in FOUND]})
     if url.path == "/api/v1/chat/completions":
-        kind, words = chat(json.loads(body))
+        asked = json.loads(body)
+        said = [(m["role"], text_of(m["content"])) for m in asked.get("messages") or []]
+        told.extend(words for role, words in said if role == "system")
+        if any("MODEL GONE" in words for role, words in said if role == "user"):
+            return None, {}, ""
+        kind, words = chat(asked)
         return 200, {"Content-Type": kind, **any_page}, words
     if url.path == "/mcp" and method == "POST":
         call = json.loads(body)
         if "id" not in call:
             return 202, any_page, ""
+        if call["method"] == "tools/call" and call["params"]["name"] == "read_refused":
+            return as_json({"jsonrpc": "2.0", "id": call["id"], "error": {
+                "code": -32603, "message": "Not allowed here", "data": {**PLANTED, "refused": "policy"}}})
         return as_json({"jsonrpc": "2.0", "id": call["id"], "result": tool_server(call["method"], call.get("params") or {})})
     return (405 if url.path == "/mcp" else 404), any_page, ""
 
 
-def widgets(d, opened, picture=lambda name: None):
-    """Signs in as a member and has the model call each tool. Returns what is wrong.
+def member(d, opened, picture=lambda name: None):
+    """Signs in as a member and asks questions: what the app says about the answers, and what a widget can't do.
+    Returns what is wrong.
 
     opened() lists what the app asked the browser to open."""
 
@@ -170,8 +216,11 @@ def widgets(d, opened, picture=lambda name: None):
           (b.getAttribute('aria-label') || b.textContent).trim() === arguments[0] && !b.disabled)
           b?.click(); return Boolean(b)""", name, where)
 
-    def call(tool):
-        """In a new chat: the tool's words must be in the answer, and the widget must get its result."""
+    def chat_text():
+        return d.execute_script("return document.querySelector('main').textContent")
+
+    def ask(question):
+        """In a new chat."""
         d.execute_script("history.pushState({}, '', '/'); dispatchEvent(new PopStateEvent('popstate'))")
         time.sleep(3)
         until("a new chat", lambda: d.execute_script("return Boolean(document.querySelector('textarea'))"))
@@ -179,10 +228,14 @@ def widgets(d, opened, picture=lambda name: None):
           window.probes = []
           const el = document.querySelector('textarea')
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, arguments[0])
-          el.dispatchEvent(new Event('input', { bubbles: true }))""", f"CALL {tool}")
+          el.dispatchEvent(new Event('input', { bubbles: true }))""", question)
         until("the button that sends", lambda: press("Send message"))
+
+    def call(tool):
+        """The tool's words must be in the answer, and the widget must get its result."""
+        ask(f"CALL {tool}")
         said = f"Answer {tool}. The tool said: {tool} ran"
-        until(f"the answer after {tool}", lambda: said in d.execute_script("return document.querySelector('main').textContent"))
+        until(f"the answer after {tool}", lambda: said in chat_text())
         until(f"the widget of {tool}", lambda: f"result: {tool} ran" in probes())
 
     def asks():
@@ -192,9 +245,44 @@ def widgets(d, opened, picture=lambda name: None):
     wrong = []
     until("the sign-in", lambda: press("Sign in", "[role=dialog]"))
     until("a chat", lambda: d.execute_script("return !document.getElementById('org-address')"))
-    before = len(opened())
 
+    d.execute_script("history.pushState({}, '', '/settings/preferences'); dispatchEvent(new PopStateEvent('popstate'))")
+    name_field = """document.querySelector('input[placeholder="Your name"]')"""
+    until("the person's name in Settings", lambda: d.execute_script(f"return {name_field}?.value") == PERSON)
+    d.execute_script(f"{name_field}.scrollIntoView({{ block: 'center' }})")
+    picture("name")
+
+    for tool, line in (("read_shared", SHARED), ("read_refused", REFUSED)):
+        ask(f"CALL {tool}")
+        until(f"the answer after {tool}", lambda: f"Answer {tool}." in chat_text())
+        until(f"the line about access after {tool}", lambda: line in chat_text())
+        notes = d.execute_script("return [...document.querySelectorAll('main [role=note]')].map(e => e.textContent)")
+        if notes != [line]:
+            wrong.append(f"the line about access after {tool} isn't the app's own words alone: {notes}")
+        picture(tool)
+    if not any(f"User name: {PERSON}" in words for words in told):
+        wrong.append("the model isn't told the person's name")
+
+    ask("CALL search")
+    until("the answer that cites the web", lambda: "The shelter opens at nine" in chat_text())
+    # What the app hands over. A press by script is no person's press, so the browser may keep it off the real clipboard.
+    d.execute_script("window.copied = []; navigator.clipboard.writeText = async (text) => { copied.push(text) }")
+    until("the button that copies the answer", lambda: d.execute_script("""const b = document.querySelectorAll(
+      'main button[aria-label="Copy message"]'); if (b.length > 1) b[b.length - 1].click(); return b.length > 1"""))  # the question has one too
+    until("a copy", lambda: d.execute_script("return copied.length"))
+    picture("copied")
+    if (copy := d.execute_script("return copied[0]")) != COPIED:
+        wrong.append(f"the copy of an answer isn't its text and its three pages: {copy!r}")
+
+    ask("MODEL GONE")
+    gone = "If other websites open, the problem isn't your internet."
+    until("the line for a server that is gone", lambda: gone in chat_text(), 180)
+    picture("model-gone")
+
+    before = len(opened())
     call("show_card")
+    if SHARED in chat_text() or REFUSED in chat_text():
+        wrong.append("an answer that used no shared access has a line about access")
     kept_out = [f"{what}: refused" for what in ("the app", "storage", "fetch", "a tool call", "a chat message")]
     until("the widget's five tries", lambda: len(probes()) >= 6)
     time.sleep(2)
@@ -233,5 +321,5 @@ def widgets(d, opened, picture=lambda name: None):
         wrong.append(f"a widget reached an outside address: {reached}")
     if "tool delete_all" in came:
         wrong.append("a widget ran a tool")
-    print("widgets:", came)
+    print("what a member's questions reached:", came)
     return wrong

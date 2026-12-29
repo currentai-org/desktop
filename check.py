@@ -1,5 +1,6 @@
 """Opens the built app on a clean machine: it shows our name, asks nothing of Thunderbolt's own servers, and finds an
-organisation from a work email. A member is offered nothing of Thunderbolt's own cloud, and a tool's widget is held in.
+organisation from a work email. A member is offered nothing of Thunderbolt's own cloud, is known by name, and reads whose
+access an answer used and what can't be reached. A tool's widget is held in.
 
   check.py <the .deb> <name>      (needs sudo, xvfb, tcpdump, qemu-user, webkit2gtk-driver, tauri-driver and selenium)
 """
@@ -87,6 +88,9 @@ class Website(http.server.BaseHTTPRequestHandler):
         received.append((self.headers["Host"], self.path.split("?")[0], ""))
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         status, headers, words = organisation.answer(self.headers["Host"], self.command, self.path, body)
+        if status is None:
+            self.close_connection = True
+            return
         self.send_response(status)
         for header in {**headers, "Content-Length": str(len(words.encode()))}.items():
             self.send_header(*header)
@@ -171,9 +175,9 @@ if not reads(FOUND, 60) or not can_sign_in():
     wrong.append("the administrator's file doesn't name the organisation")
 d.save_screenshot("administrators-file.png")
 try:
-    wrong += organisation.widgets(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
+    wrong += organisation.member(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
 except Exception as e:
-    wrong.append(f"widgets: {' '.join(str(e).split())}; asked of the organisation: {[r[:2] for r in received][-20:]}")
+    wrong.append(f"a member: {' '.join(str(e).split())}; asked of the organisation: {[r[:2] for r in received][-20:]}")
 
 maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
 
