@@ -1,0 +1,174 @@
+A source button shows what the search returned
+
+The button beside a sentence led to a page's title and address, and the person had to find there what the sentence rests on.
+The app already keeps the excerpt the search returned, which is all the model read of the page. The button's card now shows
+it, cut after eight lines. It is a stranger's text, so it is shown as text: no markdown, links or pictures. When several
+searches return different parts of a page, the card shows each. A page the assistant opened shows none: of such a page the
+app keeps only the first characters.
+
+This doesn't make the model place its buttons better. It lets a person see what a sentence rests on.
+
+Drop this when Thunderbolt's own source card shows the excerpt.
+
+diff --git a/src/components/chat/source-card.test.tsx b/src/components/chat/source-card.test.tsx
+index 395fccf..fc08add 100644
+--- a/src/components/chat/source-card.test.tsx
++++ b/src/components/chat/source-card.test.tsx
+@@ -41,6 +41,20 @@ describe('SourceCard', () => {
+       expect(img).toHaveAttribute('src', 'https://example.com/favicon.ico')
+     })
+ 
++    it('shows what the search returned as plain text, and nothing for a page without it', () => {
++      const excerpt =
++        '# Due in March\n[Apply](https://evil.example) ![x](https://evil.example/x.png) <img src="https://evil.example/y.png"> <b>now</b>'
++      const { unmount } = renderWithProvider(<SourceCard source={{ ...mockSource, favicon: undefined, excerpt }} />)
++      const card = screen.getByRole('listitem')
++      expect(card.textContent).toContain(excerpt)
++      expect(card.querySelectorAll('a, b, h1')).toHaveLength(0)
++      expect([...card.querySelectorAll('img')].map((img) => img.src)).toEqual(['https://example.com/favicon.ico'])
++      unmount()
++
++      renderWithProvider(<SourceCard source={mockSource} />)
++      expect(screen.queryByText('What the search returned:')).toBeNull()
++    })
++
+     it('should show URL as title when title is missing', () => {
+       const sourceWithoutTitle = { ...mockSource, title: '' }
+       renderWithProvider(<SourceCard source={sourceWithoutTitle} />)
+diff --git a/src/components/chat/source-card.tsx b/src/components/chat/source-card.tsx
+index e8e2f82..657fead 100644
+--- a/src/components/chat/source-card.tsx
++++ b/src/components/chat/source-card.tsx
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { Trans } from '@lingui/react/macro'
+ import { type MouseEvent, useState } from 'react'
+ import { buildDocumentSideviewId, type CitationSource, isDocumentCitation } from '@/types/citation'
+ import { useOpenExternalLink } from '@/components/chat/markdown-utils'
+@@ -72,6 +73,16 @@ export const SourceCard = ({ source, className, onSelect }: SourceCardProps) =>
+     >
+       <p className="text-base text-foreground leading-6 whitespace-pre-wrap">{displayTitle}</p>
+ 
++      {/* A stranger's page wrote this: text only, never markdown. */}
++      {source.excerpt && (
++        <div className="text-sm text-muted-foreground">
++          <p className="text-xs">
++            <Trans>What the search returned:</Trans>
++          </p>
++          <p className="line-clamp-8 whitespace-pre-line break-words">{source.excerpt}</p>
++        </div>
++      )}
++
+       <div className="flex items-center gap-1.5">
+         {showFavicon ? (
+           <img
+diff --git a/src/integrations/thunderbolt-pro/tools.test.ts b/src/integrations/thunderbolt-pro/tools.test.ts
+index 57098ca..91cc668 100644
+--- a/src/integrations/thunderbolt-pro/tools.test.ts
++++ b/src/integrations/thunderbolt-pro/tools.test.ts
+@@ -244,6 +244,26 @@ describe('createConfigs source collector', () => {
+     expect(sourceCollector[0].index).toBe(1)
+   })
+ 
++  it('keeps every excerpt searches returned of a page, each once, until the page is opened', async () => {
++    const found = (snippet: string) => [{ ...mockSearchResults[0], snippet }]
++    const sourceCollector: SourceMetadata[] = []
++    const configs = createConfigs(dummyHttpClient, sourceCollector)
++    for (const snippet of ['Due in March.', 'Up to 50,000.', 'Due in March.']) {
++      searchSpy.mockResolvedValue(found(snippet))
++      await getSearchTool(configs).execute({ query: snippet, max_results: 10 })
++    }
++    expect(sourceCollector).toHaveLength(1)
++    expect(sourceCollector[0].description).toBe('Due in March.\n…\nUp to 50,000.')
++
++    const { pageUrl: url } = mockSearchResults[0]
++    const page = { url, title: 'A', text: 'Menu', favicon: null, image: null, author: null, publishedDate: null }
++    fetchContentSpy.mockResolvedValue(page)
++    await getFetchTool(configs).execute({ url })
++    searchSpy.mockResolvedValue(found('Due in March.'))
++    await getSearchTool(configs).execute({ query: 'again', max_results: 10 })
++    expect(sourceCollector).toMatchObject([{ toolName: 'fetch_content', description: 'Menu' }])
++  })
++
+   it('continues index from pre-existing sources', async () => {
+     searchSpy.mockResolvedValue([mockSearchResults[0]])
+     const existingSources: SourceMetadata[] = [
+diff --git a/src/integrations/thunderbolt-pro/tools.ts b/src/integrations/thunderbolt-pro/tools.ts
+index 7b30791..2ec020e 100644
+--- a/src/integrations/thunderbolt-pro/tools.ts
++++ b/src/integrations/thunderbolt-pro/tools.ts
+@@ -73,6 +73,13 @@ export const createConfigs = (
+       if (api.allowRemoteImages === false) {
+         existing.allowRemoteImages = false
+       }
++      // Another search can return another part of the page. The model reads both.
++      if (source.toolName === 'search' && existing.toolName === 'search' && source.description) {
++        const kept = existing.description ?? ''
++        if (!kept.includes(source.description)) {
++          existing.description = [kept, source.description].filter(Boolean).join('\n…\n')
++        }
++      }
+       return existing
+     }
+     if (sources.length >= sourceRegistryCap) {
+@@ -158,6 +165,7 @@ export const createConfigs = (
+           siteName: ogSiteName || source.siteName,
+           author: result.author || source.author,
+           publishedDate: result.publishedDate || source.publishedDate,
++          toolName: 'fetch_content',
+         })
+       }
+ 
+diff --git a/src/lib/source-utils.test.ts b/src/lib/source-utils.test.ts
+index fac90d1..65fb9aa 100644
+--- a/src/lib/source-utils.test.ts
++++ b/src/lib/source-utils.test.ts
+@@ -52,6 +52,12 @@ describe('collectThreadSources', () => {
+ })
+ 
+ describe('sourceToCitation', () => {
++  test('passes on what a search returned, and not the first characters of an opened page', () => {
++    const source: SourceMetadata = { ...makeSource(1), description: 'Due in March.' }
++    expect(sourceToCitation(source).excerpt).toBe('Due in March.')
++    expect(sourceToCitation({ ...source, toolName: 'fetch_content' }).excerpt).toBeUndefined()
++  })
++
+   test('preserves private media policy through citation serialization', () => {
+     const source: SourceMetadata = {
+       index: 1,
+@@ -86,6 +92,7 @@ describe('sourceToCitation', () => {
+       url: 'https://example.com/article',
+       siteName: 'example.com',
+       favicon: 'https://example.com/favicon.ico',
++      excerpt: 'A great article',
+       isPrimary: true,
+     })
+   })
+diff --git a/src/lib/source-utils.ts b/src/lib/source-utils.ts
+index 86a738f..12dde5b 100644
+--- a/src/lib/source-utils.ts
++++ b/src/lib/source-utils.ts
+@@ -35,6 +35,8 @@ export const sourceToCitation = (source: SourceMetadata, isPrimary = true): Cita
+   url: source.url,
+   siteName: source.siteName,
+   favicon: source.favicon ?? undefined,
++  // An opened page keeps only its first characters, which are not what a sentence rests on.
++  ...(source.toolName === 'search' && source.description && { excerpt: source.description }),
+   ...(source.allowRemoteImages === false && { allowRemoteImages: false }),
+   isPrimary,
+ })
+diff --git a/src/types/citation.ts b/src/types/citation.ts
+index 6030352..ef63692 100644
+--- a/src/types/citation.ts
++++ b/src/types/citation.ts
+@@ -16,6 +16,8 @@ export type CitationSource = {
+   siteName?: string
+   /** URL to the source's favicon */
+   favicon?: string
++  /** What the search returned of the page, which is all the model read of it */
++  excerpt?: string
+   /** Preserve a private source's restriction on passive network requests. */
+   allowRemoteImages?: boolean
+   /** Whether this is the primary source (first/most relevant) */
