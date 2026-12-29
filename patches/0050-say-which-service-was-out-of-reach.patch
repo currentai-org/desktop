@@ -6,6 +6,11 @@ service that was left out, and stays with that answer when the chat goes on. The
 A service that waits for a sign-in keeps its own notice, also when that only turns out while the question is being sent, and
 one that answers in time shows nothing.
 
+The names are settled when the question is sent, and a service that waits for a sign-in is left out there, not where the line
+is drawn. Two tests hold that: "names every connected server that was left out, and none that only waits for a sign-in" in
+src/ai/fetch.test.ts, and "says of a server it dials for a question that it waits for a sign-in" in
+src/lib/mcp-provider.test.tsx. Leaving it out while drawing would also take the line off old answers once a sign-in ends.
+
 Drop this when Thunderbolt shows in the chat that a connected server's tools were missing from an answer.
 
 diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
