@@ -9,7 +9,7 @@ The app's own policy stops scripts in a frame the app makes, so a page of the or
 that page's own headers, not the app: the organisation's server has to send them, and Current AI's recipe does.
 
 A widget gets its call's input and result and the theme. It may set its height and ask to open a link, which always asks
-the person first. Everything else is refused, a tool call included.
+the person first; after a no, that widget asks no more. Everything else is refused, a tool call included.
 
 Drop this when Thunderbolt shows MCP Apps widgets itself.
 
@@ -135,15 +135,15 @@ index e7efc0f..29e9a43 100644
  
 diff --git a/src/org-setup/tool-widget.test.tsx b/src/org-setup/tool-widget.test.tsx
 new file mode 100644
-index 0000000..ffe5f2c
+index 0000000..03c89fc
 --- /dev/null
 +++ b/src/org-setup/tool-widget.test.tsx
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,129 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
-+import { act, cleanup, render, screen } from '@testing-library/react'
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 +import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 +import type { ReactNode } from 'react'
 +import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
@@ -227,7 +227,7 @@ index 0000000..ffe5f2c
 +  afterAll(teardownTestDatabase)
 +  afterEach(cleanup)
 +
-+  it("shows the page in a sandboxed frame of the organisation's server, and asks before it opens a link", async () => {
++  it("shows the page in a sandboxed frame of the organisation's server, and asks before it opens a link, until a no", async () => {
 +    const client = { tools: async () => ({}), close: async () => {}, readResource: async () => page }
 +    const seen: { mcp?: ReturnType<typeof useMCP> } = {}
 +    const Seen = () => {
@@ -262,14 +262,18 @@ index 0000000..ffe5f2c
 +    expect(screen.queryByText('https://example.org/more')).toBeNull()
 +    await say(link)
 +    expect(screen.queryByText('https://example.org/more')).not.toBeNull()
++    fireEvent.click(screen.getByText('Cancel'))
++    await act(async () => void (await getClock().runAllAsync()))
++    await say(link)
++    expect(screen.queryByText('https://example.org/more')).toBeNull()
 +  })
 +})
 diff --git a/src/org-setup/tool-widget.tsx b/src/org-setup/tool-widget.tsx
 new file mode 100644
-index 0000000..06bea8e
+index 0000000..06d4561
 --- /dev/null
 +++ b/src/org-setup/tool-widget.tsx
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,196 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -379,6 +383,7 @@ index 0000000..06bea8e
 +const WidgetFrame = ({ widget, page, holder }: { widget: Widget; page: string; holder: string }) => {
 +  const frame = useRef<HTMLIFrameElement>(null)
 +  const isHeld = useRef(false)
++  const isRefused = useRef(false)
 +  const [heightPx, setHeightPx] = useState(0)
 +  const theme = useResolvedTheme()
 +  const { dialogOpen, pendingUrl, openDialog, handleConfirm, setDialogOpen, openError, isOpening } =
@@ -404,8 +409,9 @@ index 0000000..06bea8e
 +    if (answer.heightPx) {
 +      setHeightPx(answer.heightPx)
 +    }
-+    // Always asks, whatever the setting for links: a widget can send this without a click. The first question stays.
-+    if (answer.link && !dialogOpen) {
++    // Always asks, whatever the setting for links: a widget can send this without a click. The first question stays, and
++    // after a no this widget asks no more.
++    if (answer.link && !dialogOpen && !isRefused.current) {
 +      openDialog(answer.link)
 +    }
 +  })
@@ -437,7 +443,10 @@ index 0000000..06bea8e
 +      </figcaption>
 +      <ExternalLinkDialog
 +        open={dialogOpen}
-+        onOpenChange={setDialogOpen}
++        onOpenChange={(open) => {
++          isRefused.current ||= !open
++          setDialogOpen(open)
++        }}
 +        url={pendingUrl}
 +        onConfirm={handleConfirm}
 +        openError={openError}
