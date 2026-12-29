@@ -1,0 +1,45 @@
+The app comes forward when a service is connected from an answer
+
+Somebody who opens a sign-in link in an answer finishes in the browser, which then stays in front while the app asks the
+question again behind it. The app looks whether the sign-in is done (0063), so it now comes to the front as soon as it sees
+that, as it does after the other sign-ins a person starts (0051). It needs no link of its own that a web page could call.
+Where the app can't see it, and after an answer that may have changed something, people come back themselves, as before. The
+same holds if a system pauses the app's timers while the browser covers it.
+
+Drop this together with 0063.
+
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index cf18117..0c90afd 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -391,6 +391,18 @@ describe('a sign-in opened from a link in an answer, where the server says which
+     expect(screen.queryByRole('status')).toBeNull()
+   })
+ 
++  it('brings the app to the front once the sign-in is done, not before', async () => {
++    const { missing } = await chatMissing('linear')
++    const shown = onDesktop()
++    await openLink()
++    await wait()
++    expect(shown()).toEqual([])
++    missing.delete('linear')
++    await wait()
++    await wait()
++    expect(shown()).toEqual(['show_main_window'])
++  })
++
+   it('asks again at once when they come back after it is done', async () => {
+     const { missing, regenerate } = await chatMissing('linear')
+     await openLink()
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index 789f65b..8785790 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -201,6 +201,7 @@ export const ServerSignIn = ({
+           return
+         }
+         useOpenedSignIn.setState({ questionId: undefined })
++        comeForward()
+         void chatInstance.regenerate()
+       } catch (error) {
+         if (!signal.aborted) {
