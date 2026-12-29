@@ -68,6 +68,8 @@ received = []
 
 
 class Website(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # a browser sent on from an older one speaks that too, and the app doesn't take its answer
+
     def do_GET(self):
         host = self.headers["Host"]
         if self.path != ABOUT and host in (organisation.HOST, organisation.OUTSIDE):
@@ -82,6 +84,7 @@ class Website(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        received.append((self.headers["Host"], self.path.split("?")[0], ""))
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         status, headers, words = organisation.answer(self.headers["Host"], self.command, self.path, body)
         self.send_response(status)
@@ -110,7 +113,7 @@ subprocess.run(["bash", "-euc", """
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Website)
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("tls/site.crt", "tls/site.key")
-server.socket = tls.wrap_socket(server.socket, server_side=True)
+server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 d = webdriver.Remote("http://127.0.0.1:4444", options=options)
@@ -170,7 +173,7 @@ d.save_screenshot("administrators-file.png")
 try:
     wrong += organisation.widgets(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
 except Exception as e:
-    wrong.append(f"widgets: {' '.join(str(e).split())}")
+    wrong.append(f"widgets: {' '.join(str(e).split())}; asked of the organisation: {[r[:2] for r in received][-20:]}")
 
 maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
 

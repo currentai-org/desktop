@@ -172,9 +172,11 @@ def widgets(d, opened, picture=lambda name: None):
 
     def call(tool):
         """In a new chat: the tool's words must be in the answer, and the widget must get its result."""
-        d.execute_script("window.leaving = true; setTimeout(() => location.assign('/'))")
-        until("a new chat", lambda: d.execute_script("return !window.leaving && Boolean(document.querySelector('textarea'))"))
-        d.execute_script("""window.probes = []; addEventListener('message', (e) => e.data?.probe && probes.push(e.data.probe))
+        d.execute_script("history.pushState({}, '', '/'); dispatchEvent(new PopStateEvent('popstate'))")
+        time.sleep(3)
+        until("a new chat", lambda: d.execute_script("return Boolean(document.querySelector('textarea'))"))
+        d.execute_script("""if (!window.probes) addEventListener('message', (e) => e.data?.probe && probes.push(e.data.probe))
+          window.probes = []
           const el = document.querySelector('textarea')
           Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, arguments[0])
           el.dispatchEvent(new Event('input', { bubbles: true }))""", f"CALL {tool}")
