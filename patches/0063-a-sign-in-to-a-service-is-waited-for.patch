@@ -5,6 +5,8 @@ question again by itself (0020). Now the app looks which services still need thi
 whenever they come back, for up to half an hour. It asks again once when one of them no longer does. Until then the notice
 says that it is waiting, and its button still asks at once. As before, it doesn't ask over a draft, a running answer or a newer
 question, nor after an answer that may have changed something.
+It remembers which services were missing at the press, so it also notices a sign-in finished while another chat was open. With
+a draft in the box when the sign-in is done, it asks at the next return to the window, once the box is empty.
 
 The list comes from the organisation's own server (Otari), read with the key to its models. A key made before the server allowed
 that is refused: people connect the models once more to get this. Where the list is refused, missing or never answers, the app
@@ -12,6 +14,18 @@ does what 0020 says: it asks again once, when they come back.
 
 Drop this together with 0020.
 
+diff --git a/src/components/chat/markdown-utils.tsx b/src/components/chat/markdown-utils.tsx
+index af62bff..28119a0 100644
+--- a/src/components/chat/markdown-utils.tsx
++++ b/src/components/chat/markdown-utils.tsx
+@@ -214,6 +214,7 @@ export const ExternalLinkDialogProvider = memo(
+           useOpenedSignIn.setState({
+             questionId: messages.findLast(({ role }) => role === 'user')?.id,
+             hasAsked: false,
++            before: undefined,
+           })
+           void openExternally(url)
+           return
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
 index f05e02f..0fb9d65 100644
 --- a/src/org-setup/org-setup.ts
@@ -26,10 +40,10 @@ index f05e02f..0fb9d65 100644
    const connection =
      joined && (await getProviderConnections(db)).find(({ url }) => url && new URL(url).origin === joined.origin)
 diff --git a/src/org-setup/org-sign-in-link.ts b/src/org-setup/org-sign-in-link.ts
-index a709ccb..a1de32f 100644
+index a709ccb..f207181 100644
 --- a/src/org-setup/org-sign-in-link.ts
 +++ b/src/org-setup/org-sign-in-link.ts
-@@ -2,8 +2,12 @@
+@@ -2,11 +2,18 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
  
@@ -41,9 +55,17 @@ index a709ccb..a1de32f 100644
 +import type { FetchFn } from '@/lib/proxy-fetch'
 +import { getJoined, modelsKey } from './org-setup'
  
- /** The question whose answer held a sign-in link that the person has opened, and if the app asked it again by itself. */
- export const useOpenedSignIn = create<{ questionId?: string; hasAsked?: boolean }>(() => ({}))
-@@ -21,3 +25,34 @@ export const isOrgSignIn = (link: string) => {
+-/** The question whose answer held a sign-in link that the person has opened, and if the app asked it again by itself. */
+-export const useOpenedSignIn = create<{ questionId?: string; hasAsked?: boolean }>(() => ({}))
++/**
++ * The question whose answer held a sign-in link that the person has opened, if the app asked it again by itself, and the
++ * services that needed a sign-in when it first looked. Kept here because the chat may be left and opened again meanwhile.
++ */
++export const useOpenedSignIn = create<{ questionId?: string; hasAsked?: boolean; before?: Set<string> }>(() => ({}))
+ 
+ /**
+  * Whether a link is the page where the organisation's own server signs a person in to a service it reads for them. The
+@@ -21,3 +28,34 @@ export const isOrgSignIn = (link: string) => {
  
  /** Whether an answer still asks for the sign-in: it holds such a link. */
  export const hasOrgSignIn = (answer: string) => (answer.match(/https?:[^\s#]+#ticket=[\w-]+/g) ?? []).some(isOrgSignIn)
@@ -79,7 +101,7 @@ index a709ccb..a1de32f 100644
 +  return new Set(servers.filter((server) => server.sign_in_required).map(({ id }) => id))
 +}
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index 3f5e3be..169687d 100644
+index 3f5e3be..eeb572e 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -32,7 +32,7 @@ import { getClock } from '@/testing-library'
@@ -107,7 +129,27 @@ index 3f5e3be..169687d 100644
        />
      )
    }
-@@ -281,7 +283,7 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -106,7 +108,9 @@ const show = async (
+       })
+     }
+   })
+-  return { chat, end: () => end(), mcp: () => seen.mcp!, regenerate, start }
++  const leave = cleanup
++  const comeIn = () => act(async () => void render(<Seen />, { wrapper }))
++  return { chat, comeIn, end: () => end(), leave, mcp: () => seen.mcp!, regenerate, start }
+ }
+ /** The commands the desktop app is given from here on. */
+ const onDesktop = () => {
+@@ -193,7 +197,7 @@ describe('a first sign-in to a service of the organisation', () => {
+   afterEach(() => {
+     cleanup()
+     localStorage.clear()
+-    useOpenedSignIn.setState({ questionId: undefined, hasAsked: false })
++    useOpenedSignIn.setState({ questionId: undefined, hasAsked: false, before: undefined })
+     mock.restore()
+   })
+ 
+@@ -281,7 +285,7 @@ describe('a first sign-in to a service of the organisation', () => {
      join()
      const { regenerate } = await show('Is it in Notion?', {})
      expect(screen.queryByRole('status')).toBeNull()
@@ -116,7 +158,7 @@ index 3f5e3be..169687d 100644
      await press('Ask again')
      expect(regenerate).toHaveBeenCalledTimes(1)
      expect(screen.queryByRole('status')).toBeNull()
-@@ -292,7 +294,7 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -292,7 +296,7 @@ describe('a first sign-in to a service of the organisation', () => {
    it('from a link in the answer asks again by itself when the person comes back, once', async () => {
      join()
      const { regenerate } = await show('Is it in Notion?', {})
@@ -125,7 +167,7 @@ index 3f5e3be..169687d 100644
      await comeBack()
      await comeBack()
      expect(regenerate).toHaveBeenCalledTimes(1)
-@@ -317,7 +319,7 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -317,7 +321,7 @@ describe('a first sign-in to a service of the organisation', () => {
    it('asks again by itself after an answer that only read', async () => {
      join()
      const { regenerate } = await show('Is it in Files or Notion?', {}, used(true))
@@ -134,7 +176,7 @@ index 3f5e3be..169687d 100644
      await comeBack()
      expect(regenerate).toHaveBeenCalledTimes(1)
    })
-@@ -325,7 +327,7 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -325,7 +329,7 @@ describe('a first sign-in to a service of the organisation', () => {
    it('waits for the press when they came back too early, and the answer holds the link again', async () => {
      join()
      const { chat, regenerate } = await show('Is it in Notion?', {})
@@ -143,7 +185,7 @@ index 3f5e3be..169687d 100644
      await comeBack()
      const again = `Sign in first: ${origin}/api/v1/mcp-connections/sign-in#ticket=second`
      await act(async () => void (chat.messages = [chat.messages[0]!, say('a2', 'assistant', again)]))
-@@ -338,7 +340,7 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -338,7 +342,7 @@ describe('a first sign-in to a service of the organisation', () => {
    it('does not ask by itself over a draft, a running answer or a newer question', async () => {
      join()
      const { chat, regenerate, end } = await show('Is it in Notion?', {})
@@ -152,7 +194,7 @@ index 3f5e3be..169687d 100644
      const box = document.body.appendChild(document.createElement('textarea'))
      box.value = 'And who'
      await comeBack()
-@@ -351,6 +353,163 @@ describe('a first sign-in to a service of the organisation', () => {
+@@ -351,6 +355,179 @@ describe('a first sign-in to a service of the organisation', () => {
    })
  })
  
@@ -163,13 +205,14 @@ index 3f5e3be..169687d 100644
 +  afterEach(() => {
 +    cleanup()
 +    localStorage.clear()
-+    useOpenedSignIn.setState({ questionId: undefined, hasAsked: false })
++    useOpenedSignIn.setState({ questionId: undefined, hasAsked: false, before: undefined })
 +    mock.restore()
 +  })
 +
 +  const comeBack = () => act(async () => void window.dispatchEvent(new Event('focus')))
 +  const wait = () => act(async () => void (await getClock().tickAsync(3000)))
-+  const openLink = () => act(async () => useOpenedSignIn.setState({ questionId: 'q1', hasAsked: false }))
++  const openLink = () =>
++    act(async () => useOpenedSignIn.setState({ questionId: 'q1', hasAsked: false, before: undefined }))
 +  /** A chat whose person still has to sign in to these services. The set can change as they do. */
 +  const chatMissing = async (...ids: string[]) => {
 +    const missing = new Set(ids)
@@ -258,7 +301,22 @@ index 3f5e3be..169687d 100644
 +    missing.delete('linear')
 +    await wait()
 +    box.remove()
++    await wait()
 +    expect(regenerate).not.toHaveBeenCalled()
++    await comeBack()
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
++  it('asks again once when the sign-in was done while they looked at another chat', async () => {
++    const { missing, regenerate, leave, comeIn } = await chatMissing('linear', 'notion')
++    await openLink()
++    await wait()
++    leave()
++    missing.delete('linear')
++    await comeIn()
++    await wait()
++    await wait()
++    expect(regenerate).toHaveBeenCalledTimes(1)
 +  })
 +
 +  it.each([
@@ -317,7 +375,7 @@ index 3f5e3be..169687d 100644
    const link = `${origin}/api/v1/mcp-connections/sign-in#ticket=gAAAAAB_x-9`
    beforeAll(setupTestDatabase)
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index 6372d8a..a0462fc 100644
+index 6372d8a..aa69a36 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
 @@ -32,7 +32,7 @@ import {
@@ -356,7 +414,15 @@ index 6372d8a..a0462fc 100644
    const { reconnectServer, servers } = useMCP()
    const { chatInstance } = useSession()
    const { messages, status, regenerate } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
-@@ -151,11 +160,73 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -144,18 +153,88 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+     const back = servers.filter((server) => server.url === url || sharedSignIn(server.url)?.id === signedIn)
+     if (status === 'ready' && back.some(({ name, url }) => !used.includes(url) && names(last, name))) {
+       if (mayHaveChanged(messages.at(-1))) {
+-        useOpenedSignIn.setState({ questionId: last?.id, hasAsked: false })
++        useOpenedSignIn.setState({ questionId: last?.id, hasAsked: false, before: undefined })
+       } else {
+         void chatInstance.regenerate()
+       }
      }
    }, [signedIn, isAnswering, chatInstance, servers])
  
@@ -373,7 +439,7 @@ index 6372d8a..a0462fc 100644
 +    setCannotSee(false)
 +    const controller = createIdentityController()
 +    const { signal } = controller
-+    let before: Set<string> | undefined
++    const { before } = opened
 +    let failures = 0
 +    let isLooking = false
 +    const look = async () => {
@@ -390,11 +456,19 @@ index 6372d8a..a0462fc 100644
 +          giveUp()
 +          return
 +        }
-+        before ??= needed
-+        if ([...before].some((id) => !needed.has(id)) && chatInstance.status === 'ready' && !isTyping()) {
-+          useOpenedSignIn.setState({ questionId: undefined })
-+          void chatInstance.regenerate()
++        if (!before) {
++          useOpenedSignIn.setState({ before: needed }) // which starts this effect again
++          return
 +        }
++        if ([...before].every((id) => needed.has(id)) || chatInstance.status !== 'ready') {
++          return
++        }
++        if (isTyping()) {
++          giveUp() // else it would ask as soon as they send or delete what they wrote
++          return
++        }
++        useOpenedSignIn.setState({ questionId: undefined })
++        void chatInstance.regenerate()
 +      } catch (error) {
 +        if (!signal.aborted) {
 +          console.warn('Could not look whether the sign-in is done', error)
@@ -433,7 +507,7 @@ index 6372d8a..a0462fc 100644
        return
      }
      const cameBack = () => {
-@@ -166,7 +237,7 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -166,7 +245,7 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
      }
      window.addEventListener('focus', cameBack)
      return () => window.removeEventListener('focus', cameBack)
@@ -442,7 +516,7 @@ index 6372d8a..a0462fc 100644
    const putAway = (url: string) => {
      const urls = [...readNotNow(), url]
      localStorage.setItem(notNowKey, JSON.stringify(urls))
-@@ -190,8 +261,12 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -190,8 +269,12 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
                Once you've signed in, ask again. This answer used a tool that can change things, so the same change could
                be made twice.
              </Trans>
