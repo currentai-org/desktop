@@ -1,5 +1,5 @@
 """Opens the built app on a clean machine: it shows our name, asks nothing of Thunderbolt's own servers, and finds an
-organisation from a work email.
+organisation from a work email. A member is offered nothing of Thunderbolt's own cloud, and a tool's widget is held in.
 
   check.py <the .deb> <name>      (needs sudo, xvfb, tcpdump, qemu-user, webkit2gtk-driver, tauri-driver and selenium)
 """
@@ -18,6 +18,7 @@ from pathlib import Path
 from selenium import webdriver
 from selenium.webdriver.common.options import ArgOptions
 
+import organisation
 from member import no_cloud_for_a_member
 
 deb, name = Path(sys.argv[1]).resolve(), sys.argv[2]
@@ -33,10 +34,19 @@ if old.returncode == -signal.SIGILL:
 dns = subprocess.Popen(["sudo", "tcpdump", "-lni", "any", "port", "53"], stdout=open("dns.txt", "w"))
 time.sleep(2)
 
-signal.alarm(420)  # an app that dies at its start leaves the driver waiting for ever
+signal.alarm(720)  # an app that dies at its start leaves the driver waiting for ever
+# The browser the app opens: it notes the address and follows it, as somebody who is already signed in would.
+Path("browser").mkdir()
+Path("browser/xdg-open").write_text(f"""#!/bin/sh
+printf '%s\\n' "$1" >> {Path("opened.txt").resolve()}
+exec curl -sSL -o /dev/null "$1"
+""")
+Path("browser/xdg-open").chmod(0o755)
+Path("opened.txt").touch()
 driver = subprocess.Popen(["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1400x1000x24",
                            str(Path.home() / ".cargo/bin/tauri-driver")],
-                          env={**os.environ, "WEBKIT_DISABLE_COMPOSITING_MODE": "1"})
+                          env={**os.environ, "WEBKIT_DISABLE_COMPOSITING_MODE": "1",
+                               "PATH": f"{Path('browser').resolve()}:{os.environ['PATH']}"})
 while True:  # the alarm above ends it
     try:
         socket.create_connection(("127.0.0.1", 4444), 1).close()
@@ -49,7 +59,7 @@ options.set_capability("tauri:options", {"application": app})
 
 # Made-up websites on this machine. Each answers for its own name, over https with a certificate this machine trusts.
 ABOUT = "/.well-known/ai-organisation"
-ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": "example-large", "company": "Example Models"}
+ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": organisation.MODEL, "company": "Example Models"}
 ONWARD = {"example.org": f"https://ai.example.org{ABOUT}",
           "plain.example.org": f"http://ai.example.org{ABOUT}",
           "loop.example.org": f"https://loop.example.org{ABOUT}"}
@@ -60,6 +70,8 @@ received = []
 class Website(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         host = self.headers["Host"]
+        if self.path != ABOUT and host in (organisation.HOST, organisation.OUTSIDE):
+            return self.do_POST()
         received.append((host, self.path, str(self.headers)))
         body = json.dumps(ORGANISATION).encode() if host == "ai.example.org" else b""
         self.send_response(301 if host in ONWARD else 200 if body else 404)
@@ -68,6 +80,17 @@ class Website(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        status, headers, words = organisation.answer(self.headers["Host"], self.command, self.path, body)
+        self.send_response(status)
+        for header in {**headers, "Content-Length": str(len(words.encode()))}.items():
+            self.send_header(*header)
+        self.end_headers()
+        self.wfile.write(words.encode())
+
+    do_OPTIONS = do_DELETE = do_POST
 
     def log_message(self, *_):
         pass
@@ -83,7 +106,7 @@ subprocess.run(["bash", "-euc", """
   sudo update-ca-certificates
   echo "127.0.0.1 $1" | sudo tee -a /etc/hosts
   sudo sysctl net.ipv4.ip_unprivileged_port_start=443
-""", "-", " ".join(websites)], check=True, capture_output=True)
+""", "-", " ".join([*websites, organisation.OUTSIDE])], check=True, capture_output=True)
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Website)
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain("tls/site.crt", "tls/site.key")
@@ -144,6 +167,10 @@ d = webdriver.Remote("http://127.0.0.1:4444", options=options)
 if not reads(FOUND, 60) or not can_sign_in():
     wrong.append("the administrator's file doesn't name the organisation")
 d.save_screenshot("administrators-file.png")
+try:
+    wrong += organisation.widgets(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
+except Exception as e:
+    wrong.append(f"widgets: {' '.join(str(e).split())}")
 
 maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
 
