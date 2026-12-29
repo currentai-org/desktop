@@ -1,0 +1,53 @@
+The desktop app doesn't offer a tool whose pages it can't show
+
+render_html lets the model write a page and show it in the chat. The app checks each page first, with a script inside it.
+The desktop app's own policy runs no inline script in a frame, so every page fails that check: the preview goes away after
+four seconds and the model is asked to fix a page that has nothing wrong with it.
+
+The desktop app no longer offers the tool, so the model answers in words, a table or a widget of the app. In a browser the
+tool stays.
+
+Drop this when a page made with render_html stays in the chat of the released desktop app.
+
+diff --git a/src/lib/tools.test.ts b/src/lib/tools.test.ts
+index 073de35..3c97a67 100644
+--- a/src/lib/tools.test.ts
++++ b/src/lib/tools.test.ts
+@@ -389,6 +389,15 @@ describe('getAvailableTools with injected availability', () => {
+       expect(tools.some(({ name }) => name === 'search' || name === 'fetch_content')).toBe(false)
+     },
+   )
++  it('offers no page of its own making in the desktop app, which could not show it', async () => {
++    Object.assign(globalThis, { isTauri: true })
++    try {
++      const names = (await getAvailableTools(stubHttpClient, undefined, context())).map(({ name }) => name)
++      expect(names).toEqual(['run_office_script'])
++    } finally {
++      Reflect.deleteProperty(globalThis, 'isTauri')
++    }
++  })
+   it('includes only the app tools by default and task tools when enabled', async () => {
+     expect((await getAvailableTools(stubHttpClient, undefined, context())).map(({ name }) => name)).toEqual([
+       'render_html',
+diff --git a/src/lib/tools.ts b/src/lib/tools.ts
+index 4c1dd34..15eeb3f 100644
+--- a/src/lib/tools.ts
++++ b/src/lib/tools.ts
+@@ -16,6 +16,7 @@ import { hasProAccess } from '@/integrations/thunderbolt-pro/utils'
+ import type { WebToolApi } from '@/integrations/thunderbolt-pro/tools'
+ import { getSearchConnectionApi } from '@/integrations/standalone-search/connection'
+ import { resolveSearchSelection } from '@/integrations/standalone-search/selection'
++import { isTauri } from '@/lib/platform'
+ import { hasServerAuthentication } from '@/lib/provider-mode'
+ import { createOfficeScriptTool } from '@/office/office-script-tool'
+ import type { ReadWorkspaceFile } from '@/office/script-inputs'
+@@ -88,7 +89,8 @@ export const getAvailableTools = async (
+     searchConnectionId,
+   } = context ?? (await loadToolAvailabilityContext())
+   const baseTools: ToolConfig[] = [
+-    renderHtmlTool,
++    // The desktop app's policy runs no inline script in a frame, so every page fails the check that it loads.
++    ...(isTauri() ? [] : [renderHtmlTool]),
+     createOfficeScriptTool({
+       listThreadFiles: chatThreadId ? () => loadThreadFiles(chatThreadId) : undefined,
+       readWorkspaceFile,
