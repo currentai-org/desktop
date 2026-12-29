@@ -44,7 +44,7 @@ exec curl -sSL -o /dev/null "$1"
 """)
 Path("browser/xdg-open").chmod(0o755)
 Path("opened.txt").touch()
-driver = subprocess.Popen(["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1400x1000x24",
+driver = subprocess.Popen(["dbus-run-session", "--", "xvfb-run", "-n", "99", "-f", str(Path("xauth").resolve()), "-s", "-screen 0 1400x1000x24",
                            str(Path.home() / ".cargo/bin/tauri-driver")],
                           env={**os.environ, "WEBKIT_DISABLE_COMPOSITING_MODE": "1",
                                "PATH": f"{Path('browser').resolve()}:{os.environ['PATH']}"})
@@ -178,6 +178,43 @@ try:
     wrong += organisation.member(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
 except Exception as e:
     wrong.append(f"a member: {' '.join(str(e).split())}; asked of the organisation: {[r[:2] for r in received][-20:]}")
+
+# TRIAL, not to merge: does a timer in the app keep its pace while another window covers it, and while it is minimised?
+signal.alarm(0)
+screen = {**os.environ, "DISPLAY": ":99", "XAUTHORITY": str(Path("xauth").resolve())}
+
+
+def x(*words, **more):
+    return subprocess.run(words, env=screen, capture_output=True, text=True, **more).stdout.strip()
+
+
+subprocess.Popen(["openbox"], env=screen)
+time.sleep(5)
+window = x("xdotool", "search", "--onlyvisible", "--name", name).split()
+print("TRIAL windows of the app:", window, flush=True)
+d.execute_script("window.ticks = []; setInterval(() => window.ticks.push([Date.now(), document.visibilityState, document.hasFocus()]), 3000)")
+time.sleep(65)
+
+
+def during(what, minutes):
+    began = time.time()
+    time.sleep(10)
+    x("import", "-window", "root", f"trial-{what}.png")
+    time.sleep(minutes * 60 - 10)
+    ended = time.time()
+    ticks = d.execute_script("return window.ticks")
+    for minute in range(minutes):
+        of = [t for t in ticks if minute <= (t[0] / 1000 - began) / 60 < minute + 1 and t[0] / 1000 < ended]
+        print(f"TRIAL {what}, minute {minute}: {len(of)} ticks of 20 {of[-1:]}", flush=True)
+
+
+during("in-front", 1)
+cover = subprocess.Popen(["xterm", "-fullscreen"], env=screen)
+during("covered", 8)
+cover.kill()
+for w in window:
+    x("xdotool", "windowminimize", w)
+during("minimised", 8)
 
 maintainer = subprocess.run(["dpkg-deb", "-f", str(deb), "Maintainer"], check=True, capture_output=True, text=True).stdout.strip()
 

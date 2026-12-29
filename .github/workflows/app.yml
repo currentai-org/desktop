@@ -178,7 +178,7 @@ jobs:
   check:
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 40 # TRIAL
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -189,7 +189,7 @@ jobs:
           path: app
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -q --no-install-recommends xvfb dbus-x11 webkit2gtk-driver tcpdump qemu-user >/dev/null
+          sudo apt-get install -y -q --no-install-recommends xvfb dbus-x11 webkit2gtk-driver tcpdump qemu-user openbox xdotool xterm imagemagick >/dev/null # TRIAL
           cargo install -q tauri-driver@2.2.0 --locked
           python3 -m venv v && v/bin/pip install -q selenium==4.55.0
       - run: v/bin/python check.py app/currentai-desktop.deb "$(cat brand/name)"
