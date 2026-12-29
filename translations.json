@@ -1,24 +1,24 @@
 {
   "The spending limit for this model is used up. Ask your administrator to raise it, or wait until it starts again.": {
-    "de": "Das Ausgabenlimit für dieses Modell ist aufgebraucht. Bitten Sie Ihren Administrator, es zu erhöhen, oder warten Sie, bis es neu beginnt.",
+    "de": "Das Ausgabenlimit für dieses Modell ist aufgebraucht. Bitten Sie Ihren Administrator, es zu erhöhen, oder warten Sie, bis es zurückgesetzt wird.",
     "fr": "Le plafond de dépenses de ce modèle est atteint. Demandez à votre administrateur de l'augmenter, ou attendez qu'il soit réinitialisé.",
     "es": "Se ha agotado el límite de gasto de este modelo. Pide a tu administrador que lo aumente o espera a que se reinicie.",
-    "pt-BR": "O limite de gastos deste modelo se esgotou. Peça ao seu administrador para aumentá-lo ou espere até que ele recomece.",
+    "pt-BR": "O limite de gastos deste modelo se esgotou. Peça ao seu administrador para aumentá-lo ou espere até que ele seja reiniciado.",
     "ja": "このモデルの利用上限額に達しました。管理者に上限の引き上げを依頼するか、上限がリセットされるまでお待ちください。"
   },
   "Saved memories go to the model with your new chats. You can change them in Settings → Memory.": {
     "de": "Gespeicherte Erinnerungen gehen mit Ihren neuen Chats an das Modell. Sie können sie unter Einstellungen → Gedächtnis ändern.",
     "fr": "Les souvenirs enregistrés sont envoyés au modèle avec vos nouvelles conversations. Vous pouvez les modifier dans Paramètres → Mémoire.",
-    "es": "Los recuerdos guardados se envían al modelo con tus chats nuevos. Puedes cambiarlos en Ajustes → Memoria.",
+    "es": "Las memorias guardadas se envían al modelo con tus chats nuevos. Puedes cambiarlas en Ajustes → Memoria.",
     "pt-BR": "As memórias salvas são enviadas ao modelo com suas novas conversas. Você pode alterá-las em Configurações → Memória.",
-    "ja": "保存したメモリは、新しいチャットのたびにモデルに送信されます。設定 → メモリ で変更できます。"
+    "ja": "保存されたメモリは、新しいチャットのたびにモデルに送信されます。設定 → メモリ で変更できます。"
   },
   "Change your saved memories?": {
     "de": "Gespeicherte Erinnerungen ändern?",
     "fr": "Modifier vos souvenirs enregistrés ?",
-    "es": "¿Cambiar tus recuerdos guardados?",
+    "es": "¿Cambiar tus memorias guardadas?",
     "pt-BR": "Alterar suas memórias salvas?",
-    "ja": "保存したメモリを変更しますか？"
+    "ja": "保存されたメモリを変更しますか？"
   },
   "Approving sends this request, with the details shown, to {appName}.": {
     "de": "Mit der Genehmigung wird diese Anfrage mit den angezeigten Angaben an {appName} gesendet.",
@@ -49,8 +49,8 @@
     "ja": "このスキルを変更しますか？"
   },
   "No web search worked or found anything, so nothing in this answer was checked on the web.": {
-    "de": "Keine Websuche hat funktioniert oder etwas gefunden. Daher wurde nichts in dieser Antwort im Web geprüft.",
-    "fr": "Aucune recherche web n'a abouti ni rien trouvé. Rien dans cette réponse n'a donc été vérifié sur le web.",
+    "de": "Keine Websuche hat funktioniert oder ein Ergebnis geliefert. Daher wurde nichts in dieser Antwort im Web geprüft.",
+    "fr": "Aucune recherche web n'a fonctionné ou donné de résultat. Rien dans cette réponse n'a donc été vérifié sur le web.",
     "es": "Ninguna búsqueda web funcionó ni encontró nada, así que nada de esta respuesta se ha comprobado en la web.",
     "pt-BR": "Nenhuma busca na web funcionou ou encontrou algo, então nada nesta resposta foi verificado na web.",
     "ja": "Web 検索が失敗したか、結果が見つからなかったため、この回答の内容は Web で確認されていません。"
@@ -60,14 +60,14 @@
     "fr": "Selon {shared}, cette réponse a utilisé un accès partagé, et non votre propre compte.",
     "es": "Según {shared}, esta respuesta usó un acceso compartido, no tu propia cuenta.",
     "pt-BR": "Segundo {shared}, esta resposta usou um acesso compartilhado, não a sua própria conta.",
-    "ja": "{shared} によると、この回答には、あなた自身のアカウントではなく共有アクセスが使用されました。"
+    "ja": "{shared} によると、この回答には、ご自身のアカウントではなく共有アクセスが使用されました。"
   },
   "{refused} refused something this answer tried to do there.": {
     "de": "{refused} hat etwas abgelehnt, das diese Antwort dort tun wollte.",
     "fr": "{refused} a refusé une action que cette réponse a tenté d'y effectuer.",
     "es": "{refused} rechazó algo que esta respuesta intentó hacer allí.",
     "pt-BR": "{refused} recusou algo que esta resposta tentou fazer lá.",
-    "ja": "この回答が {refused} で行おうとした操作の一部が拒否されました。"
+    "ja": "この回答で行おうとした操作の一部を、{refused} が拒否しました。"
   },
   "{named} could not be reached, so this answer was written without it.": {
     "de": "{named} war nicht erreichbar. Diese Antwort wurde daher ohne diesen Dienst geschrieben.",
@@ -91,15 +91,15 @@
     "ja": "ブラウザーで {name} にサインインしてから、ここに戻ってください。"
   },
   "Your sign-in to {endedName} has ended. Until you sign in again, answers can't use its tools.": {
-    "de": "Ihre Anmeldung bei {endedName} ist abgelaufen. Bis Sie sich erneut anmelden, können Antworten die Tools dieses Dienstes nicht verwenden.",
+    "de": "Sie sind bei {endedName} nicht mehr angemeldet. Bis Sie sich erneut anmelden, können Antworten die Tools dieses Dienstes nicht verwenden.",
     "fr": "Votre connexion à {endedName} a pris fin. Tant que vous ne vous reconnectez pas, les réponses ne peuvent pas utiliser ses outils.",
     "es": "Tu sesión en {endedName} ha terminado. Hasta que vuelvas a iniciar sesión, las respuestas no pueden usar sus herramientas.",
     "pt-BR": "Sua sessão em {endedName} terminou. Até você entrar de novo, as respostas não podem usar as ferramentas desse serviço.",
-    "ja": "{endedName} へのサインインの有効期限が切れました。もう一度サインインするまで、回答でそのツールを使用できません。"
+    "ja": "{endedName} へのサインインが無効になりました。もう一度サインインするまで、回答でそのツールを使用できません。"
   },
   "Once you've signed in, ask again. This answer used a tool that can change things, so the same change could be made twice.": {
     "de": "Fragen Sie erneut, sobald Sie sich angemeldet haben. Für diese Antwort wurde ein Tool verwendet, das etwas ändern kann. Dieselbe Änderung könnte daher zweimal erfolgen.",
-    "fr": "Une fois connecté, posez à nouveau la question. Cette réponse a utilisé un outil qui peut faire des modifications : la même modification pourrait donc être faite deux fois.",
+    "fr": "Une fois la connexion terminée, posez à nouveau la question. Cette réponse a utilisé un outil qui peut faire des modifications : la même modification pourrait donc être faite deux fois.",
     "es": "Cuando hayas iniciado sesión, vuelve a preguntar. Esta respuesta usó una herramienta que puede hacer cambios, así que el mismo cambio podría hacerse dos veces.",
     "pt-BR": "Depois de entrar, pergunte de novo. Esta resposta usou uma ferramenta que pode fazer alterações, então a mesma alteração pode ser feita duas vezes.",
     "ja": "サインインしたら、もう一度質問してください。この回答では変更を加えられるツールが使用されたため、同じ変更が 2 回行われる可能性があります。"
@@ -112,7 +112,7 @@
     "ja": "ブラウザーでサインインを完了してから、ここに戻ってもう一度質問してください。"
   },
   "Waiting for you to finish the sign-in in your browser. Then your question is asked again by itself.": {
-    "de": "Warten, bis Sie die Anmeldung in Ihrem Browser abgeschlossen haben. Danach wird Ihre Frage automatisch erneut gestellt.",
+    "de": "Schließen Sie die Anmeldung in Ihrem Browser ab. Danach wird Ihre Frage automatisch erneut gestellt.",
     "fr": "En attente de la fin de votre connexion dans le navigateur. Votre question sera ensuite posée à nouveau automatiquement.",
     "es": "Esperando a que termines de iniciar sesión en tu navegador. Después, tu pregunta se volverá a hacer automáticamente.",
     "pt-BR": "Aguardando você concluir o login no seu navegador. Depois, sua pergunta será feita de novo automaticamente.",
@@ -134,7 +134,7 @@
   },
   "Ask again": {
     "de": "Erneut fragen",
-    "fr": "Redemander",
+    "fr": "Reposer la question",
     "es": "Preguntar de nuevo",
     "pt-BR": "Perguntar de novo",
     "ja": "もう一度質問"
@@ -142,7 +142,7 @@
   "Somebody else may have used this app before. The chats and memories from then are still here: anyone who uses the app can read them, and answers may draw on the memories. To remove them, open Settings, Preferences, and choose Delete All Local Data.": {
     "de": "Möglicherweise hat zuvor jemand anderes diese App verwendet. Die Chats und Erinnerungen aus dieser Zeit sind noch vorhanden: Alle, die die App verwenden, können sie lesen, und Antworten können auf die Erinnerungen zurückgreifen. Um sie zu entfernen, öffnen Sie Einstellungen → Einstellungen und wählen Sie „Alle lokalen Daten löschen“.",
     "fr": "Il est possible qu'une autre personne ait utilisé cette application avant vous. Ses conversations et ses souvenirs sont toujours là : toute personne qui utilise l'application peut les lire, et les réponses peuvent s'appuyer sur ces souvenirs. Pour les supprimer, ouvrez Paramètres → Préférences et choisissez « Supprimer toutes les données locales ».",
-    "es": "Es posible que otra persona haya usado esta aplicación antes. Los chats y recuerdos de entonces siguen aquí: cualquiera que use la aplicación puede leerlos, y las respuestas pueden basarse en esos recuerdos. Para quitarlos, abre Ajustes → Preferencias y elige «Eliminar todos los datos locales».",
+    "es": "Es posible que otra persona haya usado esta aplicación antes. Los chats y las memorias de entonces siguen aquí: cualquiera que use la aplicación puede leerlos, y las respuestas pueden basarse en esas memorias. Para quitarlos, abre Ajustes → Preferencias y elige «Eliminar todos los datos locales».",
     "pt-BR": "Talvez outra pessoa tenha usado este aplicativo antes. As conversas e memórias dessa época ainda estão aqui: qualquer pessoa que use o aplicativo pode lê-las, e as respostas podem se basear nessas memórias. Para removê-las, abra Configurações → Preferências e escolha “Excluir todos os dados locais”.",
     "ja": "以前に別の人がこのアプリを使用した可能性があります。そのときのチャットとメモリはまだ残っています。このアプリを使う人は誰でもそれらを読むことができ、回答にメモリの内容が使われることもあります。削除するには、設定 → 環境設定 を開いて「すべてのローカルデータを削除」を選択してください。"
   },
@@ -168,11 +168,11 @@
     "ja": "回答を得るには、{name} にサインインしてください。"
   },
   "Your sign-in to {name} has ended. Sign in again to get answers.": {
-    "de": "Ihre Anmeldung bei {name} ist abgelaufen. Melden Sie sich erneut an, um Antworten zu erhalten.",
+    "de": "Sie sind bei {name} nicht mehr angemeldet. Melden Sie sich erneut an, um Antworten zu erhalten.",
     "fr": "Votre connexion à {name} a pris fin. Reconnectez-vous pour obtenir des réponses.",
     "es": "Tu sesión en {name} ha terminado. Vuelve a iniciar sesión para obtener respuestas.",
     "pt-BR": "Sua sessão em {name} terminou. Entre de novo para receber respostas.",
-    "ja": "{name} へのサインインの有効期限が切れました。回答を得るには、もう一度サインインしてください。"
+    "ja": "{name} へのサインインが無効になりました。回答を得るには、もう一度サインインしてください。"
   },
   "The sign-in did not finish.": {
     "de": "Die Anmeldung wurde nicht abgeschlossen.",
@@ -189,11 +189,11 @@
     "ja": "{0} による表示"
   },
   "{appName} needs you on {host} first": {
-    "de": "{appName} braucht Sie zuerst auf {host}",
+    "de": "Für {appName} müssen Sie zuerst etwas auf {host} erledigen",
     "fr": "{appName} a d'abord besoin de vous sur {host}",
-    "es": "{appName} te necesita primero en {host}",
-    "pt-BR": "{appName} precisa de você primeiro em {host}",
-    "ja": "{appName} を続けるには、先に {host} での操作が必要です"
+    "es": "{appName} necesita que hagas algo en {host} primero",
+    "pt-BR": "{appName} precisa que você faça algo em {host} primeiro",
+    "ja": "{appName} を使うには、先に {host} での操作が必要です"
   },
   "When you are done there, come back here. The answer goes on by itself.": {
     "de": "Kommen Sie hierher zurück, wenn Sie dort fertig sind. Die Antwort wird automatisch fortgesetzt.",
@@ -224,11 +224,11 @@
     "ja": "もう一度開く"
   },
   "Go on": {
-    "de": "Fortfahren",
+    "de": "Weiter",
     "fr": "Continuer",
     "es": "Continuar",
     "pt-BR": "Continuar",
-    "ja": "続ける"
+    "ja": "続行"
   },
   "One more in your browser: allow {name}'s tools.": {
     "de": "Noch ein Schritt in Ihrem Browser: Erlauben Sie die Tools von {name}.",
