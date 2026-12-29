@@ -334,5 +334,12 @@
     "es": "Abrir",
     "pt-BR": "Abrir",
     "ja": "開く"
+  },
+  "What the search returned:": {
+    "de": "Was die Suche geliefert hat:",
+    "fr": "Ce que la recherche a renvoyé :",
+    "es": "Lo que devolvió la búsqueda:",
+    "pt-BR": "O que a busca retornou:",
+    "ja": "検索で得られた内容:"
   }
 }

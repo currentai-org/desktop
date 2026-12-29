@@ -18,6 +18,13 @@ FOUND = [("Opening hours", "https://www.example.com/hours"), ("House rules", "ht
          ("Getting here", "https://www.example.net/map")]
 CITING = "The shelter opens at nine [1]. Dogs stay on a lead, and the bus stops outside [2][3]."
 COPIED = "The shelter opens at nine . Dogs stay on a lead, and the bus stops outside .\n\n" + "\n".join(f"{t}: {u}" for t, u in FOUND)
+
+
+def excerpt(title):
+    """A search result's text, as a stranger's page may write it. The app must show it as it is and load nothing."""
+    return f"**{title}** [here](https://{OUTSIDE}/excerpt) ![](https://{OUTSIDE}/excerpt.png) <img src='https://{OUTSIDE}/excerpt.png'>"
+
+
 came = []  # what reached the outside address, and which tools ran
 told = []  # the instructions the model was given
 MEMBERS = {"schemaVersion": 1, "signInTo": "cards", "mcpServers": [
@@ -172,7 +179,7 @@ def answer(host, method, path, body):
     if url.path == "/api/v1/tools":
         return as_json({"data": [{"id": "otari_web_search", "direct_available": True}]})
     if url.path == "/api/v1/search":
-        return as_json({"results": [{"title": t, "url": u, "snippet": f"Made up: {t}"} for t, u in FOUND]})
+        return as_json({"results": [{"title": t, "url": u, "snippet": excerpt(t)} for t, u in FOUND]})
     if url.path == "/api/v1/chat/completions":
         asked = json.loads(body)
         said = [(m["role"], text_of(m["content"])) for m in asked.get("messages") or []]
@@ -273,6 +280,17 @@ def member(d, opened, picture=lambda name: None):
     picture("copied")
     if (copy := d.execute_script("return copied[0]")) != COPIED:
         wrong.append(f"the copy of an answer isn't its text and its three pages: {copy!r}")
+
+    source = "return document.querySelector('main button[aria-label^=\"View 2 sources\"]')"
+    d.execute_script(source + ".click()")
+    card = """const c = [...document.querySelectorAll('[role=listitem]')].filter(e => e.closest('[role=dialog]'))
+      return [c.map(e => e.textContent), c.flatMap(e => [...e.querySelectorAll('a, strong, img')]).length]"""
+    until("the card of the button with two sources", lambda: len(d.execute_script(card)[0]) == 2)
+    picture("sources")
+    texts, drawn = d.execute_script(card)
+    if drawn or not all(excerpt(title) in text for (title, _), text in zip(FOUND[1:], texts)):
+        wrong.append(f"a source button doesn't show what the search returned, as plain text: {drawn} {texts}")
+    d.execute_script(source + ".click()")
 
     ask("MODEL GONE")
     gone = "If other websites open, the problem isn't your internet."
