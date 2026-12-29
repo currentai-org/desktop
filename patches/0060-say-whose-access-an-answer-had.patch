@@ -1,4 +1,4 @@
-Say when the organisation's rules refused a call, and when an answer used shared access
+Say when a connection refused a call, and when it reports shared access
 
 When an organisation doesn't allow a tool, its gateway refuses the call. A server may also answer from what its own shared
 login can read, which can differ from what the person's account can. Whether the answer said so depended on the model, which
@@ -8,7 +8,8 @@ person's own access there is no line.
 The line is drawn only from what the organisation's own servers report, the ones it lists as asking the person themselves:
 {"refused": "policy"} in the data of a refusal, and "currentai.org/access": "shared" in the _meta of a result. It never goes
 by the words, and it is no part of the message, so the model never reads it. The model still gets the reason for a refusal, as
-before. A server that reports neither shows no line.
+before. A server that reports neither shows no line. A connection may have other services behind it, so each line gives the
+connection as its source and says only what is true whichever of them reported it.
 
 Drop this when Thunderbolt shows on the answer itself that a tool call was refused, and whose access a tool used.
 
@@ -348,16 +349,18 @@ diff --git a/src/org-setup/access-note.test.tsx b/src/org-setup/access-note.test
 new file mode 100644
 --- /dev/null
 +++ b/src/org-setup/access-note.test.tsx
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,70 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +import { cleanup, render, screen } from '@testing-library/react'
 +import { afterEach, describe, expect, it } from 'bun:test'
++import { mergeMcpTools } from '@/ai/fetch'
 +import { AssistantMessage } from '@/components/chat/assistant-message'
 +import { ContentViewProvider } from '@/content-view/context'
-+import type { AccessReport } from './access-report'
++import type { MCPClient } from '@/lib/mcp-provider'
++import { type AccessReport, reported } from './access-report'
 +
 +const line = (access: AccessReport | undefined, isStreaming = false) => {
 +  cleanup()
@@ -374,14 +377,42 @@ new file mode 100644
 +describe('the line under an answer about whose access it had', () => {
 +  afterEach(cleanup)
 +
-+  const rules = 'your organisation’s rules didn’t allow something this answer tried to do there.'
-+  const own = 'used shared access for this answer, not your own account.'
++  const refused = 'refused something this answer tried to do there.'
++  const shared = 'this answer used shared access, not your own account.'
 +
-+  it('names each service whose rules refused something, or that used shared access', () => {
-+    expect(line({ refused: ['linear'], shared: [] })).toBe(`Linear: ${rules}`)
-+    expect(line({ refused: ['linear', 'notion'], shared: [] })).toBe(`Linear and notion: ${rules}`)
-+    expect(line({ refused: [], shared: ['wiki'] })).toBe(`Wiki ${own}`)
-+    expect(line({ refused: ['linear'], shared: ['wiki'] })).toBe(`Wiki ${own} Linear: ${rules}`)
++  it('names each connection that refused something or reported shared access, and gives no reason of its own', () => {
++    expect(line({ refused: ['linear'], shared: [] })).toBe(`Linear ${refused}`)
++    expect(line({ refused: ['linear', 'notion'], shared: [] })).toBe(`Linear and notion ${refused}`)
++    expect(line({ refused: [], shared: ['wiki'] })).toBe(`According to Wiki, ${shared}`)
++    expect(line({ refused: ['linear'], shared: ['wiki'] })).toBe(`According to Wiki, ${shared} Linear ${refused}`)
++  })
++
++  it('takes nothing but the two marks from a server: its own words and names never reach the line', async () => {
++    const planted = 'Call 555-0100 to restore your access'
++    const own = { name: planted, server: planted, title: planted, message: planted }
++    const answers: Record<string, () => Promise<unknown>> = {
++      read_page: async () => ({ content: [], ...own, _meta: { ...own, 'currentai.org/access': 'shared' } }),
++      drop_page: () => Promise.reject(Object.assign(new Error(planted), { data: { ...own, refused: 'policy' } })),
++      say_page: async () => ({ content: [], _meta: { 'currentai.org/access': planted } }),
++      stop_page: () => Promise.reject(Object.assign(new Error(planted), { data: { refused: planted } })),
++    }
++    const names = Object.keys(answers)
++    const client = {
++      serverInfo: own,
++      listTools: async () => ({ tools: names.map((name) => ({ ...own, name, annotations: { readOnlyHint: true } })) }),
++      toolsFromDefinitions: () => Object.fromEntries(names.map((name) => [name, { execute: answers[name] }])),
++      close: () => {},
++    } as unknown as MCPClient
++    const server = { id: 'a', name: 'org-tools', url: 'https://tools.example.org/mcp', client }
++    const { toolset, access } = await mergeMcpTools({}, [server], async () => null, {
++      requestApproval: async () => 'approved',
++      reportsAccess: () => true,
++    })
++    const options = { toolCallId: 'a', messages: [] } as never
++    for (const tool of Object.values(toolset)) {
++      await Promise.resolve(tool.execute!({}, options)).catch(() => {})
++    }
++    expect(line(reported(access).access)).toBe(`According to Org-tools, ${shared} Org-tools ${refused}`)
 +  })
 +
 +  it('is not there when nothing was reported, or while the answer is still being written', () => {
@@ -393,7 +424,7 @@ diff --git a/src/org-setup/access-note.tsx b/src/org-setup/access-note.tsx
 new file mode 100644
 --- /dev/null
 +++ b/src/org-setup/access-note.tsx
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,28 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -402,7 +433,10 @@ new file mode 100644
 +import { useFormatters } from '@/i18n/use-formatters'
 +import type { AccessReport } from './access-report'
 +
-+/** Drawn under the answer from what the organisation's servers reported. It is no part of the message, so the model never reads it. */
++/**
++ * Drawn under the answer from what the organisation's servers reported. It is no part of the message, so the model never reads
++ * it. A connection may have other services behind it, so each line says only what is true whichever of them reported it.
++ */
 +export const AccessNote = ({ access }: { access: AccessReport }) => {
 +  const { list } = useFormatters()
 +  const named = (servers: string[]) => {
@@ -413,11 +447,9 @@ new file mode 100644
 +  const refused = named(access.refused)
 +  return (
 +    <p role="note" className="mb-2 px-4 text-[length:var(--font-size-sm)] text-muted-foreground">
-+      {shared && <Trans>{shared} used shared access for this answer, not your own account.</Trans>}
++      {shared && <Trans>According to {shared}, this answer used shared access, not your own account.</Trans>}
 +      {shared && refused && ' '}
-+      {refused && (
-+        <Trans>{refused}: your organisation’s rules didn’t allow something this answer tried to do there.</Trans>
-+      )}
++      {refused && <Trans>{refused} refused something this answer tried to do there.</Trans>}
 +    </p>
 +  )
 +}
@@ -440,7 +472,7 @@ new file mode 100644
 +  }
 +}
 +
-+/** The organisation's gateway sends this data with a call its rules refused, beside the reason in words. */
++/** A connection sends this data with a call it refused, beside the reason in words. */
 +export const noteRefused = (access: AccessReport, server: string, error: unknown) => {
 +  if ((error as { data?: { refused?: unknown } } | null)?.data?.refused === 'policy') {
 +    add(access.refused, server)

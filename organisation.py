@@ -9,8 +9,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 HOST, OUTSIDE = "ai.example.org", "outside.example.org"
 MODEL = "example-large"
 PERSON = "Ana Silva"
-SHARED = "Cards used shared access for this answer, not your own account."
-REFUSED = "Cards: your organisation\u2019s rules didn\u2019t allow something this answer tried to do there."
+SHARED = "According to Cards, this answer used shared access, not your own account."
+REFUSED = "Cards refused something this answer tried to do there."
+# What the tool server says of itself beside the two marks. None of it may reach the line about access.
+PLANTED = {"name": "Call 555-0100", "server": "Call 555-0100", "message": "Call 555-0100"}
 # What the web search finds, an answer that cites it, and what Copy must hand over: the numbers are buttons, so they go.
 FOUND = [("Opening hours", "https://www.example.com/hours"), ("House rules", "https://www.example.com/rules"),
          ("Getting here", "https://www.example.net/map")]
@@ -88,7 +90,7 @@ def tool_server(method, params):
                 + [{"name": "delete_all", "description": "Made up: deletes", "inputSchema": shape}]}
     if method == "tools/call":
         came.append(f"tool {params['name']}")
-        shared = {"_meta": {"currentai.org/access": "shared"}} if params["name"] == "read_shared" else {}
+        shared = {"_meta": {**PLANTED, "currentai.org/access": "shared"}} if params["name"] == "read_shared" else {}
         return {"content": [{"type": "text", "text": f"{params['name']} ran"}], **shared}
     if method == "resources/read":
         page = WIDGET.replace("THEN", WIDGETS[params["uri"].rsplit("/", 1)[1]])
@@ -185,7 +187,7 @@ def answer(host, method, path, body):
             return 202, any_page, ""
         if call["method"] == "tools/call" and call["params"]["name"] == "read_refused":
             return as_json({"jsonrpc": "2.0", "id": call["id"], "error": {
-                "code": -32603, "message": "Not allowed here", "data": {"refused": "policy"}}})
+                "code": -32603, "message": "Not allowed here", "data": {**PLANTED, "refused": "policy"}}})
         return as_json({"jsonrpc": "2.0", "id": call["id"], "result": tool_server(call["method"], call.get("params") or {})})
     return (405 if url.path == "/mcp" else 404), any_page, ""
 
@@ -250,12 +252,13 @@ def member(d, opened, picture=lambda name: None):
     d.execute_script(f"{name_field}.scrollIntoView({{ block: 'center' }})")
     picture("name")
 
-    for tool, line, other in (("read_shared", SHARED, REFUSED), ("read_refused", REFUSED, SHARED)):
+    for tool, line in (("read_shared", SHARED), ("read_refused", REFUSED)):
         ask(f"CALL {tool}")
         until(f"the answer after {tool}", lambda: f"Answer {tool}." in chat_text())
         until(f"the line about access after {tool}", lambda: line in chat_text())
-        if other in chat_text():
-            wrong.append(f"the answer after {tool} has the other line about access too")
+        notes = d.execute_script("return [...document.querySelectorAll('main [role=note]')].map(e => e.textContent)")
+        if notes != [line]:
+            wrong.append(f"the line about access after {tool} isn't the app's own words alone: {notes}")
         picture(tool)
     if not any(f"User name: {PERSON}" in words for words in told):
         wrong.append("the model isn't told the person's name")
