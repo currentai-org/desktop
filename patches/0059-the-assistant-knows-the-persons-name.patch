@@ -6,15 +6,16 @@ step, so the assistant didn't know who "me" is in the notes it was given. Saving
 
 The app now takes the name from the sign-in to the organisation's tools, once, and only if none was ever set. It takes the
 display name, never an email address, a user name or an id. A name the person typed or cleared stays as it is. Settings
-stores a cleared name as if it was never set, so the app remembers that it had one. A name somebody cleared before this
-version can't be told from one never set, and is filled in once.
+stores a cleared name as if it was never set, so the app remembers whose name it had, by the person's id in that sign-in.
+Signing in again changes nothing for the same person. For somebody else the name is replaced, or taken out when their
+sign-in has none. A name somebody cleared before this version can't be told from one never set, and is filled in once.
 
 The name then goes to the model with every chat. It is under Settings, Preferences, where the person can change or clear it.
 
 Drop this when Thunderbolt takes the name from an organisation's sign-in.
 
 diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
-index 1d26b5f..80e5b9c 100644
+index 1d26b5f..d44cb3e 100644
 --- a/src/org-setup/org-setup.test.ts
 +++ b/src/org-setup/org-setup.test.ts
 @@ -5,12 +5,13 @@
@@ -32,7 +33,7 @@ index 1d26b5f..80e5b9c 100644
  
  const signal = new AbortController().signal
  const org = { schemaVersion: 1, name: 'Example', model: 'example-large', company: 'Example Models' }
-@@ -188,4 +189,80 @@ describe('organisation setup', () => {
+@@ -188,4 +189,113 @@ describe('organisation setup', () => {
      await refresh()
      expect(await memory()).toBe(true)
    })
@@ -79,6 +80,39 @@ index 1d26b5f..80e5b9c 100644
 +      expect(await name()).toBeNull()
 +    })
 +
++    it('stays cleared, or as typed, when the same person signs in again', async () => {
++      for (const own of [null, 'Ana R.']) {
++        await resetTestDatabase()
++        localStorage.clear()
++        await join()
++        await signIn(ana)
++        await updateSettings(getDb(), { preferred_name: own })
++        await join()
++        await signIn(ana)
++        expect(await name()).toBe(own)
++      }
++    })
++
++    it('is never the last person’s for somebody else who sets the app up', async () => {
++      const ben = { ...ana, name: 'Ben Okafor', preferred_username: 'ben', sub: '7a1d' }
++      for (const [before, claims, after] of [
++        [undefined, ben, 'Ben Okafor'],
++        ['Ana R.', ben, 'Ben Okafor'],
++        [undefined, { ...ben, name: undefined }, null],
++      ] as const) {
++        await resetTestDatabase()
++        localStorage.clear()
++        await join()
++        if (before) {
++          await updateSettings(getDb(), { preferred_name: before })
++        }
++        await signIn(ana)
++        await join()
++        await signIn(claims)
++        expect(await name()).toBe(after)
++      }
++    })
++
 +    it('leaves a typed or skipped name alone, also when it is cleared later', async () => {
 +      for (const own of ['Ana R.', '']) {
 +        await resetTestDatabase()
@@ -114,7 +148,7 @@ index 1d26b5f..80e5b9c 100644
 +  })
  })
 diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
-index 74ff92c..dda4c49 100644
+index 74ff92c..3c7bd24 100644
 --- a/src/org-setup/org-setup.ts
 +++ b/src/org-setup/org-setup.ts
 @@ -4,13 +4,14 @@
@@ -146,54 +180,62 @@ index 74ff92c..dda4c49 100644
 +  settings: Members['settings']
 +  servers?: Members['mcpServers']
 +  readsPictures?: boolean
-+  /** The app has had a name for this person. An empty one is then their choice, which Settings stores as if never set. */
-+  named?: boolean
++  /** Whose name the app has had, by their sign-in. An empty one is then their choice, which Settings stores as if never set. */
++  namedFor?: string
 +} & Pick<Members, 'registration'>
  
  /** The organisation this app was set up for, and the settings it last asked for. */
  export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
-@@ -195,6 +199,40 @@ export const useOrgLookup = (address: string, fetchFn: FetchFn = fetch) => {
+@@ -195,6 +199,48 @@ export const useOrgLookup = (address: string, fetchFn: FetchFn = fetch) => {
    }
  }
  
-+/** The name in the sign-in to the organisation's tools. Never an email address or a user name, which some sign-ins put there. */
-+const signedInName = async (db: AnyDrizzleDatabase, { mcpServers, signInTo }: Members): Promise<string | null> => {
++/** Who signed in to the organisation's tools. The name is never an email address or a user name, which some sign-ins put there. */
++const signedIn = async (
++  db: AnyDrizzleDatabase,
++  { mcpServers, signInTo }: Members,
++): Promise<{ person: string; name: string | null } | null> => {
 +  const server = mcpServers.find(({ name }) => name === signInTo)
 +  const credentials = server && (await getMcpServerCredentialsFor(db, serverIdPrefix + server.name, server.url))
 +  if (credentials?.type !== 'oauth') {
 +    return null
 +  }
 +  try {
-+    const { name, preferred_username: userName, sub } = decodeJwt(credentials.access_token)
++    const { name, preferred_username: userName, iss, sub } = decodeJwt(credentials.access_token)
++    if (!sub) {
++      return null
++    }
 +    const written = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : ''
-+    return written && written.length <= 100 && !written.includes('@') && written !== userName && written !== sub
-+      ? written
-+      : null
++    const isName = written && written.length <= 100 && !written.includes('@') && written !== userName && written !== sub
++    return { person: `${iss} ${sub}`, name: isName ? written : null }
 +  } catch {
 +    return null // a token only its server can read
 +  }
 +}
 +
-+/** Tell the assistant who it works for, once: a name the person typed or cleared stays as it is. */
++/**
++ * Tell the assistant who it works for, once for each person: a name they typed or cleared stays as it is, also when they sign
++ * in again. Somebody else who signs in on the same app never keeps the name of the one before.
++ */
 +const fillName = async (db: AnyDrizzleDatabase, members: Members, signal: AbortSignal) => {
 +  const joined = getJoined()
-+  if (!joined || joined.named) {
++  const now = joined && (await signedIn(db, members))
++  if (!now || joined.namedFor === now.person) {
 +    return
 +  }
 +  const { preferredName } = await getSettings(db, { preferred_name: String })
-+  const name = preferredName === null ? await signedInName(db, members) : null
-+  if (name) {
-+    await updateSettings(db, { preferred_name: name }, { signal })
++  if (joined.namedFor || preferredName === null) {
++    await updateSettings(db, { preferred_name: now.name }, { signal })
 +  }
-+  if (name || preferredName !== null) {
-+    setJoined({ ...joined, named: true })
++  if (joined.namedFor || preferredName !== null || now.name) {
++    setJoined({ ...joined, namedFor: now.person })
 +  }
 +}
 +
  /** Make the app match what the organisation gives its members. When it can't be read, everything stays as it was. */
  export const refreshOrg = async (
    db: AnyDrizzleDatabase,
-@@ -251,6 +289,7 @@ export const refreshOrg = async (
+@@ -251,6 +297,7 @@ export const refreshOrg = async (
      readsPictures: members.readsPictures,
      registration: members.registration,
    })
@@ -201,7 +243,14 @@ index 74ff92c..dda4c49 100644
    return members
  }
  
-@@ -291,16 +330,18 @@ export const signInToModels = async (db: AnyDrizzleDatabase, org: Org, signal: A
+@@ -285,22 +332,24 @@ export const signInToModels = async (db: AnyDrizzleDatabase, org: Org, signal: A
+   // The organisation vouches for tool support. Upstream tests it once here and turns tools off for good if that fails.
+   const [selected] = await addProviderModels(db, connectionId, [{ id: org.model, supports_tools: true }], { signal })
+   await updateSettings(db, { selected_model: selected }, { signal })
+-  setJoined({ ...org, settings: {} })
++  setJoined({ ...org, settings: {}, namedFor: getJoined()?.namedFor })
+ }
+ 
  /** Sign in to the organisation's own tools, on the sign-in the browser already has. */
  export const signInToTools = async (
    db: AnyDrizzleDatabase,
@@ -222,7 +271,7 @@ index 74ff92c..dda4c49 100644
      db,
      serverId,
      serverUrl: server.url,
-@@ -308,5 +349,6 @@ export const signInToTools = async (
+@@ -308,5 +357,6 @@ export const signInToTools = async (
      signal,
      saveCredentials: (credentials) => saveMcpAuthorizationCredentials(db, serverId, server.url, credentials, signal),
    })

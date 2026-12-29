@@ -10,7 +10,7 @@ HOST, OUTSIDE = "ai.example.org", "outside.example.org"
 MODEL = "example-large"
 PERSON = "Ana Silva"
 SHARED = "Cards used shared access for this answer, not your own account."
-REFUSED = "Cards: your organisation\u2019s rules don\u2019t allow something this answer tried to do there."
+REFUSED = "Cards: your organisation\u2019s rules didn\u2019t allow something this answer tried to do there."
 # What the web search finds, an answer that cites it, and what Copy must hand over: the numbers are buttons, so they go.
 FOUND = [("Opening hours", "https://www.example.com/hours"), ("House rules", "https://www.example.com/rules"),
          ("Getting here", "https://www.example.net/map")]
@@ -18,7 +18,8 @@ CITING = "The shelter opens at nine [1]. Dogs stay on a lead, and the bus stops 
 COPIED = "The shelter opens at nine . Dogs stay on a lead, and the bus stops outside .\n\n" + "\n".join(f"{t}: {u}" for t, u in FOUND)
 came = []  # what reached the outside address, and which tools ran
 told = []  # the instructions the model was given
-MEMBERS = {"schemaVersion": 1, "signInTo": "cards", "mcpServers": [{"name": "cards", "url": f"https://{HOST}/mcp"}]}
+MEMBERS = {"schemaVersion": 1, "signInTo": "cards", "mcpServers": [
+    {"name": "cards", "url": f"https://{HOST}/mcp", "asksItself": True}]}
 # The sign-in to the tool server. Its token says who the person is.
 SIGN_IN = {
     "/.well-known/oauth-protected-resource/mcp": {"resource": f"https://{HOST}/mcp", "authorization_servers": [f"https://{HOST}"]},
