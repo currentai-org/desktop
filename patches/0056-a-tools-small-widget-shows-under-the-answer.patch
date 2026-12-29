@@ -14,7 +14,7 @@ the person first; after a no, that widget asks no more. Everything else is refus
 Drop this when Thunderbolt shows MCP Apps widgets itself.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
-index a1b3b55..372bdb7 100644
+index b22661f..f6e35a8 100644
 --- a/src/ai/fetch.test.ts
 +++ b/src/ai/fetch.test.ts
 @@ -450,6 +450,26 @@ describe('mergeMcpTools', () => {
@@ -45,7 +45,7 @@ index a1b3b55..372bdb7 100644
  
    it('prefixes each tool with its sanitized server name', async () => {
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
-index 4ad0a54..b5ceb61 100644
+index 045ecb1..db84a5c 100644
 --- a/src/ai/fetch.ts
 +++ b/src/ai/fetch.ts
 @@ -298,6 +298,8 @@ export const mergeMcpTools = async (
@@ -86,7 +86,7 @@ index 4ad0a54..b5ceb61 100644
          const { abortSignal: signal } = options
          const send = () => {
 diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
-index 7afbcc4..545c7cf 100644
+index 811a7bb..15e5ea9 100644
 --- a/src/components/chat/assistant-message.tsx
 +++ b/src/components/chat/assistant-message.tsx
 @@ -15,6 +15,7 @@ import {
@@ -97,7 +97,7 @@ index 7afbcc4..545c7cf 100644
  import type { HaystackReferenceMeta, ThunderboltUIMessage, UIMessageMetadata } from '@/types'
  import type { SourceMetadata } from '@/types/source'
  import type { TextUIPart } from 'ai'
-@@ -245,6 +246,7 @@ export const AssistantMessage = memo(
+@@ -246,6 +247,7 @@ export const AssistantMessage = memo(
      const attachments = useMemo(() => getAttachments(message), [message])
      const notChecked = useMemo(() => Boolean(copyText) && unsearched(message.parts), [copyText, message.parts])
  
@@ -105,24 +105,24 @@ index 7afbcc4..545c7cf 100644
      const hasWidgets = useMemo(
        () =>
          message.parts.some(
-@@ -267,6 +269,7 @@ export const AssistantMessage = memo(
-     const spaceBeforeActions =
+@@ -270,6 +272,7 @@ export const AssistantMessage = memo(
        Boolean(notChecked) ||
+       Boolean(outOfReach) ||
        hasWidgets ||
 +      widgets.length > 0 ||
        lastPartType === 'reasoning_group' ||
        lastPartType === 'data-acp-compaction' ||
        lastPartType === 'created_files'
-@@ -283,6 +286,7 @@ export const AssistantMessage = memo(
+@@ -286,6 +289,7 @@ export const AssistantMessage = memo(
          {attachments.length > 0 && <AssistantAttachments attachments={attachments} />}
          {(groupedParts.length > 0 || !activity) && partElements}
          {activity}
 +        {!isStreaming && widgets.map((widget) => <ToolWidget key={widget.id} widget={widget} />)}
          {!isStreaming && notChecked && <UnsearchedNote />}
+         {!isStreaming && outOfReach && <OutOfReachNote services={outOfReach} />}
          {!isStreaming && (copyText || lastAssistantAction) && (
-           <div
 diff --git a/src/lib/mcp-provider.tsx b/src/lib/mcp-provider.tsx
-index e7efc0f..29e9a43 100644
+index c77fa65..de42bc2 100644
 --- a/src/lib/mcp-provider.tsx
 +++ b/src/lib/mcp-provider.tsx
 @@ -22,6 +22,7 @@ type MCPClient = {

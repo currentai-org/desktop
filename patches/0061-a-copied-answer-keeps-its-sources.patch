@@ -51,19 +51,19 @@ index 15fe8c9..980ae87 100644
    it('shows the files an imported reply carries, beside its text', () => {
      const message: ThunderboltUIMessage = {
 diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
-index 7afbcc4..102f75e 100644
+index 8d76620..8e38dd4 100644
 --- a/src/components/chat/assistant-message.tsx
 +++ b/src/components/chat/assistant-message.tsx
-@@ -26,7 +26,7 @@ import { CopyMessageButton } from './copy-message-button'
+@@ -28,7 +28,7 @@ import { CopyMessageButton } from './copy-message-button'
  import { CreatedFileVersionGroup } from './created-file-version-group'
  import { ReasoningGroup } from './reasoning-group'
  import { SyntheticLoadingPart } from './synthetic-loading-part'
 -import { TextPart } from './text-part'
 +import { citedPages, TextPart } from './text-part'
  import { unsearched, UnsearchedNote } from './unsearched-note'
+ import { OutOfReachNote } from '@/org-setup/out-of-reach'
  
- type AssistantMessageProps = {
-@@ -241,7 +241,10 @@ export const AssistantMessage = memo(
+@@ -244,7 +244,10 @@ export const AssistantMessage = memo(
        ],
      )
  

@@ -329,18 +329,18 @@ diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/ass
  import { ArtifactMessagePart } from './artifact-message-part'
  import { AssistantAttachments } from './assistant-attachments'
  import { collectMessageAsks } from '@/widgets/ask/message-asks'
-@@ -268,6 +269,7 @@ export const AssistantMessage = memo(
-     const lastPartType = groupedParts.at(-1)?.type
+@@ -271,6 +272,7 @@ export const AssistantMessage = memo(
      const spaceBeforeActions =
        Boolean(notChecked) ||
+       Boolean(outOfReach) ||
 +      Boolean(metadata?.access) ||
        hasWidgets ||
        widgets.length > 0 ||
        lastPartType === 'reasoning_group' ||
-@@ -288,6 +290,7 @@ export const AssistantMessage = memo(
-         {activity}
+@@ -292,6 +294,7 @@ export const AssistantMessage = memo(
          {!isStreaming && widgets.map((widget) => <ToolWidget key={widget.id} widget={widget} />)}
          {!isStreaming && notChecked && <UnsearchedNote />}
+         {!isStreaming && outOfReach && <OutOfReachNote services={outOfReach} />}
 +        {!isStreaming && metadata?.access && <AccessNote access={metadata.access} />}
          {!isStreaming && (copyText || lastAssistantAction) && (
            <div
