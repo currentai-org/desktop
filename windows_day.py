@@ -183,7 +183,7 @@ def first_answer():
 def connect():
     ask("CALL read_rota")
     send()
-    reads("You haven't signed in to rota yet")
+    reads("You haven't signed in to Rota yet")
     picture("connect-offer")
     click(button("Sign in", page.get_by_role("status")))
     said = say_yes("connect")
@@ -192,12 +192,12 @@ def connect():
 
 
 def allow_once():
-    for press, words in (("Deny", None), ("Approve", "Answer change_rota. The tool said: change_rota ran")):
+    for press, words in (("Deny", None), ("Allow once", "Answer change_rota. The tool said: change_rota ran")):
         ask("CALL change_rota")
         send()
-        prompt = page.get_by_role("dialog").filter(has=button("Approve"))
+        prompt = page.get_by_role("dialog").filter(has=button("Allow once"))
         until("the question before a change", lambda: prompt.count())
-        picture(f"approve-{press}")
+        picture(f"approve-{press.split()[0]}")
         click(button(press, prompt))
         if words:
             reads(words)

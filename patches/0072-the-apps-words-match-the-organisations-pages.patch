@@ -1,0 +1,111 @@
+The app's words match the organisation's own pages
+
+The app asked "Approve" where the organisation's approval page, for the same kind of question, says "Allow once". Where the yes
+counts for one call only, the app's button now says "Allow once" too. Where "Always approve this action" stands below it, it
+stays "Approve". What a press does is the same as before.
+
+A service's name came from the organisation's list as it is written there: "You haven't signed in to notion yet". One word in
+small letters now gets a capital, as on the approval page. Any other name stays as it is.
+
+Drop this when Thunderbolt has a name to show for a server, and the organisation's page and the app take their button's words from
+one place.
+
+diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
+index acc85b2..358de66 100644
+--- a/src/mini-apps/mini-app-approval-prompt.test.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
+@@ -52,11 +52,14 @@ describe('MiniAppApprovalPrompt decisions', () => {
+     expect(decisions).toEqual(['denied'])
+   })
+ 
+-  it('offers no Always approve when the caller rules it out', () => {
+-    renderPrompt({ ...pending(), canAlwaysApprove: false })
++  it('offers Allow once, and no Always approve, when the caller rules that out', () => {
++    const decisions: MiniAppApprovalChoice[] = []
++    renderPrompt({ ...pending(), canAlwaysApprove: false }, (choice) => decisions.push(choice))
+ 
+     expect(screen.queryByRole('button', { name: 'Always approve this action' })).toBeNull()
+-    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy()
++    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
++    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }))
++    expect(decisions).toEqual(['approved'])
+   })
+ 
+   it('approves for good when Always approve is pressed', () => {
+diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
+index bd84e4b..a2a8439 100644
+--- a/src/mini-apps/mini-app-approval-prompt.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.tsx
+@@ -168,7 +168,7 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+             <Trans>Deny</Trans>
+           </Button>
+           <Button size="sm" onClick={() => onDecide('approved')}>
+-            <Trans>Approve</Trans>
++            {pending.canAlwaysApprove === false ? <Trans>Allow once</Trans> : <Trans>Approve</Trans>}
+           </Button>
+         </div>
+       </div>
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index 7d12899..b507bba 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -207,12 +207,12 @@ describe('a first sign-in to a service of the organisation', () => {
+   })
+ 
+   it.each([
+-    ['notion', "What is on Notion's holiday page?"],
+-    ['google-drive', 'Find the rota in Drive.'],
+-  ])('is offered when a question names it, and one press signs in and asks again: %s', async (name, question) => {
++    ['notion', 'Notion', "What is on Notion's holiday page?"],
++    ['google-drive', 'google-drive', 'Find the rota in Drive.'],
++  ])('is offered when a question names it, and one press signs in and asks again: %s', async (name, as, question) => {
+     join(name)
+     const { regenerate, start } = await show(question, { [name]: [unasked(), client] })
+-    expect(screen.getByRole('status').textContent).toContain(`You haven't signed in to ${name} yet.`)
++    expect(screen.getByRole('status').textContent).toContain(`You haven't signed in to ${as} yet.`)
+     await press('Sign in')
+     expect(start).toHaveBeenCalledTimes(1)
+     expect(regenerate).toHaveBeenCalledTimes(1)
+@@ -228,7 +228,7 @@ describe('a first sign-in to a service of the organisation', () => {
+     await show('Look in Notion again.', { notion: [unasked()] })
+     expect(screen.queryByRole('status')).toBeNull()
+     await show('And in Linear?', { linear: [unasked()] })
+-    expect(screen.getByRole('status').textContent).toContain('linear')
++    expect(screen.getByRole('status').textContent).toContain('Linear')
+   })
+ 
+   it.each([
+@@ -253,7 +253,7 @@ describe('a first sign-in to a service of the organisation', () => {
+       {},
+       files.url,
+     )
+-    expect(screen.getByRole('status').textContent).toContain("You haven't signed in to files yet.")
++    expect(screen.getByRole('status').textContent).toContain("You haven't signed in to Files yet.")
+     await press('Sign in')
+     expect(start.mock.calls as unknown[][]).toEqual([[expect.objectContaining({ serverId: id, serverUrl: tools.url })]])
+     expect(mcp().servers.map(({ isConnected }) => isConnected)).toEqual([true, true])
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index f1fe031..b30c612 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -60,6 +60,9 @@ type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
+ const lookEveryMs = 3000
+ const lookForMs = 30 * 60_000
+ 
++/** A server's name as the person reads it, as on the organisation's approval page: one word in small letters gets a capital. */
++const shownName = (name: string) => name.replace(/^[a-z](?=[a-z]*$)/, (first) => first.toUpperCase())
++
+ const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
+ 
+ const textOf = (message: ThunderboltUIMessage | undefined) =>
+@@ -131,8 +134,8 @@ export const ServerSignIn = ({
+     ({ enabled, error, name, url }) =>
+       enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
+   )
+-  const endedName = ended?.name
+-  const unusedName = unused?.name
++  const endedName = ended && shownName(ended.name)
++  const unusedName = unused && shownName(unused.name)
+   const missing = useMissingSignIn()
+   const mayRepeat = mayHaveChanged(messages.at(-1))
+   const askAgain = () => {
