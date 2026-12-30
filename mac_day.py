@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 APP = "org.currentai.desktop"
-SITE = "https://ai.example.org/.well-known/ai-organisation"
+SITE = "https://ai.example.test/.well-known/ai-organisation"
 shots = Path("shots")
 shots.mkdir(exist_ok=True)
 
@@ -73,7 +73,7 @@ def press_in_safari(name, words, back=False):
 def sign_in():
     x, y = find("organisation's address")
     screen("click", x, y + 33)  # the field is under its label
-    screen("type", "ana.silva@example.org")
+    screen("type", "ana.silva@example.test")
     find("Example Shelter")
     lines("address")
     screen("click", *find("Sign in", whole=True))
@@ -97,7 +97,7 @@ def allow_on_a_page():
     """The organisation's own server asks on a page of its own: Allow once."""
     ask("CALL swap_shift")
     find("Swap two shifts?")
-    find("Asked by cards on ai.example.org")
+    find("Asked by cards on ai.example.test")
     lines("allow-offer")
     screen("click", *find("Open", whole=True))
     said = press_in_safari("allow", "Allow once", back=True)

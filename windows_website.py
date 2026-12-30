@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import organisation
 
-ROTA = "rota.example.org"  # a second service, with a sign-in of its own, whose one change the person must approve
-NAMES = ["example.org", organisation.HOST, organisation.OUTSIDE, ROTA]
+ROTA = "rota.example.test"  # a second service, with a sign-in of its own, whose one change the person must approve
+NAMES = ["example.test", organisation.HOST, organisation.OUTSIDE, ROTA]
 ABOUT = "/.well-known/ai-organisation"
 ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": organisation.MODEL, "company": "Example Models"}
 organisation.MEMBERS["mcpServers"].append({"name": "rota", "url": f"https://{ROTA}/mcp"})
@@ -97,7 +97,7 @@ def answer(host, method, path, body, headers):
     if method == "OPTIONS":
         return 204, {**OPEN, "Access-Control-Allow-Methods": "*"}, ""
     if at == ABOUT:
-        if host == "example.org":
+        if host == "example.test":
             return 301, {"Location": f"https://{organisation.HOST}{ABOUT}"}, ""
         return 200, {"Content-Type": "application/json", **OPEN}, json.dumps(ORGANISATION)
     if at.endswith("/authorize"):
@@ -173,13 +173,13 @@ def serve():
     Path("asked.log").write_text("")
     Path("tls.cnf").write_text(
         "[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
-        "[site]\nsubjectAltName=DNS:example.org,DNS:*.example.org\nextendedKeyUsage=serverAuth\n")
+        "[site]\nsubjectAltName=DNS:example.test,DNS:*.example.test\nextendedKeyUsage=serverAuth\n")
     mac = sys.platform == "darwin"
     ossl = "/usr/bin/openssl" if mac else r"C:\Program Files\Git\usr\bin\openssl.exe"
     for command in (
         [ossl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=The app's check", "-config", "tls.cnf",
          "-extensions", "ca", "-keyout", "ca.key", "-out", "ca.crt"],
-        [ossl, "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=example.org", "-config", "tls.cnf", "-keyout", "site.key", "-out", "site.csr"],
+        [ossl, "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=example.test", "-config", "tls.cnf", "-keyout", "site.key", "-out", "site.csr"],
         [ossl, "x509", "-req", "-in", "site.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2",
          "-extfile", "tls.cnf", "-extensions", "site", "-out", "site.crt"],
         ["security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", "ca.crt"] if mac

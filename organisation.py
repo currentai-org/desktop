@@ -1,12 +1,12 @@
 """A made-up organisation for check.py: its sign-in, a model that calls the tool it is told to, and a tool server whose
-tools bring a small page (a widget). outside.example.org only notes who comes."""
+tools bring a small page (a widget). outside.example.test only notes who comes."""
 import base64
 import json
 import re
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-HOST, OUTSIDE = "ai.example.org", "outside.example.org"
+HOST, OUTSIDE = "ai.example.test", "outside.example.test"
 MODEL = "example-large"
 PERSON = "Ana Silva"
 SHARED = "According to Cards, this answer used shared access, not your own account."
