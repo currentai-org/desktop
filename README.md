@@ -67,10 +67,13 @@ Take the newest release marked **Latest** from [Releases](../../releases).
 
 - **Mac with an Apple chip (M1 or later), a trial:** `currentai-desktop.dmg`. It doesn't run on an Intel Mac. No Apple certificate
   signs it, so macOS can't say who made it. Go on only if the file came from this repository's Releases:
-  1. Open the file and drag Potluck Desktop to Applications. Open it there. macOS says that it can't check the app: close that message.
+  1. Open the file and drag Potluck Desktop to Applications. Open it there. macOS says: "'Potluck Desktop' Not Opened. Apple could
+     not verify 'Potluck Desktop' is free of malware that may harm your Mac or compromise your privacy." Press **Done**, never
+     **Move to Trash**.
   2. Open **System Settings**, then **Privacy & Security**. Near the bottom, beside Potluck Desktop, press **Open Anyway**. The
-     button is there only after you tried to open the app.
-  3. Confirm with the password of an administrator of the Mac. On a Mac that your organisation manages, this may be switched off.
+     button is there for about an hour after you tried to open the app. If it is gone, open the app again first.
+  3. macOS asks once more. Confirm, with the password of an administrator of the Mac. On a Mac that your organisation manages, this
+     may be switched off.
 
   It doesn't update itself: take the new file from Releases and replace the app in Applications. macOS may ask again. Its own
   check for a new version, under Settings, says that it failed.
