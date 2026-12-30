@@ -259,7 +259,7 @@ jobs:
       - if: matrix.system == 'windows'
         shell: bash
         run: |
-          python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1
+          python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1 pillow==12.0.0
           v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
       - if: matrix.system == 'macos'
         run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
@@ -270,6 +270,7 @@ jobs:
           path: |
             first-screen.png
             screen.png
+            shots
 
   publish:
     needs: [find, build, check, check-unsigned]
