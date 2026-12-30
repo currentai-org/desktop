@@ -46,9 +46,10 @@ def own_tools(body):
         return as_json({"result": tools})
     if call["method"] == "tools/call" and call["params"]["name"] == "swap_shift":
         if "allow" in done:
+            done.remove("allow")  # an allow covers one run
             return as_json({"result": {"content": [{"type": "text", "text": "swap_shift ran"}]}})
         return as_json({"error": {"code": -32042, "message": "Allow this first", "data": {"elicitations": [
-            {"mode": "url", "elicitationId": "made-up", "url": f"https://{organisation.HOST}/allow", "message": "Swap two shifts?"}]}}})
+            {"mode": "url", "elicitationId": "made-up", "url": f"https://{organisation.HOST}/approvals/made-up", "message": "Swap two shifts?"}]}}})
 
 
 def rota(method, path, body, headers):
@@ -99,7 +100,7 @@ def answer(host, method, path, body, headers):
     if at.startswith("/pressed/"):
         done.add(at.rsplit("/", 1)[1])
         return 200, OPEN, ""
-    if at == "/allow":
+    if at == "/approvals/made-up":
         return 200, {"Content-Type": "text/html; charset=utf-8"}, press_page("allow", "Allow once")
     if at == "/api/v1/mcp-connections/sign-in":
         return 200, {"Content-Type": "text/html; charset=utf-8"}, press_page("link", "Yes, it is me")

@@ -1,0 +1,447 @@
+The app comes forward after "Allow once"
+
+When one of the organisation's servers holds a tool call until the person allows it on a page, the browser stayed in front
+after they had, and the answer went on only once they came back to the app (0011). No page can tell the app, and none should
+be able to bring it forward, so the app asks the server: while the organisation's own approval page is open, it sends the
+held call again every five seconds, for two minutes. The server answers a call that still waits with the same page and runs
+nothing. Once the call has run, the app comes to the front, or on GNOME with Wayland says that it is ready. After Deny, after
+a tool that failed, after Cancel and in a chat that was left it stays where it is.
+Only one such call is ever under way. When the person comes back or presses Cancel meanwhile, its result is taken and nothing
+is sent a second time; when its answer is lost, it is never sent again, since it may have run. After the two minutes the app
+waits for the person, as before.
+
+Drop this together with 0011, or when the server can tell the app of the answer itself.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index e2f5ec5..2443938 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -497,6 +497,29 @@ describe('mergeMcpTools', () => {
+       expect(await held(false)).toEqual([waiting, 1, 0])
+     })
+ 
++    it.each([
++      ['its approval page', 'https://notes.example.com/approvals/1', true],
++      ['another page there', 'https://notes.example.com/account', false],
++      ['such a page elsewhere', 'https://notes.example.com.other.example/approvals/1', false],
++    ])('lets a held call be sent again by itself only while the page is on the server: %s', async (_, url, may) => {
++      const execute = mock(async () => {
++        throw Object.assign(new Error('wait'), { data: { elicitations: [{ mode: 'url', url }] } })
++      })
++      const client = {
++        listTools: async () => ({ tools: [{ name: 'read_page', annotations: { readOnlyHint: true } }] }),
++        toolsFromDefinitions: () => ({ read_page: { execute } }),
++        close: () => {},
++      } as unknown as MCPClient
++      const requestApproval = mock(async (..._asked: unknown[]) => 'denied' as const)
++      const { toolset } = await mergeMcpTools({}, [{ ...named('notes', async () => ({})), client }], async () => null, {
++        requestApproval,
++        canSendToPage: () => true,
++      })
++      await toolset.notes_read_page.execute!({}, options)
++      const { page } = requestApproval.mock.calls[0][3] as { page: { again?: unknown } }
++      expect(typeof page.again === 'function').toBe(may)
++    })
++
+     it("notes a tool's widget only for a server the organisation lists, and only one the server brings itself", async () => {
+       const widgetOf = async (resourceUri: string, isListed: boolean) => {
+         const client = {
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index a7375ab..a7e0434 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -425,6 +425,7 @@ export const mergeMcpTools = async (
+                 visit,
+                 Date.now,
+                 canVisit ? signIns : undefined,
++                (page) => canVisit && page.startsWith(`${new URL(server.url).origin}/approvals/`),
+               )
+             : outcome
+         return answer === 'denied' || answer === 'expired' || answer === 'unavailable' ? refused(answer) : answer
+diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
+index a42429a..f0bd627 100644
+--- a/src/chats/chat-store.ts
++++ b/src/chats/chat-store.ts
+@@ -33,6 +33,9 @@ export type PendingPermission = {
+   resolve: (response: RequestPermissionResponse) => void
+ }
+ 
++/** Sends a held call again: whether it worked, or undefined while it still waits for the person. */
++export type SendAgain = () => Promise<boolean | undefined>
++
+ /**
+  * A Mini App write-tool call waiting on the user, and the promise it blocks.
+  *
+@@ -67,7 +70,7 @@ export type PendingMiniAppApproval = {
+   /** Set only by the assistant's own memory and skill tools: the prompt says what approving does, not where data goes. */
+   sendsNothing?: boolean
+   /** The page the person has to visit before the call can run, what the server says about it, and whether they opened it. */
+-  page?: { url: string; message?: string; opened: boolean }
++  page?: { url: string; message?: string; opened: boolean; again?: SendAgain }
+   /** Resolves the blocked `execute`. Safe to call more than once. */
+   decide: (decision: MiniAppApprovalOutcome | MiniAppApprovalChoice) => void
+ }
+diff --git a/src/org-setup/call-once-visited.test.ts b/src/org-setup/call-once-visited.test.ts
+index da41bc0..b7d4d35 100644
+--- a/src/org-setup/call-once-visited.test.ts
++++ b/src/org-setup/call-once-visited.test.ts
+@@ -4,6 +4,7 @@
+ 
+ import { describe, expect, it, mock } from 'bun:test'
+ import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++import type { SendAgain } from '@/chats/chat-store'
+ import { callOnceVisited, type SignInsUnderWay } from './call-once-visited'
+ 
+ const pageFirst = (url: string, code = -32042) =>
+@@ -136,6 +137,96 @@ describe('a tool call that needs the person on a page first', () => {
+     expect(ask.mock.calls.map(([{ timeoutMs }]) => timeoutMs)).toEqual([600_000, 200_000, 0])
+   })
+ 
++  describe('while a page that allows calls is open', () => {
++    const page = 'https://a.example/approvals/1'
++    const waiting = () => pageFirst(page, -32603)
++    /** The prompt, held open: what the call is sent again with, and how the person ends it. */
++    const held = (call: () => Promise<unknown>, now = () => 0, allows = (url: string) => url === page) => {
++      const asked: { again?: SendAgain; decide: (outcome: MiniAppApprovalOutcome) => void }[] = []
++      const ask = ({ again }: { again?: SendAgain }) =>
++        new Promise<MiniAppApprovalOutcome>((decide) => asked.push({ again, decide }))
++      const result = callOnceVisited(call, ask, now, undefined, allows)
++      return { asked, result }
++    }
++
++    it('tells the prompt nothing while the call waits, then that it worked, and sends it no more', async () => {
++      const call = serverGiving(waiting(), waiting(), 'written', 'written twice')
++      const { asked, result } = held(call)
++      await Bun.sleep(0)
++      expect(await asked[0].again!()).toBeUndefined()
++      expect(await asked[0].again!()).toBe(true)
++      asked[0].decide('approved')
++      expect(await result).toBe('written')
++      expect(call).toHaveBeenCalledTimes(3)
++    })
++
++    it.each([
++      ['Deny on the page', new Error('The person said no.')],
++      ['a tool that failed', { isError: true }],
++      ['a lost connection', new TypeError('connection lost')],
++      ['no answer in time', new DOMException('timed out', 'TimeoutError')],
++    ])('says that it did not work after %s, and never sends it again', async (_, end) => {
++      const call = serverGiving(waiting(), end, 'written twice')
++      const { asked, result } = held(call)
++      await Bun.sleep(0)
++      expect(await asked[0].again!()).toBe(false)
++      expect(await asked[0].again!()).toBe(false)
++      asked[0].decide('approved')
++      expect(await result.catch((error) => error)).toBe(end)
++      expect(call).toHaveBeenCalledTimes(2)
++    })
++
++    it.each(['approved', 'denied', 'expired'] as const)(
++      'sends no second copy when the prompt ends as %s with one under way, and gives what that one did',
++      async (outcome) => {
++        const answer = Promise.withResolvers<unknown>()
++        const call = mock(() => (call.mock.calls.length === 1 ? Promise.reject(waiting()) : answer.promise))
++        const { asked, result } = held(call)
++        await Bun.sleep(0)
++        const looks = [asked[0].again!(), asked[0].again!()]
++        asked[0].decide(outcome)
++        await Bun.sleep(0)
++        answer.resolve('written')
++        expect(await result).toBe('written')
++        expect(await Promise.all(looks)).toEqual([true, true])
++        expect(call).toHaveBeenCalledTimes(2)
++      },
++    )
++
++    it('stays cancelled when the one under way still found the call waiting', async () => {
++      const answer = Promise.withResolvers<unknown>()
++      const call = mock(() => (call.mock.calls.length === 1 ? Promise.reject(waiting()) : answer.promise))
++      const { asked, result } = held(call)
++      await Bun.sleep(0)
++      const look = asked[0].again!()
++      asked[0].decide('denied')
++      await Bun.sleep(0)
++      answer.reject(waiting())
++      expect([await result, await look]).toEqual(['denied', undefined])
++      expect([call.mock.calls.length, asked.length]).toEqual([2, 1])
++    })
++
++    it('stops sending after two minutes, and still goes on when they come back', async () => {
++      let time = 0
++      const call = serverGiving(waiting(), waiting(), 'written')
++      const { asked, result } = held(call, () => time)
++      await Bun.sleep(0)
++      time = 5_000
++      expect(await asked[0].again!()).toBeUndefined()
++      time = 120_000
++      expect(await asked[0].again!()).toBeUndefined()
++      expect(call).toHaveBeenCalledTimes(2)
++      asked[0].decide('approved')
++      expect(await result).toBe('written')
++    })
++
++    it('does not send it by itself for any other page', async () => {
++      const { asked } = held(serverGiving(pageFirst('https://a.example/other')))
++      await Bun.sleep(0)
++      expect(asked[0].again).toBeUndefined()
++    })
++  })
++
+   it.each([
+     ['as it is', 'Sign in to Google to read this file.', 'Sign in to Google to read this file.'],
+     ['on one line, without marks that turn the text round', ' One\n\ntwo\u202Ethree\u200Ffour ', 'One two three four'],
+diff --git a/src/org-setup/call-once-visited.ts b/src/org-setup/call-once-visited.ts
+index 155c5bb..02d2b0f 100644
+--- a/src/org-setup/call-once-visited.ts
++++ b/src/org-setup/call-once-visited.ts
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { z } from 'zod'
+-import type { PendingMiniAppApproval } from '@/chats/chat-store'
++import type { PendingMiniAppApproval, SendAgain } from '@/chats/chat-store'
+ import { isSafeUrl } from '@/lib/url-utils'
+ import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
+ 
+@@ -36,6 +36,9 @@ const pageFirst = z.object({
+ /** Ten minutes: as long as an approval link works. */
+ const waitMs = 600_000
+ 
++/** How long an opened page is asked after: two minutes, less the prompt's first pause. Each time is a line in the tool history. */
++const repeatMs = 115_000
++
+ export type AskToVisit = (
+   page: NonNullable<PendingMiniAppApproval['page']> & { timeoutMs: number },
+ ) => Promise<MiniAppApprovalOutcome>
+@@ -64,29 +67,55 @@ export type SignInsUnderWay = Map<string, Promise<MiniAppApprovalOutcome>>
+  * connection included, ends the wait and is the call's result. A call that needs a sign-in another call is already asking
+  * for waits for that answer instead of asking again. A sign-in page the person closed is no answer to the call itself, and
+  * isn't offered again in the same turn: they aren't signed in yet, and the assistant is told that.
++ *
++ * While a page that allows calls is open, the prompt may send the call again to learn of the person's answer there. Only one
++ * is ever under way: whatever ends the prompt meanwhile, the call that was sent gives the result, since it may have run.
+  */
+ export const callOnceVisited = async <T>(
+   call: () => PromiseLike<T> | T,
+   ask: AskToVisit,
+   now = Date.now,
+   signIns: SignInsUnderWay = new Map(),
++  allowsCalls: (url: string) => boolean = () => false,
+ ): Promise<T | Exclude<MiniAppApprovalOutcome, 'approved'>> => {
+   const end = now() + waitMs
+   const visited = new Set<string>()
++  let sent: Promise<T> | undefined
++  let repeatUntil: number | undefined
++  let ended: Exclude<MiniAppApprovalOutcome, 'approved'> | undefined
+   for (;;) {
+     try {
+-      return await call()
++      return await (sent ?? call())
+     } catch (error) {
+       const page = pageFirst.safeParse(error).data?.data.elicitations[0]
+       if (!page) {
+         throw error
+       }
++      if (ended) {
++        return ended
++      }
++      sent = undefined
++      const again: SendAgain = async () => {
++        repeatUntil ??= now() + repeatMs
++        if (!sent && now() >= repeatUntil) {
++          return undefined
++        }
++        sent ??= Promise.resolve(call())
++        try {
++          return !((await sent) as { isError?: boolean } | undefined)?.isError
++        } catch (error) {
++          const waits = pageFirst.safeParse(error).data?.data.elicitations[0].url === page.url
++          sent = waits ? undefined : sent
++          return waits ? undefined : false
++        }
++      }
+       const key = samePage(page.url)
+       const askNow = () =>
+         ask({
+           url: page.url,
+           message: page.message,
+           opened: visited.has(key),
++          again: allowsCalls(page.url) ? again : undefined,
+           timeoutMs: Math.max(0, end - now()),
+         }).finally(() => signIns.delete(key))
+       const asked = signIns.get(key) ?? askNow()
+@@ -106,7 +135,10 @@ export const callOnceVisited = async <T>(
+         )
+       }
+       if (outcome !== 'approved') {
+-        return outcome
++        if (!sent) {
++          return outcome
++        }
++        ended = outcome
+       }
+     }
+   }
+diff --git a/src/org-setup/visit-prompt.test.tsx b/src/org-setup/visit-prompt.test.tsx
+index d369a32..f73084e 100644
+--- a/src/org-setup/visit-prompt.test.tsx
++++ b/src/org-setup/visit-prompt.test.tsx
+@@ -2,11 +2,14 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { useChatStore, type ChatSession } from '@/chats/chat-store'
++import { useChatStore, type ChatSession, type SendAgain } from '@/chats/chat-store'
+ import { requestMiniAppApproval } from '@/mini-apps/mini-app-approval'
+ import type { MiniAppApprovalOutcome } from '@/mini-apps/approval-outcome'
++import * as platform from '@/lib/platform'
++import { getClock } from '@/testing-library'
++import * as tauriCore from '@tauri-apps/api/core'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
++import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import { VisitPrompt } from './visit-prompt'
+ 
+ const before = useChatStore.getState()
+@@ -26,14 +29,14 @@ const open = mock(async () => {})
+ const showFirst = () => render(<VisitPrompt pending={queue()[0]} page={queue()[0].page!} open={open} />)
+ 
+ /** One held call, and how it ended. */
+-const hold = (name: string, signal?: AbortSignal, message?: string) => {
++const hold = (name: string, signal?: AbortSignal, message?: string, again?: SendAgain) => {
+   const ended: MiniAppApprovalOutcome[] = []
+   void requestMiniAppApproval({
+     chatThreadId: 'chat',
+     app: { id: 'tools', name: 'org-tools' },
+     tool: { name, description: name } as Parameters<typeof requestMiniAppApproval>[0]['tool'],
+     args: {},
+-    page: { url: `https://tools.example.org/approvals/${name}`, message, opened: false },
++    page: { url: `https://tools.example.org/approvals/${name}`, message, opened: false, again },
+     signal,
+   }).then((outcome) => ended.push(outcome))
+   return ended
+@@ -95,3 +98,69 @@ describe('the prompt for a page to visit first', () => {
+     expect([first, second, queue()]).toEqual([['denied'], ['denied'], []])
+   })
+ })
++
++describe('an answer given in the browser', () => {
++  const onDesktop = () => {
++    const spies = [
++      spyOn(platform, 'isTauriDesktop').mockReturnValue(true),
++      spyOn(tauriCore, 'invoke').mockResolvedValue(undefined),
++    ] as const
++    const shown = () => spies[1].mock.calls.filter(([command]) => command === 'show_main_window').length
++    return { shown, [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) }
++  }
++  const pass = (ms: number) => act(async () => void (await getClock().tickAsync(ms)))
++  const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
++
++  it('is asked for every five seconds once the page is open, and brings the app to the front once', async () => {
++    using desktop = onDesktop()
++    const answers = [undefined, undefined, true]
++    const again = mock(async () => answers.shift())
++    const ended = hold('one', undefined, undefined, again)
++    showFirst()
++    await pass(20_000)
++    expect(again).not.toHaveBeenCalled()
++    await press('Open')
++    await pass(10_000)
++    expect([again.mock.calls.length, desktop.shown(), ended]).toEqual([2, 0, []])
++    await pass(5_000)
++    expect([again.mock.calls.length, desktop.shown(), ended]).toEqual([3, 1, ['approved']])
++  })
++
++  it('brings the app to the front once when the call takes longer than the pause between two looks', async () => {
++    using desktop = onDesktop()
++    const answer = Promise.withResolvers<boolean | undefined>()
++    void hold('one', undefined, undefined, () => answer.promise)
++    showFirst()
++    await press('Open')
++    await pass(17_000)
++    await act(async () => answer.resolve(true))
++    expect(desktop.shown()).toBe(1)
++  })
++
++  it('leaves the app where it is when the call was refused or failed, and goes on', async () => {
++    using desktop = onDesktop()
++    const ended = hold('one', undefined, undefined, async () => false)
++    showFirst()
++    await press('Open')
++    await pass(5_000)
++    expect([desktop.shown(), ended]).toEqual([0, ['approved']])
++  })
++
++  it.each([
++    ['Cancel', () => press('Cancel')],
++    ['the chat is left', async () => cleanup()],
++  ])('is not asked for after %s, and one under way brings nothing forward', async (_, leave) => {
++    using desktop = onDesktop()
++    const answer = Promise.withResolvers<boolean | undefined>()
++    const again = mock(() => answer.promise)
++    void hold('one', undefined, undefined, again)
++    const { unmount } = showFirst()
++    await press('Open')
++    await pass(5_000)
++    await leave()
++    unmount() // the chat takes the prompt away once it has ended
++    answer.resolve(true)
++    await pass(20_000)
++    expect([again.mock.calls.length, desktop.shown()]).toEqual([1, 0])
++  })
++})
+diff --git a/src/org-setup/visit-prompt.tsx b/src/org-setup/visit-prompt.tsx
+index 1509f13..cbfc2e0 100644
+--- a/src/org-setup/visit-prompt.tsx
++++ b/src/org-setup/visit-prompt.tsx
+@@ -8,6 +8,7 @@ import { useEffect, useId, useState } from 'react'
+ import type { PendingMiniAppApproval } from '@/chats/chat-store'
+ import { Button } from '@/components/ui/button'
+ import { openExternalUrl } from '@/lib/open-external-url'
++import { comeForward } from './come-forward'
+ 
+ type VisitPromptProps = {
+   pending: PendingMiniAppApproval
+@@ -20,19 +21,38 @@ export const VisitPrompt = ({ pending, page, open = openExternalUrl }: VisitProm
+   const [opened, setOpened] = useState(page.opened)
+   const headingId = useId()
+   const { decide, appName } = pending
+-  const { host } = new URL(page.url)
++  const { again, url } = page
++  const { host } = new URL(url)
+ 
+   useEffect(() => {
+     if (!opened) {
+       return
+     }
+     const goOn = () => decide('approved')
++    // The browser can't tell the app that the person has answered there, so the app asks the server.
++    const look = async () => {
++      const worked = await again?.()
++      if (worked === undefined) {
++        return
++      }
++      if (worked && !gone) {
++        comeForward()
++      }
++      gone = true // a slow call has several of these waiting for it
++      goOn()
++    }
++    let gone = false
++    const timer = setInterval(look, 5000)
+     window.addEventListener('focus', goOn)
+-    return () => window.removeEventListener('focus', goOn)
+-  }, [opened, decide])
++    return () => {
++      gone = true
++      clearInterval(timer)
++      window.removeEventListener('focus', goOn)
++    }
++  }, [opened, again, decide])
+ 
+   const visit = async () => {
+-    await open(page.url)
++    await open(url)
+     setOpened(true)
+   }
+ 
