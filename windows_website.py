@@ -29,7 +29,7 @@ def yes_page(path):
     issuer = f"https://{ROTA}" if "/rota/" in path else f"https://{organisation.HOST}"
     back = asked["redirect_uri"] + "?" + urlencode({"code": "made-up", "state": asked["state"], "iss": issuer})
     name = "connect" if "/rota/" in path else "tools" if "/tools/" in path else "models"
-    if sys.platform == "darwin" and "/button/" not in path:  # mac_day.py reads the words and clicks on them
+    if sys.platform == "darwin":  # mac_day.py reads the words and presses them
         link = html.escape(back)
         return f"<!doctype html><title>Example page: {name}</title><p style='margin:200px;font-size:40px'><a href='{link}'>Yes, it is me</a>"
     return (f"<!doctype html><title>Example page: {name}</title><button style='position:fixed;inset:0;width:100%;font-size:3em' "
