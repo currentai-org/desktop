@@ -31,6 +31,9 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   organisation's page the app comes to the front by itself; if you take longer than two minutes, go back to it yourself.
 - Once your organisation has set the app up, the assistant doesn't offer Thunderbolt's own Google and Microsoft sign-in. It is
   still under Settings.
+- Your organisation's tools, such as Drive, work only with your organisation's models. With a model you connect yourself they
+  aren't there. It gets the text of the chat, answers included, but not what those tools returned. Your own connections work
+  with both.
 - An answer from a model you connect yourself may be twice as long, and the app says when one was cut.
 - When no web search worked, a line under the answer says that nothing in it was checked on the web.
 - A source button shows, beside the page's title, what the search returned of that page.

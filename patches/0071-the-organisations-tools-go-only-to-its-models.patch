@@ -1,0 +1,421 @@
+The organisation's tools go only to its own models
+
+A person can connect a model of their own beside the organisation's. The tools that the organisation's list brings, such as
+Drive, were offered to that model too, and one path sent it what they had returned earlier in the chat.
+
+Now a model that isn't the organisation's gets the person's own connections and none of the organisation's. Where saved tool
+results are sent, those of the organisation's tools and services are left out for it. It still gets the text of the chat, with
+the answers that quote a result. Results of a web search stay for every model.
+
+The organisation's models get the tools as before. Where saved results are sent, such as to a model without tools, they now
+also get what its services returned earlier in the chat, which 0070 left out for every model.
+
+Such a model is also told that it lacks these tools, so that it doesn't only ask for the file but says that one of the
+organisation's models may reach it.
+
+Two changes to the tools of connected services (0070): when the list of services can't be read in five seconds, the app asks
+again two minutes later and not at every message, as it does for a single service. And a service's tool that has the name of
+one of the app's own is left to the server.
+
+Drop this when the app can say for each connection which models may use it.
+
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index cac49d5..2486cff 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -26,8 +26,8 @@ import {
+ import { type AccessReport, noteRefused, noteShared } from '@/org-setup/access-report'
+ import { type AskToVisit, callOnceVisited, type SignInsUnderWay } from '@/org-setup/call-once-visited'
+ import { sendOnceMoreIfLost } from '@/org-setup/lost-connection'
+-import { isSamePerson, orgServer } from '@/org-setup/org-setup'
+-import { serviceTools, withoutServiceResults } from '@/org-setup/service-tools'
++import { getJoined, isOrgModel, isSamePerson, orgServer, orgToolsNote } from '@/org-setup/org-setup'
++import { serviceTools, withoutOrgResults } from '@/org-setup/service-tools'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -893,7 +893,6 @@ export const prepareAiRequestConfig = async ({
+   })
+   // Until it is known who is there, no stored sign-in is used, not even by a connection that is still open, and no name.
+   const isSame = await isSamePerson(db)
+-  const mcpClients = isSame ? connected : []
+   const integrations = await getIntegrationStatus(db)
+   const integrationStatus = isSame
+     ? integrations
+@@ -902,6 +901,9 @@ export const prepareAiRequestConfig = async ({
+   if (!model) {
+     throw new Error('Model not found')
+   }
++  // A model that the person connected gets the person's own connections, and none of the organisation's.
++  const isOrgs = await isOrgModel(db, model)
++  const mcpClients = isSame ? connected.filter(({ url }) => isOrgs || !orgServer(url)) : []
+   const profile = await getModelProfile(db, modelId)
+   // The built-in agent also loads the org's skills; a member's own skill keeps its slug and its name.
+   const personalSkills = await getAllSkills(db)
+@@ -1035,8 +1037,11 @@ export const prepareAiRequestConfig = async ({
+     registeredMiniAppTools.add(name)
+   }
+   telemetry?.startPhase('mcp_discovery')
+-  const services = supportsTools && isSame ? await serviceTools(db, model, baseFetch) : { tools: {}, mcpTools: {} }
+-  Object.assign(appToolset, { ...services.tools, ...appToolset })
++  const services =
++    supportsTools && isSame
++      ? await serviceTools(db, model, baseFetch, Object.keys(appToolset))
++      : { tools: {}, mcpTools: {} }
++  Object.assign(appToolset, services.tools)
+   const merged = supportsTools
+     ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
+         memoryAccess,
+@@ -1161,7 +1166,7 @@ export const prepareAiRequestConfig = async ({
+     outOfReach: merged.outOfReach,
+     access: merged.access,
+     connectionToolNames: merged.connectionToolNames,
+-    stableSystemPrompt: prompt.stablePrompt,
++    stableSystemPrompt: isOrgs || !getJoined() ? prompt.stablePrompt : `${prompt.stablePrompt}\n\n${orgToolsNote}`,
+     // The note rides the volatile prompt rather than a separate field so every
+     // engine that composes stable + volatile (this file and the ACP harness)
+     // carries it without knowing it exists.
+@@ -1465,8 +1470,9 @@ export const aiFetchStreamingResponse = async ({
+         // screen in one request is an invitation to pick the stale one.
+         telemetry?.startPhase('attachment_hydration')
+         const historyMessages = embeddedSurface === 'mini-app' ? supersedeAppContextResults(messages) : messages
++        const sentMessages = (await isOrgModel(db, model)) ? historyMessages : withoutOrgResults(historyMessages)
+         const baseMessages = await convertToModelMessages(
+-          hydrateQuotesAsText(await hydrateAttachmentsAsFileParts(withoutServiceResults(historyMessages))),
++          hydrateQuotesAsText(await hydrateAttachmentsAsFileParts(sentMessages)),
+         )
+         telemetry?.endPhase('attachment_hydration')
+         let currentInput = assembleBuiltInModelInput(stableSystemPrompt, baseMessages, volatileSystemNotes)
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 0fb9d65..161e992 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -7,6 +7,7 @@ import { and, inArray, isNull, like, ne } from 'drizzle-orm'
+ import { decodeJwt } from 'jose'
+ import { z } from 'zod'
+ import type { ImageSupport, ImageSupportModel } from '@shared/models'
++import type { Model } from '@/types'
+ import { redirectStatuses } from '@shared/proxy-protocol'
+ import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
+ import { getMcpServerCredentialsFor, saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
+@@ -278,6 +279,19 @@ export const modelsKey = async (db: AnyDrizzleDatabase): Promise<{ id?: string;
+   return { id: connection.id, key, digest: await generateCodeChallenge(key) }
+ }
+ 
++/** Whether this model runs at the organisation. Only such a model gets the organisation's tools and what they returned. */
++export const isOrgModel = async (
++  db: AnyDrizzleDatabase,
++  { providerConnectionId }: Pick<Model, 'providerConnectionId'>,
++) => {
++  const { id } = await modelsKey(db)
++  return id !== undefined && providerConnectionId === id
++}
++
++/** For a model that a person connected: what it says when asked for something that only the organisation's models reach. */
++export const orgToolsNote = `## The Organisation's Tools
++The user connected you themselves, so you have none of the tools and services of the user's organisation, such as its Drive, mail or team chat. When the user asks for something that would be there, say that you can't reach it, and that one of the organisation's own models may: the user can choose one for this chat. You have not looked there, so never say that something was not found or does not exist there.`
++
+ /** Told when stored sign-ins may no longer be used, or may be again, so that every open connection is made anew. */
+ export const signInsChanged = 'org-setup-sign-ins-changed'
+ const tellSignInsChanged = () => window.dispatchEvent(new Event(signInsChanged))
+diff --git a/src/org-setup/service-tools.test.ts b/src/org-setup/service-tools.test.ts
+index b1413da..07b7eda 100644
+--- a/src/org-setup/service-tools.test.ts
++++ b/src/org-setup/service-tools.test.ts
+@@ -4,12 +4,18 @@
+ 
+ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import { toPiAgentTools } from '@shared/agent-core'
++import { jsonSchema } from 'ai'
++import { aiFetchStreamingResponse, prepareAiRequestConfig } from '@/ai/fetch'
++import { createModel } from '@/dal/models'
+ import { saveProviderConnection } from '@/dal/provider-connections'
+ import { getDb } from '@/db/database'
++import { getClock } from '@/testing-library'
+ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { createClient } from '@/lib/http'
++import type { MCPClient, NamedMCPClient } from '@/lib/mcp-provider'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+-import type { ThunderboltUIMessage } from '@/types'
+-import { resting, serviceTools, withoutServiceResults } from './service-tools'
++import { orgToolsNote } from './org-setup'
++import { resting, serviceTools } from './service-tools'
+ 
+ const origin = 'https://ai.example.org'
+ const read = {
+@@ -50,6 +56,7 @@ describe('the tools of the services the organisation reads for a person', () =>
+   afterAll(teardownTestDatabase)
+   beforeEach(async () => {
+     spyOn(console, 'warn').mockImplementation(() => {})
++    resting.clear() // tests of other files use the same address
+     localStorage.setItem('org-setup', JSON.stringify({ origin }))
+     connection = await saveProviderConnection(getDb(), {
+       provider: 'otari',
+@@ -65,8 +72,8 @@ describe('the tools of the services the organisation reads for a person', () =>
+     mock.restore()
+     await resetTestDatabase()
+   })
+-  const load = (fetchFn: FetchFn, within?: number) =>
+-    serviceTools(getDb(), { providerConnectionId: connection }, fetchFn, within)
++  const load = (fetchFn: FetchFn, within?: number, taken?: string[]) =>
++    serviceTools(getDb(), { providerConnectionId: connection }, fetchFn, taken, within)
+   const run = async (fetchFn: FetchFn) => {
+     const [tool] = await toPiAgentTools((await load(fetchFn)).tools)
+     return tool.execute('c1', { id: 'p1' }, undefined)
+@@ -117,25 +124,15 @@ describe('the tools of the services the organisation reads for a person', () =>
+     expect(asked.map(({ path }) => path)).toEqual(['/servers', '/servers/n/tools', '/servers'])
+   })
+ 
+-  it('leave nothing they read in a request that carries saved results; other tools keep theirs', () => {
+-    const part = (toolName: string) => ({
+-      type: 'dynamic-tool' as const,
+-      toolName,
+-      toolCallId: toolName,
+-      state: 'output-available' as const,
+-      input: {},
+-      output: 'The page',
+-    })
+-    const url = `${origin}/api/v1/mcp/servers/n`
+-    const chat: ThunderboltUIMessage[] = [
+-      {
+-        id: 'm',
+-        role: 'assistant',
+-        metadata: { mcpTools: { 'notion-fetch': { name: 'notion', url, toolName: 'notion-fetch' } } },
+-        parts: [part('notion-fetch'), part('another'), { type: 'text', text: 'An answer' }],
+-      },
+-    ]
+-    expect(withoutServiceResults(chat)[0].parts).toEqual(chat[0].parts.slice(1))
++  it('are not asked for again right after the list of services itself failed', async () => {
++    const { asked, fetchFn } = answers({ '/servers': () => new Response('', { status: 502 }) })
++    await load(fetchFn)
++    await load(fetchFn)
++    expect(asked.map(({ path }) => path)).toEqual(['/servers'])
++  })
++
++  it("give way to a tool of the app's own with the same name, which isn't labelled as the service's", async () => {
++    expect(await load(answers().fetchFn, undefined, ['notion-fetch'])).toEqual({ tools: {}, mcpTools: {} })
+   })
+ 
+   it("are not offered to a model that isn't the organisation's", async () => {
+@@ -153,3 +150,123 @@ describe('the tools of the services the organisation reads for a person', () =>
+     await expect(run(down.fetchFn)).rejects.toThrow('It is down')
+   })
+ })
++
++describe("the organisation's tools and what they returned", () => {
++  const orgUrl = 'https://tools.example.org/drive/mcp'
++  const ownUrl = 'https://notes.example.net/mcp'
++  const httpClient = createClient({ prefixUrl: 'https://backend.test' })
++  const connected = (name: string, url: string): NamedMCPClient => {
++    const definitions = {
++      tools: [{ name: 'find', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }],
++    }
++    const find = { description: name, inputSchema: jsonSchema({ type: 'object' }), execute: async () => name }
++    const client = {
++      tools: async () => ({ find }),
++      listTools: async () => definitions,
++      toolsFromDefinitions: () => ({ find }),
++      close: () => {},
++    }
++    return { id: name, name, url, client: client as unknown as MCPClient }
++  }
++  beforeEach(async () => {
++    await setupTestDatabase()
++    localStorage.setItem(
++      'org-setup',
++      JSON.stringify({ origin, servers: [{ name: 'drive', url: orgUrl, asksItself: true, linksTo: [] }] }),
++    )
++    // The services have tests of their own, above.
++    resting.set(`${origin}/api/v1/mcp`, Number.POSITIVE_INFINITY)
++    const providerConnectionId = await saveProviderConnection(getDb(), {
++      provider: 'otari',
++      name: 'Otari',
++      url: `${origin}/api/v1`,
++      authMethod: 'oauth',
++      credentials: { access_token: 'the-key' },
++    })
++    const common = { model: 'a-model', toolUsage: 1 }
++    await createModel(getDb(), { ...common, id: 'orgs', name: 'Orgs', provider: 'otari', providerConnectionId })
++    await createModel(getDb(), { ...common, id: 'own', name: 'Own', provider: 'custom', url: 'http://127.0.0.1:9/v1' })
++  })
++  afterEach(async () => {
++    localStorage.clear()
++    resting.clear()
++    mock.restore()
++    await teardownTestDatabase()
++  })
++
++  it.each([
++    ['orgs', ['drive_find', 'notes_find']],
++    ['own', ['notes_find']],
++  ])(
++    "are offered to the organisation's model only; a person's own connection is offered to both (%s)",
++    async (id, names) => {
++      const mcpClients = [connected('drive', orgUrl), connected('notes', ownUrl)]
++      const { toolset, stableSystemPrompt } = await prepareAiRequestConfig({ modelId: id, httpClient, mcpClients })
++      expect(Object.keys(toolset).filter((name) => name.endsWith('_find'))).toEqual(names)
++      expect(stableSystemPrompt.includes('drive_find')).toBe(id === 'orgs')
++      expect(stableSystemPrompt.includes(orgToolsNote)).toBe(id === 'own')
++    },
++  )
++
++  it.each([
++    ['orgs', ['Found in Notion', 'Found in Drive', 'Found in my notes']],
++    ['own', ['Found in my notes']],
++  ])("are sent with a saved chat to the organisation's model only; other results go to both (%s)", async (id, sent) => {
++    const service = `${origin}/api/v1/mcp/servers/n`
++    const results = {
++      'notion-fetch': [service, 'Found in Notion'],
++      drive_find: [orgUrl, 'Found in Drive'],
++      notes_find: [ownUrl, 'Found in my notes'],
++    }
++    const messages = [
++      { id: 'q1', role: 'user', parts: [{ type: 'text', text: 'What is new?' }] },
++      {
++        id: 'a1',
++        role: 'assistant',
++        metadata: {
++          mcpTools: Object.fromEntries(
++            Object.entries(results).map(([name, [url]]) => [name, { name, url, toolName: name }]),
++          ),
++        },
++        parts: [
++          ...Object.entries(results).map(([toolName, [, output]]) => ({
++            type: 'dynamic-tool',
++            toolName,
++            toolCallId: toolName,
++            state: 'output-available',
++            input: {},
++            output,
++          })),
++          { type: 'text', text: 'An answer' },
++        ],
++      },
++      { id: 'q2', role: 'user', parts: [{ type: 'text', text: 'And then?' }] },
++    ]
++    const bodies: string[] = []
++    const transport = Object.assign(
++      async (_input: RequestInfo | URL, init?: RequestInit) => {
++        if (init?.body) {
++          bodies.push(String(init.body))
++        }
++        const chunk = { choices: [{ index: 0, delta: { content: 'Done.' }, finish_reason: 'stop' }] }
++        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
++          headers: { 'content-type': 'text/event-stream' },
++        })
++      },
++      { preconnect: () => Promise.resolve(false) },
++    )
++    spyOn(globalThis, 'fetch').mockImplementation(transport as unknown as typeof fetch)
++    const response = await aiFetchStreamingResponse({
++      init: { method: 'POST', body: JSON.stringify({ id: 'chat', messages }) },
++      modelId: id,
++      httpClient,
++      getProxyFetch: () => transport,
++    })
++    const finished = response.text()
++    await getClock().runAllAsync()
++    await finished
++    expect(
++      ['Found in Notion', 'Found in Drive', 'Found in my notes'].filter((text) => bodies[0].includes(text)),
++    ).toEqual(sent)
++  })
++})
+diff --git a/src/org-setup/service-tools.ts b/src/org-setup/service-tools.ts
+index d9ca0ee..6f3676a 100644
+--- a/src/org-setup/service-tools.ts
++++ b/src/org-setup/service-tools.ts
+@@ -8,7 +8,7 @@ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+ import { getOtariEndpoints } from '@/lib/otari-auth'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import type { Model, ThunderboltUIMessage, UIMessageMetadata } from '@/types'
+-import { getJoined, modelsKey } from './org-setup'
++import { getJoined, isOrgModel, modelsKey, orgServer } from './org-setup'
+ 
+ const listed = z.object({
+   servers: z.array(z.object({ id: z.string(), name: z.string(), sign_in_required: z.boolean().default(false) })),
+@@ -47,22 +47,22 @@ const forModel = ({ content, ...rest }: Result) => ({
+   ),
+ })
+ 
+-/** Until when a service whose tools could not be listed is left to the server, so that it holds up one message and not each. */
++/** Until when a service, or the whole list, that could not be read is left to the server, so that it holds up one message and not each. */
+ export const resting = new Map<string, number>()
+ const restMs = 2 * 60_000
+ 
+ /**
+- * A chat without what its tools read in the organisation's services, for the requests that carry saved results. Those go to
+- * models that the agent can't run, such as one without tools or one on this computer without a key. After a change of model
+- * the agent itself starts again from the chat's text.
++ * A chat without what the organisation's tools and services returned, for a request that carries saved results to a model
++ * that isn't the organisation's. Such requests go to models that the agent can't run, such as one on this computer without a
++ * key. After a change of model the agent itself starts again from the chat's text.
+  */
+-export const withoutServiceResults = (messages: ThunderboltUIMessage[]): ThunderboltUIMessage[] =>
++export const withoutOrgResults = (messages: ThunderboltUIMessage[]): ThunderboltUIMessage[] =>
+   messages.map((message) => ({
+     ...message,
+-    parts: message.parts.filter(
+-      (part) =>
+-        !isToolUIPart(part) || !message.metadata?.mcpTools?.[getToolName(part)]?.url.includes('/api/v1/mcp/servers/'),
+-    ),
++    parts: message.parts.filter((part) => {
++      const url = isToolUIPart(part) && message.metadata?.mcpTools?.[getToolName(part)]?.url
++      return !url || !(url.includes('/api/v1/mcp/servers/') || orgServer(url))
++    }),
+   }))
+ 
+ /**
+@@ -71,21 +71,27 @@ export const withoutServiceResults = (messages: ThunderboltUIMessage[]): Thunder
+  * own name takes the place of the server's.
+  *
+  * Only for a model of the organisation: what a service holds goes to no other. A service that still needs this person's
+- * sign-in, or that can't be listed now, is left to the server, which offers its sign-in link or its tools as before.
++ * sign-in, or that can't be listed now, is left to the server, which offers its sign-in link or its tools as before. So is a
++ * tool whose name is `taken` by one of the app's own.
+  */
+ export const serviceTools = async (
+   db: AnyDrizzleDatabase,
+   model: Pick<Model, 'providerConnectionId'>,
+   fetchFn: FetchFn,
++  taken: string[] = [],
+   listWithinMs = 5000,
+ ): Promise<ServiceTools> => {
+   const found: ServiceTools = { tools: {}, mcpTools: {} }
+   const joined = getJoined()
+-  const { id, key } = await modelsKey(db)
+-  if (!joined || !key || model.providerConnectionId !== id) {
++  const { key } = await modelsKey(db)
++  if (!joined || !key || !(await isOrgModel(db, model))) {
+     return found
+   }
+   const base = `${getOtariEndpoints(joined.origin).api}/mcp`
++  const rests = (what: string) => (resting.get(what) ?? 0) > Date.now()
++  if (rests(base)) {
++    return found
++  }
+   const ask = (path: string, signal: AbortSignal, body?: object) =>
+     fetchFn(`${base}${path}`, {
+       method: body ? 'POST' : 'GET',
+@@ -105,10 +111,11 @@ export const serviceTools = async (
+   }
+ 
+   const { servers } = await list('/servers', listed).catch((error) => {
++    resting.set(base, Date.now() + restMs)
+     console.warn("The organisation's services could not be listed; its server runs their tools", error)
+     return { servers: [] }
+   })
+-  const ready = servers.filter(({ id, sign_in_required }) => !sign_in_required && (resting.get(id) ?? 0) < Date.now())
++  const ready = servers.filter(({ id, sign_in_required }) => !sign_in_required && !rests(id))
+   const lists = await Promise.allSettled(ready.map((server) => list(`/servers/${server.id}/tools`, offered)))
+   for (const [i, server] of ready.entries()) {
+     const result = lists[i]
+@@ -121,7 +128,7 @@ export const serviceTools = async (
+       continue
+     }
+     for (const { name, description, input_schema: input, annotations } of result.value.tools) {
+-      if (found.tools[name]) {
++      if (found.tools[name] || taken.includes(name)) {
+         continue // the first service's, as on the server
+       }
+       found.tools[name] = dynamicTool({
