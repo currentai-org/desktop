@@ -555,7 +555,7 @@ index 0000000..155c5bb
 +}
 diff --git a/src/org-setup/visit-prompt.test.tsx b/src/org-setup/visit-prompt.test.tsx
 new file mode 100644
-index 0000000..d369a32
+index 0000000..9bba511
 --- /dev/null
 +++ b/src/org-setup/visit-prompt.test.tsx
 @@ -0,0 +1,97 @@
@@ -618,15 +618,15 @@ index 0000000..d369a32
 +    expect(ended).toEqual(['approved'])
 +  })
 +
-+  it('shows what the server says as its own words, and as text only', () => {
++  it('leads with what the server says, as text only, and names the server and the host under it', () => {
 +    void hold('one', undefined, 'Sign in <b>here</b> or at [x](https://x.example)')
 +    showFirst()
 +    expect(screen.getByRole('blockquote')).toHaveTextContent('Sign in <b>here</b> or at [x](https://x.example)')
-+    expect(screen.getByRole('dialog')).toHaveTextContent('Message from org-tools:')
++    expect(screen.getByRole('dialog')).toHaveTextContent('Asked by org-tools on tools.example.org')
 +    expect(screen.queryByRole('link')).toBeNull()
 +  })
 +
-+  it('has no message line when the server says nothing', () => {
++  it('has no quote when the server says nothing', () => {
 +    void hold('one')
 +    showFirst()
 +    expect(screen.queryByRole('blockquote')).toBeNull()
@@ -658,10 +658,10 @@ index 0000000..d369a32
 +})
 diff --git a/src/org-setup/visit-prompt.tsx b/src/org-setup/visit-prompt.tsx
 new file mode 100644
-index 0000000..1509f13
+index 0000000..ea1fc6b
 --- /dev/null
 +++ b/src/org-setup/visit-prompt.tsx
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,92 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -705,11 +705,28 @@ index 0000000..1509f13
 +      <div className="flex items-start gap-3">
 +        <ExternalLink className="size-[var(--icon-size-sm)] mt-0.5 shrink-0" />
 +        <div className="flex-1 min-w-0 space-y-1.5">
-+          <p id={headingId} className="text-[length:var(--font-size-body)] font-medium">
-+            <Trans>
-+              {appName} needs you on {host} first
-+            </Trans>
-+          </p>
++          {page.message ? (
++            <>
++              <blockquote
++                id={headingId}
++                dir="auto"
++                className="border-l-2 border-border pl-2 break-words text-[length:var(--font-size-body)] font-medium"
++              >
++                {page.message}
++              </blockquote>
++              <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
++                <Trans>
++                  Asked by {appName} on {host}
++                </Trans>
++              </p>
++            </>
++          ) : (
++            <p id={headingId} className="text-[length:var(--font-size-body)] font-medium">
++              <Trans>
++                {appName} needs you on {host} first
++              </Trans>
++            </p>
++          )}
 +          <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
 +            {opened ? (
 +              <Trans>When you are done there, come back here. The answer goes on by itself.</Trans>
@@ -719,16 +736,6 @@ index 0000000..1509f13
 +              </Trans>
 +            )}
 +          </p>
-+          {page.message && (
-+            <div className="text-[length:var(--font-size-sm)] text-muted-foreground">
-+              <p>
-+                <Trans>Message from {appName}:</Trans>
-+              </p>
-+              <blockquote dir="auto" className="border-l-2 border-border pl-2 break-words">
-+                {page.message}
-+              </blockquote>
-+            </div>
-+          )}
 +        </div>
 +        <div className="flex items-center gap-2 shrink-0">
 +          <Button size="sm" variant="ghost" onClick={() => decide('denied')}>
