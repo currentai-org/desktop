@@ -61,10 +61,10 @@ options.set_capability("tauri:options", {"application": app})
 # Made-up websites on this machine. Each answers for its own name, over https with a certificate this machine trusts.
 ABOUT = "/.well-known/ai-organisation"
 ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": organisation.MODEL, "company": "Example Models"}
-ONWARD = {"example.org": f"https://ai.example.org{ABOUT}",
-          "plain.example.org": f"http://ai.example.org{ABOUT}",
-          "loop.example.org": f"https://loop.example.org{ABOUT}"}
-websites = ["ai.example.org", "none.example.org", *ONWARD]
+ONWARD = {"example.test": f"https://ai.example.test{ABOUT}",
+          "plain.example.test": f"http://ai.example.test{ABOUT}",
+          "loop.example.test": f"https://loop.example.test{ABOUT}"}
+websites = ["ai.example.test", "none.example.test", *ONWARD]
 received = []
 
 
@@ -76,7 +76,7 @@ class Website(http.server.BaseHTTPRequestHandler):
         if self.path != ABOUT and host in (organisation.HOST, organisation.OUTSIDE):
             return self.do_POST()
         received.append((host, self.path, str(self.headers)))
-        body = json.dumps(ORGANISATION).encode() if host == "ai.example.org" else b""
+        body = json.dumps(ORGANISATION).encode() if host == "ai.example.test" else b""
         self.send_response(301 if host in ONWARD else 200 if body else 404)
         if host in ONWARD:
             self.send_header("Location", ONWARD[host])
@@ -106,9 +106,9 @@ class Website(http.server.BaseHTTPRequestHandler):
 subprocess.run(["bash", "-euc", """
   mkdir -p tls && cd tls
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout ca.key -out ca.crt -subj "/CN=The app's check"
-  openssl req -newkey rsa:2048 -nodes -keyout site.key -out site.csr -subj /CN=example.org
+  openssl req -newkey rsa:2048 -nodes -keyout site.key -out site.csr -subj /CN=example.test
   openssl x509 -req -in site.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -out site.crt \\
-    -extfile <(printf 'subjectAltName=DNS:example.org,DNS:*.example.org\\nextendedKeyUsage=serverAuth')
+    -extfile <(printf 'subjectAltName=DNS:example.test,DNS:*.example.test\\nextendedKeyUsage=serverAuth')
   sudo cp ca.crt /usr/local/share/ca-certificates/the-check.crt
   sudo update-ca-certificates
   echo "127.0.0.1 $1" | sudo tee -a /etc/hosts
@@ -149,12 +149,12 @@ def can_sign_in():
 
 
 wrong = []
-FOUND = "Example Shelter, at ai.example.org. What you type in a chat goes to Example Models"
-types("ana.silva@example.org")
+FOUND = "Example Shelter, at ai.example.test. What you type in a chat goes to Example Models"
+types("ana.silva@example.test")
 if not reads(FOUND) or not can_sign_in():
     wrong.append("a work email doesn't find the organisation")
 d.save_screenshot("work-email.png")
-for host in ("none.example.org", "plain.example.org", "loop.example.org"):
+for host in ("none.example.test", "plain.example.test", "loop.example.test"):
     types(f"ana.silva@{host}")
     if not reads(f"{host} doesn't say where its assistant is") or can_sign_in():
         wrong.append(f"an email at {host} is not refused in plain words")
@@ -169,7 +169,7 @@ wrong += no_cloud_for_a_member(d.execute_script)
 d.save_screenshot("settings.png")
 d.quit()
 
-subprocess.run(["sudo", "bash", "-c", "mkdir -p /etc/currentai-desktop && echo ai.example.org > /etc/currentai-desktop/organisation"], check=True)
+subprocess.run(["sudo", "bash", "-c", "mkdir -p /etc/currentai-desktop && echo ai.example.test > /etc/currentai-desktop/organisation"], check=True)
 d = webdriver.Remote("http://127.0.0.1:4444", options=options)
 if not reads(FOUND, 60) or not can_sign_in():
     wrong.append("the administrator's file doesn't name the organisation")
