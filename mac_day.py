@@ -1,11 +1,16 @@
 """The first minutes in the app on a Mac, after check-macos.sh opened it: the sign-in in the browser that macOS opens, the way
-back, and a first answer. It reads the screen and uses mouse and keyboard, as a person does."""
+back, and a first answer. In the app it reads the screen and uses mouse and keyboard, as a person does. GitHub's Macs give Safari
+nothing to draw with: every page is white there, example.com too. So in Safari it reads and presses the way a screen reader does.
+That shows that Safari takes the certificate, loads each page, follows the way back and hands over to the app. It leaves out how
+a page looks."""
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 APP = "org.currentai.desktop"
+SITE = "https://ai.example.org/.well-known/ai-organisation"
 shots = Path("shots")
 shots.mkdir(exist_ok=True)
 
@@ -36,6 +41,12 @@ def find(words, whole=False, wait=90):
     raise RuntimeError(f"{words!r}: never in {wait} s. In front: {front()}. The screen reads: {[line for *_, line in seen]}")
 
 
+def safari(*what):
+    """The page as a screen reader has it, or what a press did. A refusal comes back in words too: Safari may be busy, so ask again."""
+    done = subprocess.run(["./mac_screen", what[0], "com.apple.Safari", *what[1:]], capture_output=True, text=True)
+    return (done.stdout + done.stderr).strip()
+
+
 def sign_in():
     x, y = find("organisation's address")
     screen("click", x, y + 33)  # the field is under its label
@@ -43,17 +54,24 @@ def sign_in():
     find("Example Shelter")
     lines("address")
     screen("click", *find("Sign in", whole=True))
-    pressed, end = 0, time.time() + 120
+    pressed, told, end = [], "", time.time() + 120
     while time.time() < end:  # one page for the models, then one for the tools
-        if front() != APP and (page := next((at for at in lines() if "Yes, it is me" in at[2]), None)):
-            lines(f"browser-{pressed + 1}")
-            screen("click", *page[:2])
-            pressed, clicked = pressed + 1, time.time()
-        elif pressed > 1 and front() == APP:
-            lines("back")
-            return f"{pressed} pages; the app was in front again {time.time() - clicked:.0f} s after the last click"
+        if front() == APP:
+            if len(pressed) == 2:
+                lines("back")
+                return (f"pages pressed in Safari: {', '.join(pressed)}; the app was in front again {time.time() - clicked:.0f} s after the "
+                        "last press. Not tried: how the pages look")
+        elif (page := safari("page")) != told:
+            told = page
+            print("Safari's page now:", page or "nothing yet", sep="\n", flush=True)
+        if (name := re.search(r"Example page: (\w+)", told)) and name[1] not in pressed and "Yes, it is me" in told and front() != APP:
+            lines(f"browser-{name[1]}")
+            print("the press:", said := safari("press", "Yes, it is me"), flush=True)
+            if said.strip().endswith(": pressed"):  # else nothing was
+                pressed.append(name[1])
+                clicked = time.time()
         time.sleep(2)
-    raise RuntimeError(f"not back in the app after {pressed} pages. In front: {front()}. The screen reads: {[at[2] for at in lines()]}")
+    raise RuntimeError(f"not back in the app after {pressed}. In front: {front()}. Safari's page: {told!r}. The screen reads: {[at[2] for at in lines()]}")
 
 
 def first_answer():
@@ -77,4 +95,6 @@ else:
             print(f"pass  {name}: {step() or ''}", flush=True)
         except Exception as e:
             lines("fail")
+            asked = Path("asked.log")
+            print("the website, all of it:", asked.read_text() if asked.exists() else "no asked.log", sep="\n", flush=True)
             sys.exit(f"::error::{name}: {e}")

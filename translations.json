@@ -209,12 +209,12 @@
     "pt-BR": "A página abre no seu navegador. Ela pede que você entre ou permita o que o assistente quer fazer.",
     "ja": "ページがブラウザーで開きます。そこで、サインインするか、アシスタントが行おうとしている操作を許可するよう求められます。"
   },
-  "Message from {appName}:": {
-    "de": "Nachricht von {appName}:",
-    "fr": "Message de {appName} :",
-    "es": "Mensaje de {appName}:",
-    "pt-BR": "Mensagem de {appName}:",
-    "ja": "{appName} からのメッセージ:"
+  "Asked by {appName} on {host}": {
+    "de": "Anfrage von {appName} auf {host}",
+    "fr": "Demande de {appName} sur {host}",
+    "es": "Solicitud de {appName} en {host}",
+    "pt-BR": "Pedido de {appName} em {host}",
+    "ja": "{host} の {appName} からの確認"
   },
   "Open again": {
     "de": "Erneut öffnen",
