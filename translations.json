@@ -111,12 +111,12 @@
     "pt-BR": "Conclua o login no seu navegador, depois volte aqui e pergunte de novo.",
     "ja": "ブラウザーでサインインを完了してから、ここに戻ってもう一度質問してください。"
   },
-  "Waiting for you to finish the sign-in in your browser. Then your question is asked again by itself.": {
+  "When you finish the sign-in in your browser, your question is asked again by itself.": {
     "de": "Schließen Sie die Anmeldung in Ihrem Browser ab. Danach wird Ihre Frage automatisch erneut gestellt.",
-    "fr": "En attente de la fin de votre connexion dans le navigateur. Votre question sera ensuite posée à nouveau automatiquement.",
-    "es": "Esperando a que termines de iniciar sesión en tu navegador. Después, tu pregunta se volverá a hacer automáticamente.",
-    "pt-BR": "Aguardando você concluir o login no seu navegador. Depois, sua pergunta será feita de novo automaticamente.",
-    "ja": "ブラウザーでのサインインの完了を待っています。完了すると、質問が自動的にもう一度送信されます。"
+    "fr": "Une fois la connexion terminée dans votre navigateur, votre question sera posée à nouveau automatiquement.",
+    "es": "Cuando termines de iniciar sesión en tu navegador, tu pregunta se volverá a hacer automáticamente.",
+    "pt-BR": "Quando você concluir o login no seu navegador, sua pergunta será feita de novo automaticamente.",
+    "ja": "ブラウザーでサインインを完了すると、質問が自動的にもう一度送信されます。"
   },
   "You haven't signed in to {unusedName} yet. Sign in, and your question is asked again.": {
     "de": "Sie haben sich noch nicht bei {unusedName} angemeldet. Melden Sie sich an, dann wird Ihre Frage erneut gestellt.",
