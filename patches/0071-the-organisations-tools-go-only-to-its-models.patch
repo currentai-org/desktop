@@ -5,7 +5,10 @@ Drive, were offered to that model too, and one path sent it what they had return
 
 Now a model that isn't the organisation's gets the person's own connections and none of the organisation's. Where saved tool
 results are sent, those of the organisation's tools and services are left out for it. It still gets the text of the chat, with
-the answers that quote a result. The organisation's models see no change, and results of a web search stay for every model.
+the answers that quote a result. Results of a web search stay for every model.
+
+The organisation's models get the tools as before. Where saved results are sent, such as to a model without tools, they now
+also get what its services returned earlier in the chat, which 0070 left out for every model.
 
 Such a model is also told that it lacks these tools, so that it doesn't only ask for the file but says that one of the
 organisation's models may reach it.
