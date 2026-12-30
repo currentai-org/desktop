@@ -1,9 +1,10 @@
-"""The made-up organisation as websites on this Windows computer, over https with a certificate it trusts, for windows_day.py.
-A person presses Yes on each sign-in page. Needs an administrator and Git for its openssl."""
+"""The made-up organisation as websites on this Windows computer or Mac, over https with a certificate it trusts, for windows_day.py
+and mac_day.py. A person presses Yes on each sign-in page. Needs an administrator, and on Windows Git for its openssl."""
 import http.server
 import json
 import ssl
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -151,17 +152,19 @@ def serve():
     Path("tls.cnf").write_text(
         "[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
         "[site]\nsubjectAltName=DNS:example.org,DNS:*.example.org\nextendedKeyUsage=serverAuth\n")
-    ossl = r"C:\Program Files\Git\usr\bin\openssl.exe"
+    mac = sys.platform == "darwin"
+    ossl = "/usr/bin/openssl" if mac else r"C:\Program Files\Git\usr\bin\openssl.exe"
     for command in (
         [ossl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=The app's check", "-config", "tls.cnf",
          "-extensions", "ca", "-keyout", "ca.key", "-out", "ca.crt"],
         [ossl, "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=example.org", "-config", "tls.cnf", "-keyout", "site.key", "-out", "site.csr"],
         [ossl, "x509", "-req", "-in", "site.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-CAcreateserial", "-days", "2",
          "-extfile", "tls.cnf", "-extensions", "site", "-out", "site.crt"],
-        ["certutil", "-addstore", "-f", "Root", "ca.crt"],
+        ["security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", "ca.crt"] if mac
+        else ["certutil", "-addstore", "-f", "Root", "ca.crt"],
     ):
         subprocess.run(command, check=True, capture_output=True)
-    with open(r"C:\Windows\System32\drivers\etc\hosts", "a") as hosts:
+    with open("/etc/hosts" if mac else r"C:\Windows\System32\drivers\etc\hosts", "a") as hosts:
         hosts.write(f"\n127.0.0.1 {' '.join(NAMES)}\n")
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Website)
     server.handle_error = lambda *_: None  # a browser that hangs up

@@ -8,20 +8,14 @@ hdiutil attach -quiet -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$dmg"
 cp -R "$RUNNER_TEMP/dmg/$name.app" /Applications/
 hdiutil detach -quiet "$RUNNER_TEMP/dmg"
 codesign --verify --deep --strict "$app"
+codesign -d --verbose=2 "$app" 2>&1 | grep -x "Signature=adhoc"
+lipo -archs "$app/Contents/MacOS/currentai-desktop"
 open "$app"
 sleep 45
 screencapture -x first-screen.png
 pgrep -x currentai-desktop >/dev/null || { echo "::error::the app is not running"; exit 1; }
-cat > "$RUNNER_TEMP/words.swift" <<'SWIFT'
-import AppKit
-import Vision
-let picture = NSImage(contentsOfFile: CommandLine.arguments[1])!.cgImage(forProposedRect: nil, context: nil, hints: nil)!
-let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-try VNImageRequestHandler(cgImage: picture).perform([request])
-for line in request.results ?? [] { print(line.topCandidates(1)[0].string) }
-SWIFT
-swift "$RUNNER_TEMP/words.swift" first-screen.png | tee words.txt
+swiftc -o mac_screen mac_screen.swift
+./mac_screen read first-screen.png | cut -f3 | tee words.txt
 wrong=0
 grep -qF "$name" words.txt || { echo "::error::the screen doesn't show the name"; wrong=1; }
 grep -qi "organisation.s address" words.txt || { echo "::error::the first screen doesn't ask for the organisation's address"; wrong=1; }
