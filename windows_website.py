@@ -1,5 +1,6 @@
 """The made-up organisation as websites on this Windows computer or Mac, over https with a certificate it trusts, for windows_day.py
 and mac_day.py. A person presses Yes on each sign-in page. Needs an administrator, and on Windows Git for its openssl."""
+import html
 import http.server
 import json
 import ssl
@@ -28,6 +29,9 @@ def yes_page(path):
     issuer = f"https://{ROTA}" if "/rota/" in path else f"https://{organisation.HOST}"
     back = asked["redirect_uri"] + "?" + urlencode({"code": "made-up", "state": asked["state"], "iss": issuer})
     name = "connect" if "/rota/" in path else "tools" if "/tools/" in path else "models"
+    if sys.platform == "darwin" and "/button/" not in path:  # mac_day.py reads the words and clicks on them
+        link = html.escape(back)
+        return f"<!doctype html><title>Example page: {name}</title><p style='margin:200px;font-size:40px'><a href='{link}'>Yes, it is me</a>"
     return (f"<!doctype html><title>Example page: {name}</title><button style='position:fixed;inset:0;width:100%;font-size:3em' "
             f"onclick='location.href={json.dumps(back)}'>Yes, it is me</button>").replace("&", "&amp;")
 
@@ -136,6 +140,8 @@ class Website(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         status, headers, words = answer(self.headers["Host"], self.command, self.path, body, self.headers)
+        with open("asked.log", "a") as log:  # mac_day.py prints it when a step fails
+            log.write(f"{self.command} {self.headers['Host']}{urlsplit(self.path).path} {status}\n")
         self.send_response(status)
         for header in {**headers, "Content-Length": str(len(words.encode()))}.items():
             self.send_header(*header)

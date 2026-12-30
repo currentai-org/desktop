@@ -36,6 +36,23 @@ def find(words, whole=False, wait=90):
     raise RuntimeError(f"{words!r}: never in {wait} s. In front: {front()}. The screen reads: {[line for *_, line in seen]}")
 
 
+def browser():
+    """Safari opened once before, as on a computer in use. It draws a page of plain words, and then the page that is all button,
+    which it once left white: that one is only reported."""
+    subprocess.run(["open", "-a", "Safari", "https://ai.example.org/.well-known/ai-organisation"], check=True)
+    find("Example Shelter")
+    lines("browser-first")
+    subprocess.run(["open", "-a", "Safari", "https://ai.example.org/button/authorize?redirect_uri=none&state=none"], check=True)
+    try:
+        find("Yes, it is me", wait=20)
+        said = "the page that is all button shows too"
+    except RuntimeError:
+        said = "the page that is all button stays white"
+    lines("browser-button")
+    subprocess.run(["open", "-b", APP], check=True)
+    return said
+
+
 def sign_in():
     x, y = find("organisation's address")
     screen("click", x, y + 33)  # the field is under its label
@@ -72,9 +89,10 @@ if sys.argv[1:] == ["website"]:  # as root
 else:
     website = subprocess.Popen(["sudo", sys.executable, __file__, "website"], stdout=subprocess.PIPE, text=True)
     assert website.stdout.readline() == "ready\n", "the made-up organisation didn't start"
-    for name, step in (("sign-in, and back to the app", sign_in), ("a first answer, with a web search", first_answer)):
+    for name, step in (("the browser draws a page", browser), ("sign-in, and back to the app", sign_in), ("a first answer, with a web search", first_answer)):
         try:
             print(f"pass  {name}: {step() or ''}", flush=True)
         except Exception as e:
             lines("fail")
+            print("the website was asked for:", Path("asked.log").read_text() if Path("asked.log").exists() else "nothing", sep="\n", flush=True)
             sys.exit(f"::error::{name}: {e}")
