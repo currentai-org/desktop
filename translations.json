@@ -341,5 +341,12 @@
     "es": "Lo que devolvió la búsqueda:",
     "pt-BR": "O que a busca retornou:",
     "ja": "検索で得られた内容:"
+  },
+  "The assistant is still working. Your message stays here. Press Enter again when it is done.": {
+    "de": "Der Assistent arbeitet noch. Ihre Nachricht bleibt hier stehen. Drücken Sie erneut die Eingabetaste, wenn er fertig ist.",
+    "fr": "L'assistant travaille encore. Votre message reste ici. Appuyez de nouveau sur Entrée quand il aura terminé.",
+    "es": "El asistente sigue trabajando. Tu mensaje se queda aquí. Vuelve a pulsar Intro cuando termine.",
+    "pt-BR": "O assistente ainda está trabalhando. Sua mensagem fica aqui. Pressione Enter de novo quando ele terminar.",
+    "ja": "アシスタントはまだ作業中です。メッセージはここに残ります。完了したら、もう一度 Enter キーを押してください。"
   }
 }
