@@ -218,7 +218,8 @@ def allow_on_a_page():
     """The organisation's own server asks on a page of its own: Allow once."""
     ask("CALL swap_shift")
     send()
-    reads("cards needs you on ai.example.org first")
+    reads("Swap two shifts?")
+    reads("Asked by cards on ai.example.org")
     picture("allow-offer")
     click(button("Open", page.get_by_role("dialog")))
     said = say_yes("allow")
