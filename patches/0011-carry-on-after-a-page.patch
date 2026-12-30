@@ -3,7 +3,9 @@ app shows whose page it is, opens it, and sends the same call again when the per
 with nothing typed again. It reads the link list of MCP's own "URL elicitation required" error. The server's own message
 stands under the app's words, in a quote marked as coming from that server: plain text on one line, cut at 300 characters,
 with no links. When several calls of one answer wait for the same sign-in page, the person is asked once; a page that allows
-one call still asks for each. Drop this when upstream handles that error.
+one call still asks for each. Closing a sign-in page refuses nothing: the assistant hears that they aren't signed in there
+yet and that asking again brings the page back, and the page isn't offered again in that answer.
+Drop this when upstream handles that error.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
 index 793ff6d..4cc43b5 100644
@@ -268,10 +270,10 @@ index 389dcb1..5adb950 100644
  
 diff --git a/src/org-setup/call-once-visited.test.ts b/src/org-setup/call-once-visited.test.ts
 new file mode 100644
-index 0000000..71b9da2
+index 0000000..da41bc0
 --- /dev/null
 +++ b/src/org-setup/call-once-visited.test.ts
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,160 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -343,7 +345,7 @@ index 0000000..71b9da2
 +      expect(ask).toHaveBeenCalledTimes(1)
 +    })
 +
-+    it('asks once more when they came back without signing in, and sends nothing after a no', async () => {
++    it('asks once more when they came back without signing in, and sends nothing once they close it', async () => {
 +      const { ask, answer } = waitingAsk()
 +      const servers = ['1', '2'].map((n) => serverGiving(signIn(n), signIn(`${n} again`), 'read'))
 +      const all = together(servers, ask)
@@ -352,8 +354,23 @@ index 0000000..71b9da2
 +      await Bun.sleep(0)
 +      expect(ask).toHaveBeenCalledTimes(2)
 +      answer('denied')
-+      expect(await all).toEqual(['denied', 'denied'])
++      await expect(all).rejects.toThrow("isn't signed in at login.example yet")
 +      expect(servers.map((call) => call.mock.calls.length)).toEqual([2, 2])
++    })
++
++    it('says who closed a sign-in is not signed in yet, and offers it no more in this turn', async () => {
++      const signIns: SignInsUnderWay = new Map()
++      const ask = mock(async () => 'denied' as const)
++      const run = (state: string, turn = signIns) =>
++        callOnceVisited(serverGiving(signIn(state), 'read'), ask, () => 0, turn)
++      for (const state of ['list', 'search']) {
++        await expect(run(state)).rejects.toThrow(
++          /isn't signed in at login\.example yet: .* asking again brings the page back/,
++        )
++      }
++      expect(ask).toHaveBeenCalledTimes(1)
++      await expect(run('next question', new Map())).rejects.toThrow('asking again brings the page back')
++      expect(ask).toHaveBeenCalledTimes(2)
 +    })
 +
 +    it('asks for each call that needs a yes of its own', async () => {
@@ -419,10 +436,10 @@ index 0000000..71b9da2
 +})
 diff --git a/src/org-setup/call-once-visited.ts b/src/org-setup/call-once-visited.ts
 new file mode 100644
-index 0000000..5cc4a51
+index 0000000..155c5bb
 --- /dev/null
 +++ b/src/org-setup/call-once-visited.ts
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,113 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -487,7 +504,8 @@ index 0000000..5cc4a51
 + * Run a call. While the server answers that the person has to visit a page first, wait for them to come back and send the
 + * same call again. Only that answer repeats a call: the server has said it did not run. Any other answer or error, a lost
 + * connection included, ends the wait and is the call's result. A call that needs a sign-in another call is already asking
-+ * for waits for that answer instead of asking again.
++ * for waits for that answer instead of asking again. A sign-in page the person closed is no answer to the call itself, and
++ * isn't offered again in the same turn: they aren't signed in yet, and the assistant is told that.
 + */
 +export const callOnceVisited = async <T>(
 +  call: () => PromiseLike<T> | T,
@@ -521,6 +539,13 @@ index 0000000..5cc4a51
 +      visited.add(key)
 +      if (outcome === 'unavailable') {
 +        throw error
++      }
++      if (outcome === 'denied' && isSignIn(page.url)) {
++        signIns.set(key, asked)
++        throw new Error(
++          `This did not run, because the user isn't signed in at ${new URL(page.url).host} yet: they closed the page for it. They refused nothing else. Say which service isn't connected yet, and that asking again brings the page back. Don't call this again in this answer.`,
++          { cause: error },
++        )
 +      }
 +      if (outcome !== 'approved') {
 +        return outcome
