@@ -1,0 +1,384 @@
+What was read in a service stays in the chat
+
+The organisation's server (Otari) ran the tools of connected services, such as Notion and Linear, itself, and the app kept only
+the answer. What was read was gone from the next request once the app ran a tool of its own, and from every follow-up.
+
+Now the app runs these tools through the server's documented calls: it asks for the services this person can use and their
+tools, offers them under the server's own names, and sends the server each call. Otari leaves a tool to the app when the app
+offers one of the same name. Sign-ins and the list of allowed tools stay with the server, and other apps see no change.
+
+A service that still needs this person's sign-in, or whose tools can't be listed within five seconds, is left to the server as
+before. After a failed list the app asks that service again two minutes later, so it holds up one message and not each.
+
+Only the organisation's own models are offered these tools. When a person changes the model of a chat, the app starts again from
+the chat's text, so what a service held isn't sent to the new model. One path sends saved tool results: the one for models
+without tools and for a server without a key. It now leaves these results out. After a restart the app rebuilds a chat from its
+text too, so results are gone then, as with every other tool.
+
+Drop this when the app keeps the results of tools that Otari ran, or when Otari keeps them itself.
+
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index a7e0434..cac49d5 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -27,6 +27,7 @@ import { type AccessReport, noteRefused, noteShared } from '@/org-setup/access-r
+ import { type AskToVisit, callOnceVisited, type SignInsUnderWay } from '@/org-setup/call-once-visited'
+ import { sendOnceMoreIfLost } from '@/org-setup/lost-connection'
+ import { isSamePerson, orgServer } from '@/org-setup/org-setup'
++import { serviceTools, withoutServiceResults } from '@/org-setup/service-tools'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -1034,6 +1035,8 @@ export const prepareAiRequestConfig = async ({
+     registeredMiniAppTools.add(name)
+   }
+   telemetry?.startPhase('mcp_discovery')
++  const services = supportsTools && isSame ? await serviceTools(db, model, baseFetch) : { tools: {}, mcpTools: {} }
++  Object.assign(appToolset, { ...services.tools, ...appToolset })
+   const merged = supportsTools
+     ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
+         memoryAccess,
+@@ -1059,6 +1062,7 @@ export const prepareAiRequestConfig = async ({
+         memoryTools: {},
+       }
+   telemetry?.endPhase('mcp_discovery')
++  merged.mcpTools = { ...services.mcpTools, ...merged.mcpTools }
+   if (merged.connectionToolNames.size > 0) {
+     merged.toolset[loadToolsToolName] = createLoadToolsTool(merged.connectionToolNames)
+   }
+@@ -1462,7 +1466,7 @@ export const aiFetchStreamingResponse = async ({
+         telemetry?.startPhase('attachment_hydration')
+         const historyMessages = embeddedSurface === 'mini-app' ? supersedeAppContextResults(messages) : messages
+         const baseMessages = await convertToModelMessages(
+-          hydrateQuotesAsText(await hydrateAttachmentsAsFileParts(historyMessages)),
++          hydrateQuotesAsText(await hydrateAttachmentsAsFileParts(withoutServiceResults(historyMessages))),
+         )
+         telemetry?.endPhase('attachment_hydration')
+         let currentInput = assembleBuiltInModelInput(stableSystemPrompt, baseMessages, volatileSystemNotes)
+diff --git a/src/org-setup/service-tools.test.ts b/src/org-setup/service-tools.test.ts
+new file mode 100644
+index 0000000..14a69ca
+--- /dev/null
++++ b/src/org-setup/service-tools.test.ts
+@@ -0,0 +1,155 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
++import { toPiAgentTools } from '@shared/agent-core'
++import { saveProviderConnection } from '@/dal/provider-connections'
++import { getDb } from '@/db/database'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import type { ThunderboltUIMessage } from '@/types'
++import { resting, serviceTools, withoutServiceResults } from './service-tools'
++
++const origin = 'https://ai.example.org'
++const read = {
++  name: 'notion-fetch',
++  description: 'Read a page',
++  input_schema: { type: 'object' },
++  annotations: { readOnlyHint: true },
++}
++const answers = (over: Record<string, () => Response | Promise<Response>> = {}) => {
++  const asked: { path: string; body?: Record<string, unknown>; key: string | null }[] = []
++  const byPath: Record<string, () => Response | Promise<Response>> = {
++    '/servers': () =>
++      Response.json({
++        servers: [
++          { id: 'n', name: 'notion' },
++          { id: 'l', name: 'linear', sign_in_required: true },
++        ],
++      }),
++    '/servers/n/tools': () => Response.json({ server_revision: 'r1', tools: [read] }),
++    '/execute': () => Response.json({ content: [{ type: 'text', text: 'The page' }] }),
++    ...over,
++  }
++  const fetchFn = mock(async (input: RequestInfo | URL, init?: RequestInit) => {
++    const path = String(input).replace(`${origin}/api/v1/mcp`, '')
++    asked.push({
++      path,
++      key: new Headers(init?.headers).get('authorization'),
++      body: init?.body ? JSON.parse(String(init.body)) : undefined,
++    })
++    return byPath[path]()
++  })
++  return { asked, fetchFn: fetchFn as unknown as FetchFn }
++}
++
++describe('the tools of the services the organisation reads for a person', () => {
++  let connection: string
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    spyOn(console, 'warn').mockImplementation(() => {})
++    localStorage.setItem('org-setup', JSON.stringify({ origin }))
++    connection = await saveProviderConnection(getDb(), {
++      provider: 'otari',
++      name: 'Otari',
++      url: `${origin}/api/v1`,
++      authMethod: 'oauth',
++      credentials: { access_token: 'the-key' },
++    })
++  })
++  afterEach(async () => {
++    localStorage.clear()
++    resting.clear()
++    mock.restore()
++    await resetTestDatabase()
++  })
++  const load = (fetchFn: FetchFn, within?: number) =>
++    serviceTools(getDb(), { providerConnectionId: connection }, fetchFn, within)
++  const run = async (fetchFn: FetchFn) => {
++    const [tool] = await toPiAgentTools((await load(fetchFn)).tools)
++    return tool.execute('c1', { id: 'p1' }, undefined)
++  }
++
++  it("are declared under the server's own names, and a call goes to it with the person's key and hands back the result", async () => {
++    const { asked, fetchFn } = answers()
++    const { tools, mcpTools } = await load(fetchFn)
++    expect(Object.keys(tools)).toEqual(['notion-fetch'])
++    expect(mcpTools['notion-fetch']).toMatchObject({ name: 'notion', isReadOnly: true })
++    expect((await run(fetchFn)).content).toEqual([{ type: 'text', text: 'The page' }])
++    const call = asked.at(-1)!
++    expect(call.key).toBe('Bearer the-key')
++    expect(call.body).toMatchObject({
++      mcp_server_id: 'n',
++      server_revision: 'r1',
++      tool_name: 'notion-fetch',
++      arguments: { id: 'p1' },
++    })
++  })
++
++  it('leave a service that needs a sign-in to the server', async () => {
++    const { asked, fetchFn } = answers()
++    await load(fetchFn)
++    expect(asked.map(({ path }) => path)).toEqual(['/servers', '/servers/n/tools'])
++  })
++
++  it('are left to the server when it refuses, fails or never answers', async () => {
++    const never = () => new Promise<Response>(() => {})
++    for (const wrong of [() => new Response('', { status: 403 }), () => new Response('no json'), never]) {
++      for (const path of ['/servers', '/servers/n/tools']) {
++        const { fetchFn } = answers({ [path]: wrong })
++        resting.clear()
++        const cut = ((input: RequestInfo | URL, init?: RequestInit) =>
++          Promise.race([
++            fetchFn(input, init),
++            new Promise((_, no) => init?.signal?.addEventListener('abort', () => no(init.signal?.reason))),
++          ])) as unknown as FetchFn
++        expect((await load(cut, 50)).tools).toEqual({})
++      }
++    }
++  })
++
++  it('are not asked for again right after a service failed to list them', async () => {
++    const { asked, fetchFn } = answers({ '/servers/n/tools': () => new Response('', { status: 502 }) })
++    await load(fetchFn)
++    await load(fetchFn)
++    expect(asked.map(({ path }) => path)).toEqual(['/servers', '/servers/n/tools', '/servers'])
++  })
++
++  it('leave nothing they read in a request that carries saved results; other tools keep theirs', () => {
++    const part = (toolName: string) => ({
++      type: 'dynamic-tool' as const,
++      toolName,
++      toolCallId: toolName,
++      state: 'output-available' as const,
++      input: {},
++      output: 'The page',
++    })
++    const url = `${origin}/api/v1/mcp/servers/n`
++    const chat: ThunderboltUIMessage[] = [
++      {
++        id: 'm',
++        role: 'assistant',
++        metadata: { mcpTools: { 'notion-fetch': { name: 'notion', url, toolName: 'notion-fetch' } } },
++        parts: [part('notion-fetch'), part('another'), { type: 'text', text: 'An answer' }],
++      },
++    ]
++    expect(withoutServiceResults(chat)[0].parts).toEqual(chat[0].parts.slice(1))
++  })
++
++  it("are not offered to a model that isn't the organisation's", async () => {
++    const { asked, fetchFn } = answers()
++    const { tools } = await serviceTools(getDb(), { providerConnectionId: 'another' }, fetchFn)
++    expect(tools).toEqual({})
++    expect(asked).toEqual([])
++  })
++
++  it('tell the model of a sign-in that ended, with its link, and of any other failure', async () => {
++    const link = `${origin}/api/v1/mcp-connections/sign-in#ticket=t`
++    const ended = answers({ '/execute': () => Response.json({ detail: 'no', sign_in_url: link }, { status: 403 }) })
++    await expect(run(ended.fetchFn)).rejects.toThrow(link)
++    const down = answers({ '/execute': () => Response.json({ detail: 'It is down' }, { status: 502 }) })
++    await expect(run(down.fetchFn)).rejects.toThrow('It is down')
++  })
++})
+diff --git a/src/org-setup/service-tools.ts b/src/org-setup/service-tools.ts
+new file mode 100644
+index 0000000..d9ca0ee
+--- /dev/null
++++ b/src/org-setup/service-tools.ts
+@@ -0,0 +1,160 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { dynamicTool, getToolName, isToolUIPart, jsonSchema, type JSONSchema7, type Tool } from 'ai'
++import { z } from 'zod'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { getOtariEndpoints } from '@/lib/otari-auth'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import type { Model, ThunderboltUIMessage, UIMessageMetadata } from '@/types'
++import { getJoined, modelsKey } from './org-setup'
++
++const listed = z.object({
++  servers: z.array(z.object({ id: z.string(), name: z.string(), sign_in_required: z.boolean().default(false) })),
++})
++const offered = z.object({
++  server_revision: z.string(),
++  tools: z.array(
++    z.object({
++      name: z.string(),
++      description: z.string().nullish(),
++      input_schema: z.record(z.string(), z.unknown()),
++      annotations: z.object({ readOnlyHint: z.boolean().optional() }).nullish(),
++    }),
++  ),
++})
++const answered = z.looseObject({
++  content: z.array(z.looseObject({ type: z.string() })),
++  isError: z.boolean().optional(),
++})
++const refused = z.object({ detail: z.string(), sign_in_url: z.string().nullish() })
++
++type Result = z.infer<typeof answered>
++type ServiceTools = { tools: Record<string, Tool>; mcpTools: NonNullable<UIMessageMetadata['mcpTools']> }
++
++const say = (text: string): Result => ({ content: [{ type: 'text', text }], isError: true })
++
++/** A tool's result as the model gets it: its text and pictures, and anything else as JSON. */
++const forModel = ({ content, ...rest }: Result) => ({
++  type: 'content' as const,
++  value: (content.length > 0 ? content : [{ type: 'other', ...rest }]).map((part) =>
++    part.type === 'text'
++      ? { type: 'text' as const, text: String(part.text) }
++      : part.type === 'image'
++        ? { type: 'image-data' as const, data: String(part.data), mediaType: String(part.mimeType) }
++        : { type: 'text' as const, text: JSON.stringify(part) },
++  ),
++})
++
++/** Until when a service whose tools could not be listed is left to the server, so that it holds up one message and not each. */
++export const resting = new Map<string, number>()
++const restMs = 2 * 60_000
++
++/**
++ * A chat without what its tools read in the organisation's services, for the requests that carry saved results. Those go to
++ * models that the agent can't run, such as one without tools or one on this computer without a key. After a change of model
++ * the agent itself starts again from the chat's text.
++ */
++export const withoutServiceResults = (messages: ThunderboltUIMessage[]): ThunderboltUIMessage[] =>
++  messages.map((message) => ({
++    ...message,
++    parts: message.parts.filter(
++      (part) =>
++        !isToolUIPart(part) || !message.metadata?.mcpTools?.[getToolName(part)]?.url.includes('/api/v1/mcp/servers/'),
++    ),
++  }))
++
++/**
++ * The tools of the services that the organisation's server reads for this person, run by the app. The server would run them
++ * itself, but then their results are gone from the chat with the app's next request. A tool declared here under the server's
++ * own name takes the place of the server's.
++ *
++ * Only for a model of the organisation: what a service holds goes to no other. A service that still needs this person's
++ * sign-in, or that can't be listed now, is left to the server, which offers its sign-in link or its tools as before.
++ */
++export const serviceTools = async (
++  db: AnyDrizzleDatabase,
++  model: Pick<Model, 'providerConnectionId'>,
++  fetchFn: FetchFn,
++  listWithinMs = 5000,
++): Promise<ServiceTools> => {
++  const found: ServiceTools = { tools: {}, mcpTools: {} }
++  const joined = getJoined()
++  const { id, key } = await modelsKey(db)
++  if (!joined || !key || model.providerConnectionId !== id) {
++    return found
++  }
++  const base = `${getOtariEndpoints(joined.origin).api}/mcp`
++  const ask = (path: string, signal: AbortSignal, body?: object) =>
++    fetchFn(`${base}${path}`, {
++      method: body ? 'POST' : 'GET',
++      headers: { Authorization: `Bearer ${key}`, ...(body && { 'Content-Type': 'application/json' }) },
++      body: body && JSON.stringify(body),
++      credentials: 'omit',
++      redirect: 'error',
++      signal,
++    })
++  const inTime = AbortSignal.timeout(listWithinMs)
++  const list = async <T>(path: string, schema: z.ZodType<T>) => {
++    const response = await ask(path, inTime)
++    if (!response.ok) {
++      throw new Error(`${path} answered ${response.status}`)
++    }
++    return schema.parse(await response.json())
++  }
++
++  const { servers } = await list('/servers', listed).catch((error) => {
++    console.warn("The organisation's services could not be listed; its server runs their tools", error)
++    return { servers: [] }
++  })
++  const ready = servers.filter(({ id, sign_in_required }) => !sign_in_required && (resting.get(id) ?? 0) < Date.now())
++  const lists = await Promise.allSettled(ready.map((server) => list(`/servers/${server.id}/tools`, offered)))
++  for (const [i, server] of ready.entries()) {
++    const result = lists[i]
++    if (result.status === 'rejected') {
++      resting.set(server.id, Date.now() + restMs)
++      console.warn(
++        `The tools of "${server.name}" could not be listed; the organisation's server runs them`,
++        result.reason,
++      )
++      continue
++    }
++    for (const { name, description, input_schema: input, annotations } of result.value.tools) {
++      if (found.tools[name]) {
++        continue // the first service's, as on the server
++      }
++      found.tools[name] = dynamicTool({
++        description: description ?? name,
++        inputSchema: jsonSchema(input as JSONSchema7),
++        execute: async (args, { abortSignal }) => {
++          const response = await ask('/execute', abortSignal ?? new AbortController().signal, {
++            client_execution_id: crypto.randomUUID(),
++            mcp_server_id: server.id,
++            server_revision: result.value.server_revision,
++            tool_name: name,
++            arguments: args ?? {},
++          })
++          const body: unknown = await response.json().catch(() => null)
++          if (response.ok) {
++            return answered.parse(body)
++          }
++          const { detail, sign_in_url: link } = refused.catch({ detail: `${response.status}` }).parse(body)
++          return say(
++            link
++              ? `This person has to sign in to ${server.name} first. Give them this link, unchanged: ${link}`
++              : `${server.name} did not answer: ${detail}`,
++          )
++        },
++        toModelOutput: ({ output }) => forModel(output as Result),
++      })
++      found.mcpTools[name] = {
++        name: server.name,
++        url: `${base}/servers/${server.id}`,
++        toolName: name,
++        ...(annotations?.readOnlyHint && { isReadOnly: true }),
++      }
++    }
++  }
++  return found
++}
