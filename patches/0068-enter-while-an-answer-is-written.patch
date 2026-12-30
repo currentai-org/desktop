@@ -1,0 +1,148 @@
+Enter while an answer is being written says why the message waits
+
+While an answer was being written, Enter in the message box only added a line break, and nothing said that the message had
+not been sent. Enter now leaves the text as it is, and a line above the box says that the message stays there and can be
+sent when the assistant is done. The line goes when the work ends. Nothing is sent by itself. Shift and Enter still adds a
+line break, and so does Enter on a phone.
+
+Drop this when Thunderbolt sends or queues such a message, or says why it doesn't.
+
+diff --git a/src/components/chat/chat-prompt-input.test.tsx b/src/components/chat/chat-prompt-input.test.tsx
+index 6e2045e..cee1058 100644
+--- a/src/components/chat/chat-prompt-input.test.tsx
++++ b/src/components/chat/chat-prompt-input.test.tsx
+@@ -777,6 +777,62 @@ describe('ChatPromptInput', () => {
+     })
+   })
+ 
++  describe('Enter while an answer is being written', () => {
++    const line = /The assistant is still working/
++    type How = { mobile?: boolean; text?: string } & KeyboardEventInit
++    const press = async (status: 'streaming' | 'ready', { mobile = false, text = 'And then?', ...key }: How = {}) => {
++      const { mockUseChat, mockChatInstance } = setupStore(status)
++      render(<ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile(mobile)} />, {
++        wrapper: TestWrapper,
++      })
++      const box = screen.getByPlaceholderText<HTMLTextAreaElement>('Ask me anything…')
++      fireEvent.change(box, { target: { value: text } })
++      // false when the app took the key, so that the browser adds no line break
++      const lineBreak = await act(async () => fireEvent.keyDown(box, { key: 'Enter', ...key }))
++      return { box, lineBreak, sent: mockChatInstance.sendMessage }
++    }
++
++    it('keeps the message as it was typed and says why it was not sent', async () => {
++      const { box, lineBreak, sent } = await press('streaming')
++      expect(screen.getByText(line).closest('[role=status]')).toBeInTheDocument()
++      expect(lineBreak).toBe(false)
++      expect(box.value).toBe('And then?')
++      expect(sent).not.toHaveBeenCalled()
++    })
++
++    it.each<[string, How]>([
++      ['Shift and Enter', { shiftKey: true }],
++      ['Enter that ends a composed character', { isComposing: true }],
++      ['Enter on a phone', { mobile: true }],
++      ['Enter in an empty box', { text: '' }],
++    ])('leaves %s to the browser', async (_, how) => {
++      const { lineBreak } = await press('streaming', how)
++      expect(lineBreak).toBe(true)
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++    })
++
++    it('takes the line away when the work ends, and does not bring it back with the next answer', async () => {
++      const { mockUseChat } = setupStore()
++      const compaction = (compactionStatus: 'compacting' | 'idle') =>
++        act(async () => useChatStore.getState().updateSession('thread-1', { compactionStatus }))
++      await compaction('compacting')
++      render(<ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile()} />, { wrapper: TestWrapper })
++      const box = screen.getByPlaceholderText('Ask me anything…')
++      fireEvent.change(box, { target: { value: 'And then?' } })
++      await act(async () => fireEvent.keyDown(box, { key: 'Enter' }))
++      expect(screen.getByText(line)).toBeInTheDocument()
++      await compaction('idle')
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++      await compaction('compacting')
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++    })
++
++    it('says nothing when no answer is being written', async () => {
++      await press('ready')
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++    })
++  })
++
+   describe('backspace atomic chip deletion', () => {
+     const chipSkill = {
+       id: 'skill-1',
+diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
+index 1875285..5d83624 100644
+--- a/src/components/chat/chat-prompt-input.tsx
++++ b/src/components/chat/chat-prompt-input.tsx
+@@ -411,6 +411,11 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+     const [input, setInput, clearDraft] = useDraftInput(draftKey, { persist: !isNewChat })
+     const [attachments, setAttachments] = useState<AttachmentData[]>([])
+     const [attachError, setAttachError] = useState<string | null>(null)
++    // Enter was pressed while an answer was being written: the message waits in the box, and a line says so.
++    const [heldBack, setHeldBack] = useState(false)
++    if (heldBack && !isBusy) {
++      setHeldBack(false)
++    }
+     // Quote-reply passages pulled in from the "Reply" button on a response. Held
+     // in a per-thread store (not local state) so that button — which lives deep
+     // in the message list — can add to the composer without prop-drilling.
+@@ -996,6 +1001,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+       [addSkillChip],
+     )
+ 
++    const hasMessage = input.trim().length > 0 || attachments.length > 0 || quotes.length > 0
++
+     // Backspace treats a display-title chip (`/Daily Brief`) as atomic: one
+     // press removes the whole token instead of eating it a letter at a time.
+     const handleTextareaKeyDown = useCallback(
+@@ -1029,8 +1036,22 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+           }
+         }
+         handleSlashKeyDown(e)
++        const pressedSend = e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isDefaultPrevented()
++        if (isBusy && !shouldInsertNewlineOnEnter && pressedSend && hasMessage) {
++          e.preventDefault()
++          setHeldBack(true)
++        }
+       },
+-      [minimalMode, displayNameToSlug, setInput, setCursorPos, handleSlashKeyDown],
++      [
++        minimalMode,
++        displayNameToSlug,
++        setInput,
++        setCursorPos,
++        handleSlashKeyDown,
++        isBusy,
++        shouldInsertNewlineOnEnter,
++        hasMessage,
++      ],
+     )
+ 
+     const handleSelectFromSlashPopup = useCallback(
+@@ -1133,6 +1154,13 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+                   {attachError}
+                 </ComposerAlert>
+               )}
++              {heldBack && isBusy && hasMessage && (
++                <ComposerAlert key="held-back" tone="info">
++                  <Trans>
++                    The assistant is still working. Your message stays here. Press Enter again when it is done.
++                  </Trans>
++                </ComposerAlert>
++              )}
+               {queuedAttachmentsBlockSend && (
+                 <ComposerAlert key="attachments-unsupported">
+                   <Trans>{agentName} can&apos;t take attachments. Remove the attached files to send.</Trans>
+@@ -1218,7 +1246,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+             showSubmitButton
+             onSubmit={handleSubmit}
+             // Allow sending an attachment even with no typed text (matches the Enter behavior).
+-            canSubmit={!sendBlocked && (input.trim().length > 0 || attachments.length > 0 || quotes.length > 0)}
++            canSubmit={!sendBlocked && hasMessage}
+             isLoading={isBusy || isConnecting}
+             isStreaming={isBusy}
+             isStopping={isStopping}
