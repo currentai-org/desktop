@@ -7,7 +7,8 @@ organisation's own server (Otari) opens with one press and is shown without its 
 so when the person comes back to its window it asks the question again by itself: once for each link they opened, and not over
 a draft, a running answer or a newer question. If they were too early, a button asks again. An answer that used a tool its
 server doesn't mark read-only may have changed something, so after one the app doesn't ask by itself: the button says that
-the same change could be made twice, and the person decides. This builds on 0004, 0005 and 0010.
+the same change could be made twice, and the person decides. The offers lie in front of the shortcuts and messages that the
+message box draws upward over the same place. This builds on 0004, 0005 and 0010.
 Drop it when upstream offers both sign-ins in the chat.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
@@ -203,7 +204,7 @@ new file mode 100644
 index 0000000..d4dd4a6
 --- /dev/null
 +++ b/src/org-setup/sign-in-again.test.tsx
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,323 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -313,6 +314,11 @@ index 0000000..d4dd4a6
 +      [expect.objectContaining({ serverId: 'org-tools', serverUrl: 'https://org-tools.example.org/mcp' })],
 +    ])
 +    expect(screen.queryByRole('status')).toBeNull()
++  })
++
++  it('lies in front of the shortcuts the message box draws over the same place, so its buttons can be pressed', async () => {
++    await show('Hello', { 'org-tools': [ended()] })
++    expect([...screen.getByRole('status').classList]).toEqual(expect.arrayContaining(['relative', 'z-10']))
 +  })
 +
 +  const mcpTools = { t: { name: 'org-tools', url: 'https://org-tools.example.org/mcp', toolName: 't' } }
@@ -705,7 +711,7 @@ index 0000000..d08c3a0
 +type NoticeProps = { isWaiting?: boolean; action?: string; onPress: () => void; other?: ReactNode; children: ReactNode }
 +
 +const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (
-+  <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
++  <div className="relative z-10 flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
 +    <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
 +    <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
 +    {other}

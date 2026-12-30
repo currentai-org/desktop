@@ -1,0 +1,62 @@
+The preferred name stays when Settings is opened again
+
+Preferences opens its Preferred Name field empty and fills it only when the stored name changes. When the page is opened a
+second time the name is already loaded, so nothing changes and the field stays empty. Clicking into it and out again then
+saves the empty field, and the assistant no longer knows the person's name. The field now starts with the stored name.
+
+Drop this when Thunderbolt's field starts with the stored name.
+
+diff --git a/src/settings/preferences.test.tsx b/src/settings/preferences.test.tsx
+index 36ab493..f8bbe75 100644
+--- a/src/settings/preferences.test.tsx
++++ b/src/settings/preferences.test.tsx
+@@ -411,6 +411,36 @@ describe('PreferencesSettingsPage — text fields commit on Enter', () => {
+     expect(stored?.value).toBe('Bobby')
+   })
+ 
++  it('shows the preferred name when the page is opened again, and keeps it when the field is only clicked', async () => {
++    await updateSettings(getDb(), { preferred_name: 'Bobby' })
++    const wrapper = createTestProvider({
++      authClient: createMockAuthClient({ session: authedSession }),
++      queryOptions: { defaultOptions: { queries: { gcTime: Infinity } } },
++    })
++    const open = () =>
++      render(
++        <SignInModalProvider>
++          <PreferencesSettingsPage isStandalone={() => false} />
++        </SignInModalProvider>,
++        { wrapper },
++      )
++    const settle = () => act(async () => void (await getClock().runAllAsync()))
++    const first = open()
++    await settle()
++    expect(screen.getByPlaceholderText('Your name')).toHaveValue('Bobby')
++    first.unmount()
++
++    open()
++    const input = screen.getByPlaceholderText('Your name')
++    expect(input).toHaveValue('Bobby')
++    fireEvent.focus(input)
++    fireEvent.blur(input)
++    await settle()
++
++    const [stored] = await getSettingsRecords(getDb(), ['preferred_name'])
++    expect(stored?.value).toBe('Bobby')
++  })
++
+   it('saves the typed location when Enter is pressed', async () => {
+     useLocalSettingsStore.setState({ cloudUrl: '' })
+     renderPage(createMockAuthClient({ session: null }))
+diff --git a/src/settings/preferences.tsx b/src/settings/preferences.tsx
+index 55f85b2..8ae67be 100644
+--- a/src/settings/preferences.tsx
++++ b/src/settings/preferences.tsx
+@@ -246,7 +246,7 @@ const PreferencesSettingsPage = ({ isStandalone = isTauri }: { isStandalone?: ()
+   const setLocalSetting = useLocalSettingsStore((s) => s.setLocalSetting)
+ 
+   // Local state for name input (only save on blur or Enter to avoid DB writes on every keystroke)
+-  const [nameInput, setNameInput] = useState('')
++  const [nameInput, setNameInput] = useState(preferredName.value || '')
+   const prevPreferredNameRef = useRef(preferredName.value)
+ 
+   /** What the UI actually renders in — the setting only pins it once seeded or chosen.

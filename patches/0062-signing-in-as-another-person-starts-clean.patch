@@ -1068,4 +1068,4 @@ index a026a76..6372d8a 100644
 +}
  
  const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (
-   <div className="flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
+   <div className="relative z-10 flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
