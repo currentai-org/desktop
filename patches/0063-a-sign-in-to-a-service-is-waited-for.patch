@@ -2,9 +2,9 @@ A sign-in to a service is waited for
 
 Somebody who opened a sign-in link in an answer and came back before they had finished used up the one time the app asks the
 question again by itself (0020). Now the app looks which services still need this person's sign-in, every three seconds and
-whenever they come back, for up to half an hour. It asks again once when one of them no longer does. Until then the notice
-says that it is waiting, and its button still asks at once. As before, it doesn't ask over a draft, a running answer or a newer
-question, nor after an answer that may have changed something.
+whenever they come back, for up to half an hour. It asks again once when one of them no longer does. Until then the notice says
+that it will, which stays true after a refusal, and its button still asks at once. As before, it doesn't ask over a draft, a
+running answer or a newer question, nor after an answer that may have changed something.
 It remembers which services were missing at the press, so it also notices a sign-in finished while another chat was open. With
 a draft in the box when the sign-in is done, it asks at the next return to the window, once the box is empty.
 
@@ -226,7 +226,7 @@ index 3f5e3be..eeb572e 100644
 +    await comeBack()
 +    await comeBack()
 +    expect(regenerate).not.toHaveBeenCalled()
-+    expect(screen.getByRole('status').textContent).toContain('Waiting for you to finish the sign-in')
++    expect(screen.getByRole('status').textContent).toContain('When you finish the sign-in')
 +    missing.delete('linear')
 +    await wait()
 +    await wait()
@@ -516,7 +516,7 @@ index 6372d8a..aa69a36 100644
    const putAway = (url: string) => {
      const urls = [...readNotNow(), url]
      localStorage.setItem(notNowKey, JSON.stringify(urls))
-@@ -190,8 +269,12 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
+@@ -190,8 +269,10 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
                Once you've signed in, ask again. This answer used a tool that can change things, so the same change could
                be made twice.
              </Trans>
@@ -524,9 +524,7 @@ index 6372d8a..aa69a36 100644
 +          ) : cannotSee ? (
              <Trans>Finish the sign-in in your browser, then come back here and ask again.</Trans>
 +          ) : (
-+            <Trans>
-+              Waiting for you to finish the sign-in in your browser. Then your question is asked again by itself.
-+            </Trans>
++            <Trans>When you finish the sign-in in your browser, your question is asked again by itself.</Trans>
            )}
          </Notice>
        )}
