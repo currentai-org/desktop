@@ -4,16 +4,25 @@ The sidebar's Sign in button opens Thunderbolt's own sign-in by email, with its 
 there: Sync This Device With Cloud, which would send the chats to Thunderbolt's cloud, and Use Cloud Proxy. Someone who
 joined an organisation has already signed in there, so the app no longer offers them these three. Sync or the proxy that
 is already on stays in Settings, so it can be turned off. An app without an organisation stays as it is.
+The button goes as soon as somebody has joined, with the settings that the set-up has read again at its end.
 
 The Network card keeps its indentation, so that the patch stays small.
 
 Drop this when Thunderbolt lets an organisation's file turn its own sign-in off.
 
 diff --git a/src/components/sidebar-footer.tsx b/src/components/sidebar-footer.tsx
-index d62372a..fe2a93f 100644
+index d62372a..bc5ac4c 100644
 --- a/src/components/sidebar-footer.tsx
 +++ b/src/components/sidebar-footer.tsx
-@@ -28,6 +28,7 @@ import { BrandGradientIcon } from '@/components/ui/brand-gradient-icon'
+@@ -4,6 +4,7 @@
+ 
+ import type { I18n } from '@lingui/core'
+ import { useConfigCapability } from '@/hooks/use-config-capability'
++import { useQuery } from '@tanstack/react-query'
+ import { msg } from '@lingui/core/macro'
+ import { Trans, useLingui } from '@lingui/react/macro'
+ import {
+@@ -28,6 +29,7 @@ import { BrandGradientIcon } from '@/components/ui/brand-gradient-icon'
  import { Button } from '@/components/ui/button'
  import { mobileCardMenuItemClass } from '@/components/ui/mobile-card-menu'
  import { NavLink } from '@/components/ui/nav-link'
@@ -21,27 +30,37 @@ index d62372a..fe2a93f 100644
  import { ResponsivePopover } from '@/components/ui/responsive-popover'
  import { MobileSidebarScrim } from '@/components/ui/scrim'
  import { SidebarFooter as ShadcnSidebarFooter, useSidebar } from '@/components/ui/sidebar'
-@@ -446,7 +447,8 @@ export const SidebarFooter = ({ className }: SidebarFooterProps) => {
+@@ -164,6 +166,8 @@ export const SidebarFooter = ({ className }: SidebarFooterProps) => {
+   const { i18n, t } = useLingui()
+   const minimalMode = useConfigCapability(selectMinimalMode)
+   const configLoaded = useConfigStore(selectConfigSettled)
++  // Under `settings`, which the set-up has read again when somebody has joined.
++  const { data: joined } = useQuery({ queryKey: ['settings', 'joined'], queryFn: getJoined, initialData: getJoined })
+   const formatters = useFormatters()
+   const authClient = useAuth()
+   const { isMobile, closeMobileSidebar, state } = useSidebar()
+@@ -446,7 +450,8 @@ export const SidebarFooter = ({ className }: SidebarFooterProps) => {
    // Minimal mode has no account or cloud control, and with it goes the dev menu;
    // the control also waits for `/config` so it never paints and then vanishes.
    // The mobile footer keeps its New Chat button, which nothing else on mobile offers.
 -  if (minimalMode || !configLoaded) {
 +  // Someone in an organisation has no use for an account at Thunderbolt, and its Sign in would pass for the organisation's.
-+  if (minimalMode || !configLoaded || (!user && getJoined())) {
++  if (minimalMode || !configLoaded || (!user && joined)) {
      if (!isMobile) {
        return null
      }
 diff --git a/src/org-setup/no-second-sign-in.test.tsx b/src/org-setup/no-second-sign-in.test.tsx
 new file mode 100644
-index 0000000..2d5bc32
+index 0000000..2ed3472
 --- /dev/null
 +++ b/src/org-setup/no-second-sign-in.test.tsx
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,110 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
-+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
++import { QueryClient, useQueryClient } from '@tanstack/react-query'
++import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 +import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 +import type { ReactElement, ReactNode } from 'react'
 +import { MemoryRouter } from 'react-router'
@@ -51,6 +70,7 @@ index 0000000..2d5bc32
 +import { SignInModalProvider } from '@/contexts'
 +import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
 +import { createMockAuthClient } from '@/test-utils/auth-client'
++import { getClock } from '@/testing-library'
 +import { createTestProvider } from '@/test-utils/test-provider'
 +import PreferencesSettingsPage from '@/settings/preferences'
 +import { useLocalSettingsStore } from '@/stores/local-settings-store'
@@ -92,6 +112,23 @@ index 0000000..2d5bc32
 +    cleanup()
 +    joined()
 +    show(<SidebarFooter />)
++    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
++  })
++
++  it('leaves the sidebar as soon as they have joined, without a reload', async () => {
++    let client = new QueryClient()
++    const Sidebar = () => {
++      client = useQueryClient()
++      return <SidebarFooter />
++    }
++    show(<Sidebar />)
++    await act(async () => void (await getClock().runAllAsync())) // nothing else is left that would draw it again
++    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeNull()
++    joined()
++    await act(async () => {
++      await client.invalidateQueries({ queryKey: ['settings'] }) // as the set-up's last step does
++      await getClock().runAllAsync()
++    })
 +    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull()
 +  })
 +
