@@ -1,11 +1,13 @@
 """The first minutes in the app on a Mac, after check-macos.sh opened it: the sign-in in the browser that macOS opens, the way
 back, and a first answer. It reads the screen and uses mouse and keyboard, as a person does."""
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 APP = "org.currentai.desktop"
+SITE = "https://ai.example.org/.well-known/ai-organisation"
 shots = Path("shots")
 shots.mkdir(exist_ok=True)
 
@@ -36,21 +38,38 @@ def find(words, whole=False, wait=90):
     raise RuntimeError(f"{words!r}: never in {wait} s. In front: {front()}. The screen reads: {[line for *_, line in seen]}")
 
 
-def browser():
-    """Safari opened once before, as on a computer in use. It draws a page of plain words, and then the page that is all button,
-    which it once left white: that one is only reported."""
-    subprocess.run(["open", "-a", "Safari", "https://ai.example.org/.well-known/ai-organisation"], check=True)
-    find("Example Shelter")
-    lines("browser-first")
-    subprocess.run(["open", "-a", "Safari", "https://ai.example.org/button/authorize?redirect_uri=none&state=none"], check=True)
-    try:
-        find("Yes, it is me", wait=20)
-        said = "the page that is all button shows too"
-    except RuntimeError:
-        said = "the page that is all button stays white"
-    lines("browser-button")
+def looks():
+    """Safari on one page after another, from the plainest to the made-up organisation's. Where the first white one comes says whose
+    fault it is: Safari's on this machine, the website's, its certificate's, or the page's. Each is reported and the next one still runs."""
+    curl = subprocess.run(["curl", "-sS", "-m", "20", "-o", "/dev/null", "-w", "%{http_code}", SITE], capture_output=True, text=True)
+    print("look  curl, the organisation's file:", curl.stdout, curl.stderr.strip(), flush=True)
+    trust = subprocess.run(["security", "verify-cert", "-c", "site.crt", "-p", "ssl", "-s", "ai.example.org"], capture_output=True, text=True)
+    print("look  macOS on the website's certificate:", (trust.stdout + trust.stderr).strip(), flush=True)
+    folder = Path("plain")
+    folder.mkdir(exist_ok=True)
+    (folder / "index.html").write_text("<!doctype html><title>Plain</title><h1>Plain words</h1>")
+    plain = subprocess.Popen([sys.executable, "-m", "http.server", "8123", "--bind", "127.0.0.1", "--directory", "plain"], stderr=subprocess.DEVNULL)
+    white = False
+    for name, address, words in (("a plain page on this machine", "http://127.0.0.1:8123/", "Plain words"),
+                                 ("a page on the internet", "https://example.com/", "documentation"),
+                                 ("the organisation's file", SITE, "Example Shelter"),
+                                 ("the page that is all button", "https://ai.example.org/button/authorize?redirect_uri=none&state=none", "Yes, it is me")):
+        subprocess.run(["open", "-a", "Safari", address], check=True)
+        try:
+            find(words, wait=25)
+            said = "shows"
+        except RuntimeError as e:
+            said, white = f"doesn't show. {e}", True
+        lines("look-" + name.replace(" ", "-").replace("'", ""))
+        print(f"look  Safari, {name}: {said}", flush=True)
+    plain.kill()
+    if white:
+        log = subprocess.run(["sudo", "log", "show", "--last", "2m", "--style", "compact", "--predicate",
+                              'process == "Safari" OR process BEGINSWITH "com.apple.WebKit"'], capture_output=True, text=True).stdout
+        (shots / "safari.log").write_text(log)
+        told = [line[:300] for line in log.splitlines() if re.search(r"error|fail|trust|certificate|crash|denied|terminat", line, re.I)]
+        print(f"Safari's own log, {len(told)} lines about a fault, the last 40:", *told[-40:], sep="\n", flush=True)
     subprocess.run(["open", "-b", APP], check=True)
-    return said
 
 
 def sign_in():
@@ -89,10 +108,12 @@ if sys.argv[1:] == ["website"]:  # as root
 else:
     website = subprocess.Popen(["sudo", sys.executable, __file__, "website"], stdout=subprocess.PIPE, text=True)
     assert website.stdout.readline() == "ready\n", "the made-up organisation didn't start"
-    for name, step in (("the browser draws a page", browser), ("sign-in, and back to the app", sign_in), ("a first answer, with a web search", first_answer)):
+    looks()
+    print("the website so far:", Path("asked.log").read_text(), sep="\n", flush=True)
+    for name, step in (("sign-in, and back to the app", sign_in), ("a first answer, with a web search", first_answer)):
         try:
             print(f"pass  {name}: {step() or ''}", flush=True)
         except Exception as e:
             lines("fail")
-            print("the website was asked for:", Path("asked.log").read_text() if Path("asked.log").exists() else "nothing", sep="\n", flush=True)
+            print("the website, all of it:", Path("asked.log").read_text(), sep="\n", flush=True)
             sys.exit(f"::error::{name}: {e}")
