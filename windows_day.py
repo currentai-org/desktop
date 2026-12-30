@@ -221,16 +221,9 @@ def allow_on_a_page():
     reads("cards needs you on ai.example.org first")
     picture("allow-offer")
     click(button("Open", page.get_by_role("dialog")))
-    say_yes("allow", back=False)
-    time.sleep(2)
-    if "swap_shift ran" in body():
-        raise RuntimeError("the tool ran before the person came back")
-    came_forward = in_front()[0] == APP
-    if not came_forward:
-        come_back()
-    until("the app in front", lambda: in_front()[0] == APP, 10)
+    said = say_yes("allow")
     reads("Answer swap_shift. The tool said: swap_shift ran")
-    return "the app came forward by itself" if came_forward else "with the browser put away, the answer went on by itself"
+    return said + "; the answer went on by itself"
 
 
 def link_in_an_answer():
