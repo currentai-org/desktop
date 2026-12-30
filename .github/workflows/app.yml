@@ -275,6 +275,10 @@ jobs:
         continue-on-error: true # new, and it reads the screen: it reports, and stops nothing yet
         timeout-minutes: 8
         run: python3 mac_day.py
+      - if: matrix.system == 'macos' && !cancelled()
+        continue-on-error: true # it reads the screen too, and stops nothing
+        timeout-minutes: 3
+        run: ./mac-first-open.sh app/currentai-desktop.dmg "$(cat brand/name)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
