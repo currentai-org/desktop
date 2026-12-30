@@ -67,7 +67,7 @@ def sign_in():
         if (name := re.search(r"Example page: (\w+)", told)) and name[1] not in pressed and "Yes, it is me" in told and front() != APP:
             lines(f"browser-{name[1]}")
             print("the press:", said := safari("press", "Yes, it is me"), flush=True)
-            if said.startswith(("AXLink", "AXButton")):  # else nothing was pressed
+            if said.strip().endswith(": pressed"):  # else nothing was
                 pressed.append(name[1])
                 clicked = time.time()
         time.sleep(2)
@@ -95,5 +95,6 @@ else:
             print(f"pass  {name}: {step() or ''}", flush=True)
         except Exception as e:
             lines("fail")
-            print("the website, all of it:", Path("asked.log").read_text(), sep="\n", flush=True)
+            asked = Path("asked.log")
+            print("the website, all of it:", asked.read_text() if asked.exists() else "no asked.log", sep="\n", flush=True)
             sys.exit(f"::error::{name}: {e}")
