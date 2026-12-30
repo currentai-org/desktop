@@ -22,7 +22,7 @@ grep -rlE "@APP_(NAME|REPO)@" index.html src src-tauri/src | xargs sed -i "s|@AP
 sed -i 's|^authors = .*|authors = ["Current AI"]|' src-tauri/Cargo.toml
 
 # The page the browser ends on after a sign-in.
-sed -i "s|Thunderbolt|$name|g" src-tauri/src/oauth_complete.html
+sed -i "s|Thunderbolt|$name|g; s|Authentication Complete|You're signed in|" src-tauri/src/oauth_complete.html
 
 # macOS shows these two when the app first asks for the microphone or the camera.
 sed -i "s|<string>Thunderbolt uses|<string>$name uses|" src-tauri/Info.plist

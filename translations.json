@@ -348,5 +348,12 @@
     "es": "El asistente sigue trabajando. Tu mensaje se queda aquí. Vuelve a pulsar Intro cuando termine.",
     "pt-BR": "O assistente ainda está trabalhando. Sua mensagem fica aqui. Pressione Enter de novo quando ele terminar.",
     "ja": "アシスタントはまだ作業中です。メッセージはここに残ります。完了したら、もう一度 Enter キーを押してください。"
+  },
+  "Allow once": {
+    "de": "Einmal erlauben",
+    "fr": "Autoriser une fois",
+    "es": "Permitir una vez",
+    "pt-BR": "Permitir uma vez",
+    "ja": "1回だけ許可"
   }
 }
