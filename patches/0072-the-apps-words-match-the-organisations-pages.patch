@@ -5,7 +5,9 @@ counts for one call only, the app's button now says "Allow once" too. Where "Alw
 stays "Approve". What a press does is the same as before.
 
 A service's name came from the organisation's list as it is written there: "You haven't signed in to notion yet". One word in
-small letters now gets a capital, as on the approval page. Any other name stays as it is.
+small letters now gets a capital, as on the approval page, in the chat and under Connections in Settings. Any other name stays
+as it is. The connection to the organisation's models has the organisation's name there, no longer "Otari", for whoever signs in
+from now on.
 
 Drop this when Thunderbolt has a name to show for a server, and the organisation's page and the app take their button's words from
 one place.
@@ -45,8 +47,30 @@ index bd84e4b..a2a8439 100644
            </Button>
          </div>
        </div>
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 161e992..997458a 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -447,7 +447,7 @@ const signIns = { connect: connectOtari, searchStatus: loadOtariSearchStatus }
+ /** Get a key for the organisation's models in the browser. It takes the place of an older one, whose models stay. */
+ export const renewModelsKey = async (
+   db: AnyDrizzleDatabase,
+-  org: Pick<Org, 'origin'>,
++  org: Pick<Org, 'origin' | 'name'>,
+   signal: AbortSignal,
+   deps = signIns,
+ ) => {
+@@ -457,7 +457,7 @@ export const renewModelsKey = async (
+   const key = await deps.connect(org.origin, signal)
+   const connectionId = await saveProviderConnection(db, {
+     provider: 'otari',
+-    name: 'Otari',
++    name: org.name,
+     url: api,
+     authMethod: 'oauth',
+     credentials: { access_token: key },
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
-index 7d12899..b507bba 100644
+index 7d12899..6ef4caa 100644
 --- a/src/org-setup/sign-in-again.test.tsx
 +++ b/src/org-setup/sign-in-again.test.tsx
 @@ -207,12 +207,12 @@ describe('a first sign-in to a service of the organisation', () => {
@@ -85,27 +109,71 @@ index 7d12899..b507bba 100644
      expect(start.mock.calls as unknown[][]).toEqual([[expect.objectContaining({ serverId: id, serverUrl: tools.url })]])
      expect(mcp().servers.map(({ isConnected }) => isConnected)).toEqual([true, true])
 diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
-index f1fe031..b30c612 100644
+index f1fe031..3a6d2ea 100644
 --- a/src/org-setup/sign-in-again.tsx
 +++ b/src/org-setup/sign-in-again.tsx
-@@ -60,6 +60,9 @@ type ServerSignInProps = Pick<UseMcpServerOAuthOptions, 'startMcpOAuthFlow'> & {
- const lookEveryMs = 3000
- const lookForMs = 30 * 60_000
- 
-+/** A server's name as the person reads it, as on the organisation's approval page: one word in small letters gets a capital. */
-+const shownName = (name: string) => name.replace(/^[a-z](?=[a-z]*$)/, (first) => first.toUpperCase())
-+
- const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
- 
- const textOf = (message: ThunderboltUIMessage | undefined) =>
-@@ -131,8 +134,8 @@ export const ServerSignIn = ({
+@@ -19,6 +19,7 @@ import { type MCPServerConnection, useMCP } from '@/lib/mcp-provider'
+ import { isUnauthorizedError } from '@/lib/mcp-unauthorized-error'
+ import { fetch } from '@/lib/fetch'
+ import { createProxyFetch } from '@/lib/proxy-fetch'
++import { serverDisplayName } from '@/settings/connections/display'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { ThunderboltUIMessage } from '@/types'
+ import { comeForward } from './come-forward'
+@@ -131,8 +132,8 @@ export const ServerSignIn = ({
      ({ enabled, error, name, url }) =>
        enabled && isUnauthorizedError(error) && orgServer(url) && !notNow.includes(url) && names(question, name),
    )
 -  const endedName = ended?.name
 -  const unusedName = unused?.name
-+  const endedName = ended && shownName(ended.name)
-+  const unusedName = unused && shownName(unused.name)
++  const endedName = ended && serverDisplayName(ended)
++  const unusedName = unused && serverDisplayName(unused)
    const missing = useMissingSignIn()
    const mayRepeat = mayHaveChanged(messages.at(-1))
    const askAgain = () => {
+diff --git a/src/settings/connections/display.test.ts b/src/settings/connections/display.test.ts
+index c5cdc55..e54a89d 100644
+--- a/src/settings/connections/display.test.ts
++++ b/src/settings/connections/display.test.ts
+@@ -35,6 +35,11 @@ describe('serverDisplayName', () => {
+     expect(serverDisplayName(server({ name: 'My Server', url: 'https://api.example.com' }))).toBe('My Server')
+   })
+ 
++  it('gives a name of one word in small letters a capital, and leaves any other as it is', () => {
++    const names = ['notion', 'org-tools', 'deepWiki', 'my server', 'drive2']
++    expect(names.map((name) => serverDisplayName(server({ name })))).toEqual(['Notion', ...names.slice(1)])
++  })
++
+   it('falls back to the cleaned URL when the name is empty', () => {
+     expect(serverDisplayName(server({ name: '', url: 'https://api.example.com/mcp/' }))).toBe('api.example.com/mcp')
+   })
+diff --git a/src/settings/connections/display.ts b/src/settings/connections/display.ts
+index ed39c90..e31a6c7 100644
+--- a/src/settings/connections/display.ts
++++ b/src/settings/connections/display.ts
+@@ -20,9 +20,10 @@ export const cleanServerUrl = (url: string): string => {
+   }
+ }
+ 
+-/** Display title for an MCP server row/panel: its name, falling back to the cleaned URL. */
++/** Display title for an MCP server row/panel: its name, falling back to the cleaned URL. One word in small letters gets a
++ *  capital, as on the organisation's approval page. */
+ export const serverDisplayName = (server: { name: string; url: string | null }): string =>
+-  server.name || cleanServerUrl(server.url ?? '')
++  server.name?.replace(/^[a-z](?=[a-z]*$)/, (first) => first.toUpperCase()) || cleanServerUrl(server.url ?? '')
+ 
+ /** Case-insensitive match against a server's name and URL for the page search.
+  *  Accepts nullable fields structurally — rows synced from other devices can
+diff --git a/src/settings/connections/index.test.tsx b/src/settings/connections/index.test.tsx
+index 8a3d165..693534c 100644
+--- a/src/settings/connections/index.test.tsx
++++ b/src/settings/connections/index.test.tsx
+@@ -1447,7 +1447,7 @@ describe('ConnectionsPage tools refresh after reconnect', () => {
+       await getMcp().addServer({ id: serverId, name: 'srv', url, type: 'http', enabled: true })
+       await getClock().runAllAsync()
+     })
+-    await openServerDetail('srv')
++    await openServerDetail('Srv')
+     return serverId
+   }
+ 
