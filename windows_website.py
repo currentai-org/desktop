@@ -1,5 +1,6 @@
 """The made-up organisation as websites on this Windows computer or Mac, over https with a certificate it trusts, for windows_day.py
 and mac_day.py. A person presses Yes on each sign-in page. Needs an administrator, and on Windows Git for its openssl."""
+import html
 import http.server
 import json
 import ssl
@@ -28,6 +29,9 @@ def yes_page(path):
     issuer = f"https://{ROTA}" if "/rota/" in path else f"https://{organisation.HOST}"
     back = asked["redirect_uri"] + "?" + urlencode({"code": "made-up", "state": asked["state"], "iss": issuer})
     name = "connect" if "/rota/" in path else "tools" if "/tools/" in path else "models"
+    if sys.platform == "darwin":  # mac_day.py reads the words and presses them
+        link = html.escape(back)
+        return f"<!doctype html><title>Example page: {name}</title><p style='margin:200px;font-size:40px'><a href='{link}'>Yes, it is me</a>"
     return (f"<!doctype html><title>Example page: {name}</title><button style='position:fixed;inset:0;width:100%;font-size:3em' "
             f"onclick='location.href={json.dumps(back)}'>Yes, it is me</button>").replace("&", "&amp;")
 
@@ -130,12 +134,29 @@ def model(messages, offered):
 organisation.model = model
 
 
+def note(line):
+    """mac_day.py prints what the website was asked."""
+    with open("asked.log", "a") as log:
+        log.write(line + "\n")
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def finish_request(self, request, address):  # in the connection's own thread
+        try:
+            request.do_handshake()
+        except OSError as e:
+            return note(f"connection {address[1]}: no handshake: {e}")
+        note(f"connection {address[1]}: {request.version()}")
+        super().finish_request(request, address)
+
+
 class Website(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         status, headers, words = answer(self.headers["Host"], self.command, self.path, body, self.headers)
+        note(f"{self.command} {self.headers['Host']}{urlsplit(self.path).path} {status}")
         self.send_response(status)
         for header in {**headers, "Content-Length": str(len(words.encode()))}.items():
             self.send_header(*header)
@@ -149,6 +170,7 @@ class Website(http.server.BaseHTTPRequestHandler):
 
 
 def serve():
+    Path("asked.log").write_text("")
     Path("tls.cnf").write_text(
         "[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
         "[site]\nsubjectAltName=DNS:example.org,DNS:*.example.org\nextendedKeyUsage=serverAuth\n")
@@ -166,7 +188,7 @@ def serve():
         subprocess.run(command, check=True, capture_output=True)
     with open("/etc/hosts" if mac else r"C:\Windows\System32\drivers\etc\hosts", "a") as hosts:
         hosts.write(f"\n127.0.0.1 {' '.join(NAMES)}\n")
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 443), Website)
+    server = Server(("127.0.0.1", 443), Website)
     server.handle_error = lambda *_: None  # a browser that hangs up
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain("site.crt", "site.key")
