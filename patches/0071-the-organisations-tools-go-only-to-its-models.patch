@@ -116,7 +116,7 @@ index 0fb9d65..161e992 100644
  export const signInsChanged = 'org-setup-sign-ins-changed'
  const tellSignInsChanged = () => window.dispatchEvent(new Event(signInsChanged))
 diff --git a/src/org-setup/service-tools.test.ts b/src/org-setup/service-tools.test.ts
-index b1413da..9d38d6c 100644
+index b1413da..07b7eda 100644
 --- a/src/org-setup/service-tools.test.ts
 +++ b/src/org-setup/service-tools.test.ts
 @@ -4,12 +4,18 @@
@@ -140,7 +140,15 @@ index b1413da..9d38d6c 100644
  
  const origin = 'https://ai.example.org'
  const read = {
-@@ -65,8 +71,8 @@ describe('the tools of the services the organisation reads for a person', () =>
+@@ -50,6 +56,7 @@ describe('the tools of the services the organisation reads for a person', () =>
+   afterAll(teardownTestDatabase)
+   beforeEach(async () => {
+     spyOn(console, 'warn').mockImplementation(() => {})
++    resting.clear() // tests of other files use the same address
+     localStorage.setItem('org-setup', JSON.stringify({ origin }))
+     connection = await saveProviderConnection(getDb(), {
+       provider: 'otari',
+@@ -65,8 +72,8 @@ describe('the tools of the services the organisation reads for a person', () =>
      mock.restore()
      await resetTestDatabase()
    })
@@ -151,7 +159,7 @@ index b1413da..9d38d6c 100644
    const run = async (fetchFn: FetchFn) => {
      const [tool] = await toPiAgentTools((await load(fetchFn)).tools)
      return tool.execute('c1', { id: 'p1' }, undefined)
-@@ -117,25 +123,15 @@ describe('the tools of the services the organisation reads for a person', () =>
+@@ -117,25 +124,15 @@ describe('the tools of the services the organisation reads for a person', () =>
      expect(asked.map(({ path }) => path)).toEqual(['/servers', '/servers/n/tools', '/servers'])
    })
  
@@ -186,7 +194,7 @@ index b1413da..9d38d6c 100644
    })
  
    it("are not offered to a model that isn't the organisation's", async () => {
-@@ -153,3 +149,121 @@ describe('the tools of the services the organisation reads for a person', () =>
+@@ -153,3 +150,123 @@ describe('the tools of the services the organisation reads for a person', () =>
      await expect(run(down.fetchFn)).rejects.toThrow('It is down')
    })
  })
@@ -285,7 +293,9 @@ index b1413da..9d38d6c 100644
 +    const bodies: string[] = []
 +    const transport = Object.assign(
 +      async (_input: RequestInfo | URL, init?: RequestInit) => {
-+        bodies.push(String(init?.body))
++        if (init?.body) {
++          bodies.push(String(init.body))
++        }
 +        const chunk = { choices: [{ index: 0, delta: { content: 'Done.' }, finish_reason: 'stop' }] }
 +        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, {
 +          headers: { 'content-type': 'text/event-stream' },
