@@ -1,6 +1,7 @@
 """Installs the built Windows app on a clean machine and opens it: it shows our name, and Thunderbolt's nowhere.
+Then walks a member's first day in it, with the browser that Windows opens.
 
-  check-windows.py <the setup .exe> <name>      (needs an administrator and playwright)
+  check-windows.py <the setup .exe> <name>      (needs an administrator, playwright and pillow)
 """
 import os
 import subprocess
@@ -12,7 +13,9 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+import windows_website
 from member import no_cloud_for_a_member
+from windows_day import day
 
 setup, name = Path(sys.argv[1]).resolve(), sys.argv[2]
 subprocess.run([str(setup), "/S"], check=True, timeout=300)
@@ -61,7 +64,8 @@ late = threading.Timer(240, too_late)
 late.daemon = True  # an error below ends the run at once
 late.start()
 # Playwright takes any version of the app's browser part; Microsoft's Edge driver refuses every version but its own.
-page = sync_playwright().start().chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
+playwright = sync_playwright().start()
+page = playwright.chromium.connect_over_cdp("http://127.0.0.1:9222").contexts[0].pages[0]
 text, title = page.inner_text("body"), page.title()
 page.screenshot(path="first-screen.png")
 
@@ -79,6 +83,12 @@ if "organisation's address" not in text:
 if "Thunderbolt" in text:
     wrong.append("the first screen says Thunderbolt")
 wrong += no_cloud_for_a_member(lambda script: page.evaluate("() => {" + script + "}"))
+late.cancel()
+# On a new computer the browser's own welcome covers the first page it opens. Whoever has used it before has seen that.
+with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"Software\Policies\Microsoft\Edge") as key:
+    winreg.SetValueEx(key, "HideFirstRunExperience", 0, winreg.REG_DWORD, 1)
+windows_website.serve()
+wrong += day(playwright, app)
 print(text[:1500])
 print("\n".join(f"::error::{w}" for w in wrong) or "PASS")
 sys.stdout.flush()
