@@ -1,8 +1,8 @@
 name: App
 
 # Twice a day: tries the patches on Thunderbolt's main. When Thunderbolt has a new release, or our main has changed since
-# our last build, it also builds the app for Linux and Windows, opens both and publishes them as one prerelease. A pull
-# request builds and opens them, and the macOS app too, and publishes nothing.
+# our last build, it also builds the app for Linux, Windows and macOS, opens each and publishes them as one prerelease. The
+# macOS file is a trial: without it the others still go out, and the run ends red. A pull request publishes nothing.
 # Installed apps are offered only the release marked "latest"; a person marks one (README, "Offering a build").
 # Budget: 30 minutes.
 
@@ -199,14 +199,15 @@ jobs:
           name: first-screen
           path: '*.png'
 
-  # Windows, and on a pull request macOS too: nobody is offered that one yet.
+  # Windows and macOS. No certificate signs either.
   build-unsigned:
     needs: [find, source]
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "macos"]' || '["windows"]') }}
+        system: [windows, macos]
     runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'macos-26' }}
+    continue-on-error: ${{ matrix.system == 'macos' && github.event_name != 'pull_request' }} # Linux and Windows go out without it
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,8 +246,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "macos"]' || '["windows"]') }}
+        system: [windows, macos]
     runs-on: ${{ matrix.system == 'windows' && 'windows-2025' || 'macos-26' }}
+    continue-on-error: ${{ matrix.system == 'macos' && github.event_name != 'pull_request' }} # Linux and Windows go out without it
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -263,6 +265,16 @@ jobs:
           v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
       - if: matrix.system == 'macos'
         run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
+      - if: matrix.system == 'macos'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: opened-macos
+          path: app
+          retention-days: 7
+      - if: matrix.system == 'macos'
+        continue-on-error: true # new, and it reads the screen: it reports, and stops nothing yet
+        timeout-minutes: 8
+        run: python3 mac_day.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -292,6 +304,11 @@ jobs:
         with:
           name: unsigned-windows
           path: app
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: opened-macos
+          path: app
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
       - name: Sign and publish
         env:
@@ -306,7 +323,11 @@ jobs:
           ./sign.sh app "$VERSION" "$RUNNER_TEMP/update.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE"
           rm "$RUNNER_TEMP/update.key"
           for f in app/*.deb app/*.AppImage app/*.exe; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
-          printf '%s\n' "**Windows 10 or 11:** take \`currentai-desktop-setup.exe\`. Windows warns about it: see the link below." "" \
+          mac=()
+          if [ -e app/currentai-desktop.dmg ]; then
+            mac=("**Mac with an Apple chip, a trial:** take \`currentai-desktop.dmg\`. No Apple certificate signs it, so macOS stops it the first time: see the link below. It doesn't update itself." "")
+          fi
+          printf '%s\n' "${mac[@]}" "**Windows 10 or 11:** take \`currentai-desktop-setup.exe\`. Windows warns about it: see the link below." "" \
             "**Ubuntu or Debian:** take \`currentai-desktop.deb\`." "" \
             "**Another Linux:** take \`currentai-desktop.AppImage\`, make it executable and open it." "" \
             "[How to install and set it up](https://github.com/$GITHUB_REPOSITORY#install). The app uses the other files to update itself." "" \
@@ -314,6 +335,8 @@ jobs:
             "Source: https://github.com/thunderbird/thunderbolt/tree/$TAG and \`prepare.sh\` here." > notes.md
           gh release create "$RELEASE" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
             --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
+      - name: The Mac file is there too
+        run: '[ -e app/currentai-desktop.dmg ] || { echo "::error::published without the Mac file: see its two jobs"; exit 1; }'
 
   tell:
     needs: [upstream-main, find, source, build, keep-compiled, check, build-unsigned, check-unsigned, publish]

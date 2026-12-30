@@ -1,6 +1,6 @@
 # Potluck Desktop
 
-A desktop app for an organisation's own AI assistant, for Linux and Windows. It is a changed build of
+A desktop app for an organisation's own AI assistant, for Linux and Windows, with a trial for Mac. It is a changed build of
 [Thunderbolt](https://github.com/thunderbird/thunderbolt), published by [Current AI](https://www.currentai.org).
 
 Thunderbolt is made by Thunderbird Technologies Corporation. Potluck Desktop isn't made, checked or supported by them,
@@ -62,7 +62,17 @@ Take the newest release marked **Latest** from [Releases](../../releases).
 - **Debian and Ubuntu:** the `.deb`. Updating asks for the computer's password.
 - **Other Linux:** the `.AppImage`. Make it executable and open it. It updates in place, with no password.
 
-The app offers a new version when there is one.
+- **Mac with an Apple chip (M1 or later), a trial:** `currentai-desktop.dmg`. It doesn't run on an Intel Mac. No Apple certificate
+  signs it, so macOS can't say who made it. Go on only if the file came from this repository's Releases:
+  1. Open the file and drag Potluck Desktop to Applications. Open it there. macOS says that it can't check the app: close that message.
+  2. Open **System Settings**, then **Privacy & Security**. Near the bottom, beside Potluck Desktop, press **Open Anyway**. The
+     button is there only after you tried to open the app.
+  3. Confirm with the password of an administrator of the Mac. On a Mac that your organisation manages, this may be switched off.
+
+  It doesn't update itself: take the new file from Releases and replace the app in Applications. macOS may ask again. Its own
+  check for a new version, under Settings, says that it failed.
+
+On Windows and Linux the app offers a new version when there is one.
 
 ## Set up an organisation
 
@@ -161,8 +171,9 @@ and opens an issue. It also tries the patches and their tests on Thunderbolt's m
 language there. `translate.ts` stops the build when one is missing. It can't see a sentence that nobody marked.
 
 **Windows and macOS.** The Windows and Linux files are built from the same prepared source and go out in one release, or not at
-all: one bad entry in `latest.json` stops updates for everybody. A pull request also builds the macOS app and opens it. That
-build is kept with the run for a week and only for trying: no release holds it. Neither is signed with a certificate.
+all: one bad entry in `latest.json` stops updates for everybody. The macOS file
+is a trial. It joins the release when it was built and opened, and is not in `latest.json`: a Mac's update from one unsigned
+app to the next hasn't been tried. Without it the others still go out, and the run ends red. No certificate signs either.
 
 **Trial builds.** A pull request compiles for speed and reuses the dependencies that main's last build compiled, so don't
 judge the app's size or speed by its files. Their version says `-trial`. A build to publish starts from nothing, and stops if
