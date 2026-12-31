@@ -1,0 +1,49 @@
+The first circle says Thinking
+
+After a question the app shows a turning circle with nothing beside it until the model's first step, which can take several
+seconds. Upstream says Thinking once there is a step, and keeps a place for words beside the first circle that nothing
+fills. Now it says Thinking there too, in the same style.
+
+Drop this when upstream does.
+
+diff --git a/src/components/chat/synthetic-loading-part.test.tsx b/src/components/chat/synthetic-loading-part.test.tsx
+index 47a7cecd..3923a3eb 100644
+--- a/src/components/chat/synthetic-loading-part.test.tsx
++++ b/src/components/chat/synthetic-loading-part.test.tsx
+@@ -16,4 +16,10 @@ describe('SyntheticLoadingPart', () => {
+ 
+     expect(trigger).not.toHaveFocus()
+   })
++
++  it('says that the model thinks before its first step comes', () => {
++    render(<SyntheticLoadingPart isStreaming />)
++
++    expect(screen.getByTestId('loading-status')).toHaveTextContent('Thinking')
++  })
+ })
+diff --git a/src/components/chat/synthetic-loading-part.tsx b/src/components/chat/synthetic-loading-part.tsx
+index e1696dc0..36ff7b6d 100644
+--- a/src/components/chat/synthetic-loading-part.tsx
++++ b/src/components/chat/synthetic-loading-part.tsx
+@@ -2,6 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { Trans } from '@lingui/react/macro'
+ import { Loader2 } from 'lucide-react'
+ import { Expandable } from '../ui/expandable'
+ 
+@@ -15,11 +16,9 @@ export const SyntheticLoadingPart = ({ message = '', isStreaming }: SyntheticLoa
+     return null
+   }
+ 
+-  const displayMessage = message && message.trim().length > 0 ? message : '\u00A0'
+-
+   const titleNode = (
+-    <span data-testid="loading-status" className="text-sm text-secondary-foreground">
+-      {displayMessage}
++    <span data-testid="loading-status" className="text-xs text-muted-foreground italic animate-pulse">
++      {message.trim() || <Trans>Thinking</Trans>}
+     </span>
+   )
+ 
