@@ -181,13 +181,6 @@
     "pt-BR": "O login não foi concluído.",
     "ja": "サインインが完了しませんでした。"
   },
-  "Shown by {0}": {
-    "de": "Angezeigt von {0}",
-    "fr": "Affiché par {0}",
-    "es": "Mostrado por {0}",
-    "pt-BR": "Mostrado por {0}",
-    "ja": "{0} による表示"
-  },
   "{appName} needs you on {host} first": {
     "de": "Für {appName} müssen Sie zuerst etwas auf {host} erledigen",
     "fr": "{appName} a d'abord besoin de vous sur {host}",
