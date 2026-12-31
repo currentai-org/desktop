@@ -226,13 +226,33 @@ jobs:
           UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download/latest.json
           VERSION: ${{ needs.find.outputs.version }}
         run: |
-          ./build.sh src "$VERSION" update.pub
+          key=update.pub
+          if [ "$RUNNER_OS $GITHUB_EVENT_NAME" = "macOS pull_request" ]; then
+            brew install --quiet minisign
+            minisign -G -W -p trial.pub -s "$RUNNER_TEMP/trial.key" >/dev/null # the update key is out of a pull request's reach
+            key=trial.pub
+          fi
+          ./build.sh src "$VERSION" "$key"
           mkdir app
           cd src/src-tauri/target/release/bundle
           case $RUNNER_OS in
             Windows) cp nsis/*-setup.exe "$GITHUB_WORKSPACE/app/currentai-desktop-setup.exe" ;;
             macOS) cp dmg/*.dmg "$GITHUB_WORKSPACE/app/currentai-desktop.dmg" ;;
           esac
+      - name: A next version, for update-macos
+        if: matrix.system == 'macos' && github.event_name == 'pull_request'
+        env:
+          VERSION: ${{ needs.find.outputs.version }}
+        run: |
+          next=${VERSION/-trial/-trial.next}
+          app="src/src-tauri/target/release/bundle/macos/$(cat brand/name).app"
+          plutil -replace CFBundleShortVersionString -string "$next" "$app/Contents/Info.plist"
+          codesign --force --deep --preserve-metadata=entitlements,flags --sign - "$app"
+          mkdir app/update
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf app/update/currentai-desktop.app.tar.gz -C "$(dirname "$app")" "$(basename "$app")"
+          for f in currentai-desktop.deb currentai-desktop.AppImage currentai-desktop-setup.exe; do echo "not in this trial" > "app/update/$f"; done
+          ./sign.sh app/update "$next" "$RUNNER_TEMP/trial.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/trial"
+          rm "$RUNNER_TEMP/trial.key"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-${{ matrix.system }}
@@ -264,7 +284,9 @@ jobs:
           python -m venv v && v/Scripts/python -m pip install -q playwright==1.66.1 pillow==12.0.0
           v/Scripts/python check-windows.py app/currentai-desktop-setup.exe "$(cat brand/name)"
       - if: matrix.system == 'macos'
-        run: ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
+        run: |
+          ./check-macos.sh app/currentai-desktop.dmg "$(cat brand/name)"
+          COPYFILE_DISABLE=1 tar --no-xattrs -czf app/currentai-desktop.app.tar.gz -C /Applications "$(cat brand/name).app" # what an update takes
       - if: matrix.system == 'macos'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -277,7 +299,7 @@ jobs:
         run: python3 mac_day.py
       - if: matrix.system == 'macos' && !cancelled()
         continue-on-error: true # it reads the screen too, and stops nothing
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: ./mac-first-open.sh app/currentai-desktop.dmg "$(cat brand/name)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -326,7 +348,10 @@ jobs:
           (umask 077 && printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/update.key")
           ./sign.sh app "$VERSION" "$RUNNER_TEMP/update.key" "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE"
           rm "$RUNNER_TEMP/update.key"
-          for f in app/*.deb app/*.AppImage app/*.exe; do minisign -V -q -p update.pub -m "$f" -x "$f.sig"; done
+          for f in app/*.deb app/*.AppImage app/*.exe app/*.tar.gz; do
+            [ -e "$f" ] || continue # the Mac's, when it has none
+            minisign -V -q -p update.pub -m "$f" -x "$f.sig"
+          done
           mac=()
           if [ -e app/currentai-desktop.dmg ]; then
             mac=("**Mac with an Apple chip, a trial:** take \`currentai-desktop.dmg\`. No Apple certificate signs it, so macOS stops it the first time: see the link below. It doesn't update itself." "")
@@ -341,6 +366,43 @@ jobs:
             --title "$(cat brand/name) $VERSION" --notes-file notes.md app/*
       - name: The Mac file is there too
         run: '[ -e app/currentai-desktop.dmg ] || { echo "::error::published without the Mac file: see its two jobs"; exit 1; }'
+
+  # The Mac app takes an update, on a clean machine. After a release: from the release marked "latest" to the new one, signed with
+  # the update key. In a pull request: from its build to a marked copy of it. A stand-in for GitHub's website hands out the files,
+  # so "latest" stays as it is.
+  update-macos:
+    needs: [find, check-unsigned, publish]
+    if: ${{ !cancelled() && needs.check-unsigned.result == 'success' && (github.event_name == 'pull_request' || needs.publish.result == 'success') }}
+    runs-on: macos-26
+    continue-on-error: true # new, and it reads the screen: it reports, and stops nothing yet
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: opened-macos
+          path: old
+      - if: github.event_name == 'pull_request'
+        run: mv old/update update
+      - if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ needs.find.outputs.release }}
+        run: |
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern currentai-desktop.dmg --dir old
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern latest.json --pattern currentai-desktop.app.tar.gz --dir update
+      - run: ./check-macos.sh old/currentai-desktop.dmg "$(cat brand/name)"
+      - run: python3 mac_day.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: update-macos
+          path: |
+            first-screen.png
+            shots
 
   tell:
     needs: [upstream-main, find, source, build, keep-compiled, check, build-unsigned, check-unsigned, publish]

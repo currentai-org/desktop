@@ -12,8 +12,9 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import organisation
 
+UPDATE = Path("update")  # there in the walk of a Mac's update: a release's latest.json and packages, handed out as GitHub does
 ROTA = "rota.example.test"  # a second service, with a sign-in of its own, whose one change the person must approve
-NAMES = ["example.test", organisation.HOST, organisation.OUTSIDE, ROTA]
+NAMES = ["example.test", organisation.HOST, organisation.OUTSIDE, ROTA] + ["github.com"] * UPDATE.exists()
 ABOUT = "/.well-known/ai-organisation"
 ORGANISATION = {"schemaVersion": 1, "name": "Example Shelter", "model": organisation.MODEL, "company": "Example Models"}
 organisation.MEMBERS["mcpServers"].append({"name": "rota", "url": f"https://{ROTA}/mcp"})
@@ -94,6 +95,9 @@ def rota(method, path, body, headers):
 
 def answer(host, method, path, body, headers):
     at = urlsplit(path).path
+    if host == "github.com":
+        file = UPDATE / Path(at).name
+        return (200, {"Content-Type": "application/octet-stream"}, file.read_bytes()) if file.is_file() else (404, {}, "")
     if method == "OPTIONS":
         return 204, {**OPEN, "Access-Control-Allow-Methods": "*"}, ""
     if at == ABOUT:
@@ -156,12 +160,13 @@ class Website(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         status, headers, words = answer(self.headers["Host"], self.command, self.path, body, self.headers)
+        content = words if isinstance(words, bytes) else words.encode()
         note(f"{self.command} {self.headers['Host']}{urlsplit(self.path).path} {status}")
         self.send_response(status)
-        for header in {**headers, "Content-Length": str(len(words.encode()))}.items():
+        for header in {**headers, "Content-Length": str(len(content))}.items():
             self.send_header(*header)
         self.end_headers()
-        self.wfile.write(words.encode())
+        self.wfile.write(content)
 
     do_GET = do_OPTIONS = do_DELETE = do_POST
 
@@ -173,7 +178,7 @@ def serve():
     Path("asked.log").write_text("")
     Path("tls.cnf").write_text(
         "[req]\ndistinguished_name=dn\n[dn]\n[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n"
-        "[site]\nsubjectAltName=DNS:example.test,DNS:*.example.test\nextendedKeyUsage=serverAuth\n")
+        f"[site]\nsubjectAltName={','.join(f'DNS:{name}' for name in NAMES)}\nextendedKeyUsage=serverAuth\n")
     mac = sys.platform == "darwin"
     ossl = "/usr/bin/openssl" if mac else r"C:\Program Files\Git\usr\bin\openssl.exe"
     for command in (

@@ -1,7 +1,7 @@
-// A person's eyes and hands on a Mac, for check-macos.sh and mac_day.py. No WebDriver opens a Mac app as it ships.
+// A person's eyes and hands on a Mac, for check-macos.sh, mac_day.py and mac-first-open.sh. No WebDriver opens a Mac app as it ships.
 //   read <picture>    each line of text on it: its middle in points across and down, and the words
 //   front             the program in front
-//   click <x> <y>     type <words>     enter
+//   click <x> <y>     scroll <x> <y>     type <words>     enter
 //   page <program>            what its web page holds for a screen reader: the kind of each thing, and its words
 //   press <program> <words>   the link or button on that page with those words, as a screen reader presses it
 import AppKit
@@ -62,6 +62,9 @@ case "click":
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         post(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left))
     }
+case "scroll":
+    post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: Double(said[2])!, y: Double(said[3])!), mouseButton: .left))
+    post(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -10, wheel2: 0, wheel3: 0))
 case "type": for letter in said[2] { key(0, String(letter)) }
 case "enter": key(36)
 case "page": for thing in page(said[2]) where !words(thing).isEmpty { print("\(kind(thing))\t\(words(thing))") }
