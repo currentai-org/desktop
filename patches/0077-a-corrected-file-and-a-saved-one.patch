@@ -2,7 +2,8 @@ A corrected file takes the old one's place in the side view, and a save says whe
 
 After a correction, the answer ended with a new version of the file under the same name, while the side view still showed
 the old one. The old text could be taken for the corrected one. When an answer ends with a new version of the file that is
-open beside the chat, the side view now goes on to it. An older version opened after that stays open.
+open beside the chat, the side view now goes on to it. An older version opened after that stays open. The same holds
+for a file the person attached: after "correct my file" the new one is shown, and theirs opens again from their message.
 
 On a computer, the download arrow saved the file and said nothing. Phones already get "Saved report.docx to Downloads.";
 computers now get it too.
@@ -69,10 +70,25 @@ index aa4138b..988438d 100644
      )
  
 diff --git a/src/components/chat/created-file-card.test.tsx b/src/components/chat/created-file-card.test.tsx
-index e253cf7..96673b7 100644
+index e253cf7..fce3d57 100644
 --- a/src/components/chat/created-file-card.test.tsx
 +++ b/src/components/chat/created-file-card.test.tsx
-@@ -369,4 +369,89 @@ describe('the chip for a file the agent created', () => {
+@@ -2,12 +2,13 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { ContentViewProvider, useSideview } from '@/content-view/context'
++import { ContentViewProvider, useShowSideview, useSideview } from '@/content-view/context'
+ import { docxMime, pptxMime, xlsxMime } from '@/files/transformers'
+ import * as download from '@/lib/download'
+ import * as attachmentStorage from '@/lib/file-blob-storage'
+ import { getClock } from '@/testing-library'
+ import type { ThunderboltUIMessage } from '@/types'
++import { buildDocumentSideviewId } from '@/types/citation'
+ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import type { DynamicToolUIPart, ToolUIPart } from 'ai'
+ import { afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from 'bun:test'
+@@ -369,4 +370,154 @@ describe('the chip for a file the agent created', () => {
      expect(screen.getByRole('button', { name: 'Download report.docx' })).toBeDefined()
      expect(screen.getByText('Here is the report.').closest('.animate-in')).toBeNull()
    })
@@ -136,6 +152,71 @@ index e253cf7..96673b7 100644
 +        expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
 +        view.unmount()
 +      }
++    })
++
++    /** "Correct my file": the new version is what they want to see, and their own file is still in their message. */
++    it("takes the place of the person's own attached file of that name, which opens again", async () => {
++      const OpenAttached = () => {
++        const show = useShowSideview()
++        const id = buildDocumentSideviewId({ fileId: 'attached', fileName: 'report.docx' })
++        return <button onClick={() => show?.('local-file', id)}>attached</button>
++      }
++      const attachedChat = (holdFiles: boolean) => (
++        <ContentViewProvider>
++          <OpenAttached />
++          <AssistantMessage message={answer('m1', report)} isStreaming={false} holdFiles={holdFiles} />
++          <OpenSideview />
++        </ContentViewProvider>
++      )
++      const view = render(attachedChat(true))
++      await settle()
++      fireEvent.click(screen.getByText('attached'))
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|attached:report.docx')
++
++      view.rerender(attachedChat(false))
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
++
++      fireEvent.click(screen.getByText('attached'))
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|attached:report.docx')
++    })
++
++    it('goes to the last of two versions in one answer, also when the older one is read last', async () => {
++      const older = Promise.withResolvers<void>()
++      getAttachment.mockImplementation(async (id) => {
++        if (id === 'file-5') {
++          await older.promise
++        }
++        return { ...storedFiles[0], id }
++      })
++      const twice: ThunderboltUIMessage = {
++        id: 'm2',
++        role: 'assistant',
++        parts: [
++          finishedCall({ ok: true, files: [{ ...report, id: 'file-5' }], logs: '' }),
++          { type: 'text', text: 'One more correction.' },
++          { ...finishedCall({ ok: true, files: [corrected], logs: '' }), toolCallId: 'call-2' },
++        ],
++      }
++      const twoVersions = (holdFiles: boolean) => (
++        <ContentViewProvider>
++          <AssistantMessage message={answer('m1', report)} isStreaming={false} />
++          <AssistantMessage message={twice} isStreaming={false} holdFiles={holdFiles} />
++          <OpenSideview />
++        </ContentViewProvider>
++      )
++      const view = render(twoVersions(true))
++      await settle()
++      openFirst()
++      view.rerender(twoVersions(false))
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-9:report.docx')
++
++      fireEvent.click(screen.getByText('1 earlier version'))
++      older.resolve()
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-9:report.docx')
 +    })
 +
 +    it('stays where it is when an old chat with a newer version is opened', async () => {
