@@ -1,0 +1,60 @@
+No voice button in an organisation
+
+With an empty message box the Send button turns into "Start voice mode". That sends what is said to Thunderbolt's hosted speech
+service and has nothing to do with the organisation. Without an account there, a press opened a sign-in for one, under this app's
+own name, and asked for an email address. Someone who joined an organisation no longer sees the button; Send stays there, off until
+something is typed. Without an organisation nothing changes.
+
+Drop this when voice mode can use the organisation's own server.
+
+diff --git a/src/components/chat/chat-prompt-input.test.tsx b/src/components/chat/chat-prompt-input.test.tsx
+index cee1058..a103b96 100644
+--- a/src/components/chat/chat-prompt-input.test.tsx
++++ b/src/components/chat/chat-prompt-input.test.tsx
+@@ -1613,6 +1613,22 @@ describe('ChatPromptInput', () => {
+     })
+   })
+ 
++  it('renders no voice mode button for a member of an organisation', () => {
++    localStorage.clear()
++    localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://assistant.example.org' }))
++    useConfigStore.setState({ config: {}, configLoaded: true })
++    const { mockUseChat } = setupStore()
++    render(
++      <ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile()} useWarmAcpCommands={noWarmUp} />,
++      { wrapper: TestWrapper },
++    )
++
++    expect(screen.queryByRole('button', { name: 'Start voice mode' }) !== null).toBe(false)
++    expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled()
++    localStorage.clear()
++    useConfigStore.setState({ config: {}, configLoaded: false })
++  })
++
+   it('renders no voice mode button until config settles', () => {
+     localStorage.clear()
+     useConfigStore.setState({ config: {}, configLoaded: false })
+diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
+index 5d83624..5960997 100644
+--- a/src/components/chat/chat-prompt-input.tsx
++++ b/src/components/chat/chat-prompt-input.tsx
+@@ -45,6 +45,7 @@ import {
+   useOrgSkills as useOrgSkills_default,
+ } from '@/skills/use-skills'
+ import { type AttachmentData, type Model, type Skill } from '@/types'
++import { getJoined } from '@/org-setup/org-setup'
+ import { ServiceChips } from '@/org-setup/service-chips'
+ import { useChat as useChat_default } from '@ai-sdk/react'
+ import type { MessageDescriptor } from '@lingui/core'
+@@ -1267,7 +1268,10 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+             footerEndElements={footerEndElements}
+             // Empty + idle composer shows the voice-mode trigger in the send slot (swaps back to Send
+             // once there's input); withheld in minimal mode and until config settles.
+-            emptyStateAction={minimalMode || !configSettled ? undefined : <VoiceModeButton onStart={voice.start} />}
++            // None in an organisation: voice mode records for Thunderbolt's hosted speech service, not the organisation's.
++            emptyStateAction={
++              minimalMode || !configSettled || getJoined() ? undefined : <VoiceModeButton onStart={voice.start} />
++            }
+             // No overlay in minimal mode or for a sealed agent: its presence makes the textarea text transparent.
+             renderOverlay={
+               minimalMode || isSealedAgent
