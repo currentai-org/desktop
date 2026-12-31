@@ -2,7 +2,8 @@ Enter while an answer is being written says why the message waits
 
 While an answer was being written, Enter in the message box only added a line break, and nothing said that the message had
 not been sent. Enter now leaves the text as it is, and a line above the box says that the message stays there and can be
-sent when the assistant is done. The line goes when the work ends. Nothing is sent by itself. Shift and Enter still adds a
+sent when the assistant is done. When the assistant waits for the person's answer to a question on the screen, the line
+says that instead. It goes when the work ends. Nothing is sent by itself. Shift and Enter still adds a
 line break, and so does Enter on a phone.
 
 Drop this when Thunderbolt sends or queues such a message, or says why it doesn't.
@@ -11,7 +12,7 @@ diff --git a/src/components/chat/chat-prompt-input.test.tsx b/src/components/cha
 index 6e2045e..cee1058 100644
 --- a/src/components/chat/chat-prompt-input.test.tsx
 +++ b/src/components/chat/chat-prompt-input.test.tsx
-@@ -777,6 +777,62 @@ describe('ChatPromptInput', () => {
+@@ -777,6 +777,77 @@ describe('ChatPromptInput', () => {
      })
    })
  
@@ -49,6 +50,21 @@ index 6e2045e..cee1058 100644
 +      expect(screen.queryByText(line)).not.toBeInTheDocument()
 +    })
 +
++    it('says that the assistant waits for the person while a question to them is open', async () => {
++      const { mockUseChat } = setupStore('streaming')
++      render(<ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile()} />, { wrapper: TestWrapper })
++      const box = screen.getByPlaceholderText('Ask me anything…')
++      fireEvent.change(box, { target: { value: 'Yes, go ahead' } })
++      await act(async () => fireEvent.keyDown(box, { key: 'Enter' }))
++      await act(async () =>
++        useChatStore.getState().updateSession('thread-1', { miniAppApprovalQueue: [{ id: 'one' } as never] }),
++      )
++      expect(screen.getByText(/The assistant is waiting for you/)).toBeInTheDocument()
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++      await act(async () => useChatStore.getState().updateSession('thread-1', { miniAppApprovalQueue: [] }))
++      expect(screen.getByText(line)).toBeInTheDocument()
++    })
++
 +    it('takes the line away when the work ends, and does not bring it back with the next answer', async () => {
 +      const { mockUseChat } = setupStore()
 +      const compaction = (compactionStatus: 'compacting' | 'idle') =>
@@ -78,7 +94,16 @@ diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/cha
 index 1875285..5d83624 100644
 --- a/src/components/chat/chat-prompt-input.tsx
 +++ b/src/components/chat/chat-prompt-input.tsx
-@@ -411,6 +411,11 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -289,6 +289,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+       retriesExhausted,
+       stopping,
+       compactionStatus,
++      miniAppApprovalQueue,
++      pendingPermission,
+       selectedAgent,
+       selectedModel,
+     } = useCurrentChatSession()
+@@ -411,6 +413,12 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
      const [input, setInput, clearDraft] = useDraftInput(draftKey, { persist: !isNewChat })
      const [attachments, setAttachments] = useState<AttachmentData[]>([])
      const [attachError, setAttachError] = useState<string | null>(null)
@@ -87,10 +112,11 @@ index 1875285..5d83624 100644
 +    if (heldBack && !isBusy) {
 +      setHeldBack(false)
 +    }
++    const asksThePerson = miniAppApprovalQueue.length > 0 || pendingPermission !== null
      // Quote-reply passages pulled in from the "Reply" button on a response. Held
      // in a per-thread store (not local state) so that button — which lives deep
      // in the message list — can add to the composer without prop-drilling.
-@@ -996,6 +1001,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -996,6 +1004,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
        [addSkillChip],
      )
  
@@ -99,7 +125,7 @@ index 1875285..5d83624 100644
      // Backspace treats a display-title chip (`/Daily Brief`) as atomic: one
      // press removes the whole token instead of eating it a letter at a time.
      const handleTextareaKeyDown = useCallback(
-@@ -1029,8 +1036,22 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -1029,8 +1039,22 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
            }
          }
          handleSlashKeyDown(e)
@@ -123,21 +149,25 @@ index 1875285..5d83624 100644
      )
  
      const handleSelectFromSlashPopup = useCallback(
-@@ -1133,6 +1154,13 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -1133,6 +1157,17 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
                    {attachError}
                  </ComposerAlert>
                )}
 +              {heldBack && isBusy && hasMessage && (
 +                <ComposerAlert key="held-back" tone="info">
-+                  <Trans>
-+                    The assistant is still working. Your message stays here. Press Enter again when it is done.
-+                  </Trans>
++                  {asksThePerson ? (
++                    <Trans>The assistant is waiting for you. Answer the question above. Your message stays here.</Trans>
++                  ) : (
++                    <Trans>
++                      The assistant is still working. Your message stays here. Press Enter again when it is done.
++                    </Trans>
++                  )}
 +                </ComposerAlert>
 +              )}
                {queuedAttachmentsBlockSend && (
                  <ComposerAlert key="attachments-unsupported">
                    <Trans>{agentName} can&apos;t take attachments. Remove the attached files to send.</Trans>
-@@ -1218,7 +1246,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -1218,7 +1253,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
              showSubmitButton
              onSubmit={handleSubmit}
              // Allow sending an attachment even with no typed text (matches the Enter behavior).
