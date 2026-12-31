@@ -13,13 +13,14 @@ waits for the person, as before.
 Drop this together with 0011, or when the server can tell the app of the answer itself.
 
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
-index e2f5ec5..2443938 100644
+index 2d211f13..c6af873d 100644
 --- a/src/ai/fetch.test.ts
 +++ b/src/ai/fetch.test.ts
-@@ -497,6 +497,29 @@ describe('mergeMcpTools', () => {
+@@ -496,6 +496,29 @@ describe('mergeMcpTools', () => {
+       expect(await held(true)).toEqual(['read', 2, 1])
        expect(await held(false)).toEqual([waiting, 1, 0])
      })
- 
++
 +    it.each([
 +      ['its approval page', 'https://notes.example.com/approvals/1', true],
 +      ['another page there', 'https://notes.example.com/account', false],
@@ -42,15 +43,14 @@ index e2f5ec5..2443938 100644
 +      const { page } = requestApproval.mock.calls[0][3] as { page: { again?: unknown } }
 +      expect(typeof page.again === 'function').toBe(may)
 +    })
-+
-     it("notes a tool's widget only for a server the organisation lists, and only one the server brings itself", async () => {
-       const widgetOf = async (resourceUri: string, isListed: boolean) => {
-         const client = {
+   })
+ 
+   it('prefixes each tool with its sanitized server name', async () => {
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
-index a7375ab..a7e0434 100644
+index b04dc681..7e23d503 100644
 --- a/src/ai/fetch.ts
 +++ b/src/ai/fetch.ts
-@@ -425,6 +425,7 @@ export const mergeMcpTools = async (
+@@ -418,6 +418,7 @@ export const mergeMcpTools = async (
                  visit,
                  Date.now,
                  canVisit ? signIns : undefined,
@@ -59,7 +59,7 @@ index a7375ab..a7e0434 100644
              : outcome
          return answer === 'denied' || answer === 'expired' || answer === 'unavailable' ? refused(answer) : answer
 diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
-index a42429a..f0bd627 100644
+index a42429a9..f0bd6276 100644
 --- a/src/chats/chat-store.ts
 +++ b/src/chats/chat-store.ts
 @@ -33,6 +33,9 @@ export type PendingPermission = {
@@ -82,7 +82,7 @@ index a42429a..f0bd627 100644
    decide: (decision: MiniAppApprovalOutcome | MiniAppApprovalChoice) => void
  }
 diff --git a/src/org-setup/call-once-visited.test.ts b/src/org-setup/call-once-visited.test.ts
-index da41bc0..b7d4d35 100644
+index da41bc08..b7d4d356 100644
 --- a/src/org-setup/call-once-visited.test.ts
 +++ b/src/org-setup/call-once-visited.test.ts
 @@ -4,6 +4,7 @@
@@ -191,7 +191,7 @@ index da41bc0..b7d4d35 100644
      ['as it is', 'Sign in to Google to read this file.', 'Sign in to Google to read this file.'],
      ['on one line, without marks that turn the text round', ' One\n\ntwo\u202Ethree\u200Ffour ', 'One two three four'],
 diff --git a/src/org-setup/call-once-visited.ts b/src/org-setup/call-once-visited.ts
-index 155c5bb..02d2b0f 100644
+index 155c5bb2..02d2b0f2 100644
 --- a/src/org-setup/call-once-visited.ts
 +++ b/src/org-setup/call-once-visited.ts
 @@ -3,7 +3,7 @@
@@ -283,7 +283,7 @@ index 155c5bb..02d2b0f 100644
      }
    }
 diff --git a/src/org-setup/visit-prompt.test.tsx b/src/org-setup/visit-prompt.test.tsx
-index d369a32..f73084e 100644
+index 9bba511c..3a594fb5 100644
 --- a/src/org-setup/visit-prompt.test.tsx
 +++ b/src/org-setup/visit-prompt.test.tsx
 @@ -2,11 +2,14 @@
@@ -391,7 +391,7 @@ index d369a32..f73084e 100644
 +  })
 +})
 diff --git a/src/org-setup/visit-prompt.tsx b/src/org-setup/visit-prompt.tsx
-index 1509f13..cbfc2e0 100644
+index ea1fc6b1..9442bda2 100644
 --- a/src/org-setup/visit-prompt.tsx
 +++ b/src/org-setup/visit-prompt.tsx
 @@ -8,6 +8,7 @@ import { useEffect, useId, useState } from 'react'

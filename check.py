@@ -1,6 +1,6 @@
 """Opens the built app on a clean machine: it shows our name, asks nothing of Thunderbolt's own servers, and finds an
 organisation from a work email. A member is offered nothing of Thunderbolt's own cloud, is known by name, and reads whose
-access an answer used and what can't be reached. A tool's widget is held in.
+access an answer used and what can't be reached.
 
   check.py <the .deb> <name>      (needs sudo, xvfb, tcpdump, qemu-user, webkit2gtk-driver, tauri-driver and selenium)
 """
@@ -175,7 +175,7 @@ if not reads(FOUND, 60) or not can_sign_in():
     wrong.append("the administrator's file doesn't name the organisation")
 d.save_screenshot("administrators-file.png")
 try:
-    wrong += organisation.member(d, lambda: Path("opened.txt").read_text().split(), lambda name: d.save_screenshot(f"{name}.png"))
+    wrong += organisation.member(d, lambda name: d.save_screenshot(f"{name}.png"))
 except Exception as e:
     wrong.append(f"a member: {' '.join(str(e).split())}; asked of the organisation: {[r[:2] for r in received][-20:]}")
 

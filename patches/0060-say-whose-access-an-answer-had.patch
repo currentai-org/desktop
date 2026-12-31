@@ -14,6 +14,7 @@ connection as its source and says only what is true whichever of them reported i
 Drop this when Thunderbolt shows on the answer itself that a tool call was refused, and whose access a tool used.
 
 diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
+index d4123478..6f248a75 100644
 --- a/src/acp/built-in-adapter.ts
 +++ b/src/acp/built-in-adapter.ts
 @@ -43,6 +43,7 @@
@@ -34,6 +35,7 @@ diff --git a/src/acp/built-in-adapter.ts b/src/acp/built-in-adapter.ts
        },
        // Stop: the AI SDK aborts this signal and nothing else. The harness runs
 diff --git a/src/acp/built-in-compaction.test.ts b/src/acp/built-in-compaction.test.ts
+index 12fdf1d7..da38ca0f 100644
 --- a/src/acp/built-in-compaction.test.ts
 +++ b/src/acp/built-in-compaction.test.ts
 @@ -2,6 +2,8 @@
@@ -100,6 +102,7 @@ diff --git a/src/acp/built-in-compaction.test.ts b/src/acp/built-in-compaction.t
    it('lets an explicit chat effort override the inherited profile and restores it on Default', async () => {
      const f = fixture({
 diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index b22661fb..2d211f13 100644
 --- a/src/ai/fetch.test.ts
 +++ b/src/ai/fetch.test.ts
 @@ -417,6 +417,52 @@ describe('mergeMcpTools', () => {
@@ -156,6 +159,7 @@ diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
        const link = { data: { elicitations: [{ mode: 'url', url: 'https://tools.example.org/approvals/1' }] } }
        const waiting = Object.assign(new Error('Open https://tools.example.org/approvals/1'), link)
 diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 045ecb15..27e047ad 100644
 --- a/src/ai/fetch.ts
 +++ b/src/ai/fetch.ts
 @@ -23,6 +23,7 @@ import {
@@ -196,15 +200,11 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
    const mcpServerEntries: string[] = []
    const mcpTools: NonNullable<UIMessageMetadata['mcpTools']> = {}
    const readOnly = new WeakSet<Tool>()
-@@ -385,16 +392,28 @@ export const mergeMcpTools = async (
+@@ -382,12 +389,24 @@ export const mergeMcpTools = async (
        const { execute } = tools[name]
        // A server that may not send the person to a page gets `unavailable`, which makes its error the call's result.
        const canVisit = canSendToPage(server.url)
 +      const canReport = reportsAccess(server.url)
-       const page = (_meta?.ui as { resourceUri?: unknown } | undefined)?.resourceUri
-       if (canVisit && typeof page === 'string' && page.startsWith('ui://')) {
-         widgets.set(tools[name], page)
-       }
        tools[name].execute = async (args, options) => {
          const { abortSignal: signal } = options
 -        const send = () => {
@@ -227,7 +227,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
          }
          const outcome = onlyReads ? 'approved' : await requestApproval(server, shown, args)
          const visit: AskToVisit = async ({ timeoutMs, ...page }) =>
-@@ -512,6 +531,7 @@ export const mergeMcpTools = async (
+@@ -505,6 +524,7 @@ export const mergeMcpTools = async (
      summary: mcpServerEntries.length > 0 ? mcpServerEntries.join('\n') : undefined,
      mcpTools: Object.keys(mcpTools).length > 0 ? mcpTools : undefined,
      outOfReach,
@@ -235,7 +235,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
      connectionToolNames,
      memoryTools,
    }
-@@ -778,6 +798,7 @@ export type PreparedAiRequestConfig = {
+@@ -771,6 +791,7 @@ export type PreparedAiRequestConfig = {
    readonly skills: readonly RequestSkillDefinition[]
    readonly mcpToolsMetadata: UIMessageMetadata['mcpTools']
    readonly outOfReach?: string[]
@@ -243,7 +243,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
    /** MCP connection tools: registered in `toolset` but inactive until `load_tools` loads them. */
    readonly connectionToolNames: ReadonlySet<string>
    readonly stableSystemPrompt: string
-@@ -1010,6 +1031,8 @@ export const prepareAiRequestConfig = async ({
+@@ -1003,6 +1024,8 @@ export const prepareAiRequestConfig = async ({
      ? await mergeMcpTools(appToolset, mcpClients, reconnectClient, {
          memoryAccess,
          canSendToPage: (url) => orgServer(url) !== undefined,
@@ -252,7 +252,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
          requestApproval: async (server, tool, args, visit) => {
            if (!visit && orgServer(server.url)?.asksItself) {
              return 'approved'
-@@ -1024,6 +1047,7 @@ export const prepareAiRequestConfig = async ({
+@@ -1017,6 +1040,7 @@ export const prepareAiRequestConfig = async ({
          summary: undefined,
          mcpTools: undefined,
          outOfReach: [],
@@ -260,7 +260,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
          connectionToolNames: new Set<string>(),
          memoryTools: {},
        }
-@@ -1124,6 +1148,7 @@ export const prepareAiRequestConfig = async ({
+@@ -1117,6 +1141,7 @@ export const prepareAiRequestConfig = async ({
      skills,
      mcpToolsMetadata: merged.mcpTools,
      outOfReach: merged.outOfReach,
@@ -268,7 +268,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
      connectionToolNames: merged.connectionToolNames,
      stableSystemPrompt: prompt.stablePrompt,
      // The note rides the volatile prompt rather than a separate field so every
-@@ -1209,6 +1234,7 @@ export const aiFetchStreamingResponse = async ({
+@@ -1202,6 +1227,7 @@ export const aiFetchStreamingResponse = async ({
      skills,
      mcpToolsMetadata,
      outOfReach,
@@ -276,7 +276,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
      connectionToolNames,
      stableSystemPrompt,
      volatileSystemPrompt,
-@@ -1459,6 +1485,7 @@ export const aiFetchStreamingResponse = async ({
+@@ -1452,6 +1478,7 @@ export const aiFetchStreamingResponse = async ({
              mcpToolsMetadata,
              embeddedSurface ?? undefined,
              outOfReach,
@@ -285,6 +285,7 @@ diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
  
            // If this is not the last possible attempt, we need to check for empty response
 diff --git a/src/ai/message-metadata.ts b/src/ai/message-metadata.ts
+index edef0bac..031c1200 100644
 --- a/src/ai/message-metadata.ts
 +++ b/src/ai/message-metadata.ts
 @@ -2,6 +2,7 @@
@@ -319,9 +320,10 @@ diff --git a/src/ai/message-metadata.ts b/src/ai/message-metadata.ts
        case 'tool-call': {
          const id = part.toolCallId ?? part.id ?? 'unknown'
 diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
+index 811a7bbd..2fdb1cf1 100644
 --- a/src/components/chat/assistant-message.tsx
 +++ b/src/components/chat/assistant-message.tsx
-@@ -20,6 +20,7 @@ import type { HaystackReferenceMeta, ThunderboltUIMessage, UIMessageMetadata } f
+@@ -19,6 +19,7 @@ import type { HaystackReferenceMeta, ThunderboltUIMessage, UIMessageMetadata } f
  import type { SourceMetadata } from '@/types/source'
  import type { TextUIPart } from 'ai'
  import { memo, useMemo, type ReactNode } from 'react'
@@ -329,16 +331,16 @@ diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/ass
  import { ArtifactMessagePart } from './artifact-message-part'
  import { AssistantAttachments } from './assistant-attachments'
  import { collectMessageAsks } from '@/widgets/ask/message-asks'
-@@ -271,6 +272,7 @@ export const AssistantMessage = memo(
+@@ -269,6 +270,7 @@ export const AssistantMessage = memo(
      const spaceBeforeActions =
        Boolean(notChecked) ||
        Boolean(outOfReach) ||
 +      Boolean(metadata?.access) ||
        hasWidgets ||
-       widgets.length > 0 ||
        lastPartType === 'reasoning_group' ||
-@@ -292,6 +294,7 @@ export const AssistantMessage = memo(
-         {!isStreaming && widgets.map((widget) => <ToolWidget key={widget.id} widget={widget} />)}
+       lastPartType === 'data-acp-compaction' ||
+@@ -288,6 +290,7 @@ export const AssistantMessage = memo(
+         {activity}
          {!isStreaming && notChecked && <UnsearchedNote />}
          {!isStreaming && outOfReach && <OutOfReachNote services={outOfReach} />}
 +        {!isStreaming && metadata?.access && <AccessNote access={metadata.access} />}
@@ -347,6 +349,7 @@ diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/ass
              className={`flex items-center gap-1.5 px-4 ${spaceBeforeActions ? 'mt-1' : '-mt-6'} ${showCopyOnHover ? 'md:pointer-events-none md:opacity-0 md:transition-opacity md:group-hover/assistant-message:pointer-events-auto md:group-hover/assistant-message:opacity-100' : ''}`}
 diff --git a/src/org-setup/access-note.test.tsx b/src/org-setup/access-note.test.tsx
 new file mode 100644
+index 00000000..342b041f
 --- /dev/null
 +++ b/src/org-setup/access-note.test.tsx
 @@ -0,0 +1,70 @@
@@ -422,6 +425,7 @@ new file mode 100644
 +})
 diff --git a/src/org-setup/access-note.tsx b/src/org-setup/access-note.tsx
 new file mode 100644
+index 00000000..7ef8bcec
 --- /dev/null
 +++ b/src/org-setup/access-note.tsx
 @@ -0,0 +1,28 @@
@@ -455,6 +459,7 @@ new file mode 100644
 +}
 diff --git a/src/org-setup/access-report.ts b/src/org-setup/access-report.ts
 new file mode 100644
+index 00000000..4fc52e0e
 --- /dev/null
 +++ b/src/org-setup/access-report.ts
 @@ -0,0 +1,33 @@
@@ -492,10 +497,11 @@ new file mode 100644
 +    ? { access: { refused: [...access.refused], shared: [...access.shared] } }
 +    : {}
 diff --git a/src/types.ts b/src/types.ts
+index d9b4e8d1..164fb53e 100644
 --- a/src/types.ts
 +++ b/src/types.ts
 @@ -220,6 +220,8 @@ export type UIMessageMetadata = {
-   mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean; widget?: string }>
+   mcpTools?: Record<string, { name: string; url: string; toolName: string; isReadOnly?: boolean }>
    /** The connected MCP servers that couldn't be reached for this answer, by name. */
    outOfReach?: string[]
 +  /** The organisation's servers, by name, whose rules refused a call of this answer, and those that answered with shared access. */
