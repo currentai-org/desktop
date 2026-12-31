@@ -1,7 +1,7 @@
 The first circle says Thinking
 
-After a question the app shows a turning circle with nothing beside it until the model's first step, which took 9 seconds in
-one of our walks. Upstream says Thinking once there is a step, and keeps a place for words beside the first circle that nothing
+After a question the app shows a turning circle with nothing beside it until the model's first step, which can take several
+seconds. Upstream says Thinking once there is a step, and keeps a place for words beside the first circle that nothing
 fills. Now it says Thinking there too, in the same style.
 
 Drop this when upstream does.
