@@ -137,8 +137,8 @@ def refuse_a_changed_update():
         lines("update-offered")
         screen("click", *find("Download", whole=True))
         find("Update failed")
-        said = " ".join(words for *_, words in lines("update-refused"))
-        assert "signature" in said.lower(), f"it failed, and not over the signature: {said}"
+        lines("update-refused")
+        find("signature verification failed", wait=5)  # not over the kind of signature, or another key: the real one would fail too
         assert seal(INSTALLED) == before, "the installed app is not the one from before"
     finally:
         PACKAGE.write_bytes(real)

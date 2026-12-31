@@ -72,8 +72,8 @@ Take the newest release marked **Latest** from [Releases](../../releases).
      **Done**. The blue button, **Move to Trash**, throws the app away.
   2. Open **System Settings**, then **Privacy & Security**. Near the bottom, beside Potluck Desktop, press **Open Anyway**. The
      button is there for about an hour after you tried to open the app. If it is gone, open the app again first.
-  3. macOS asks once more. Confirm, with the password of an administrator of the Mac. On a Mac that your organisation manages, this
-     may be switched off.
+  3. macOS asks once more: "Open 'Potluck Desktop'?" Press the grey **Open Anyway**, not the blue **Move to Trash**. Confirm
+     with the password of an administrator of the Mac. On a Mac that your organisation manages, this may be switched off.
 
   It doesn't update itself: take the new file from Releases and replace the app in Applications. macOS may ask again. Its own
   check for a new version, under Settings, says that it failed.

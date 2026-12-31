@@ -229,7 +229,8 @@ jobs:
           key=update.pub
           if [ "$RUNNER_OS $GITHUB_EVENT_NAME" = "macOS pull_request" ]; then
             brew install --quiet minisign
-            minisign -G -W -p trial.pub -s "$RUNNER_TEMP/trial.key" >/dev/null # the update key is out of a pull request's reach
+            # The update key is out of a pull request's reach. -E: an Ed25519 key, the only kind that the app's updater reads.
+            minisign -G -E -W -p trial.pub -s "$RUNNER_TEMP/trial.key" >/dev/null
             key=trial.pub
           fi
           ./build.sh src "$VERSION" "$key"
