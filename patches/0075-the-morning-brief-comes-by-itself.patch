@@ -8,8 +8,11 @@ for this person. If so, one line above the message box says how much, with Open,
 appears. Only for somebody to whom the server offers the tool my_brief. No model runs before Open.
 
 After the answer the app tells the server which of its lines were shown, and of which of its days, so that the same lines
-need not come in another way too. Not today and Stop these tell it as well. The app keeps the last day the person opened the
-brief or put it away, on this computer only.
+need not come in another way too. It names only the lines whose link is in the answer; if none is, it says nothing. Not
+today and Stop these tell the server as well. The app keeps the last day the person opened the brief or put it away, on this
+computer only.
+
+When the window gets the focus the app asks again, and the line goes away if the lines have gone out in another way since.
 
 Drop this when Thunderbolt can offer something at the start of a day by itself.
 
@@ -35,10 +38,10 @@ index 49b89c35..4e717f9c 100644
                  <Suspense fallback={null}>
 diff --git a/src/org-setup/brief-line.test.tsx b/src/org-setup/brief-line.test.tsx
 new file mode 100644
-index 00000000..5c912799
+index 00000000..674b22a8
 --- /dev/null
 +++ b/src/org-setup/brief-line.test.tsx
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,225 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -55,11 +58,13 @@ index 00000000..5c912799
 +
 +const urls = { slow: 'https://slow.example.org/mcp', currentbot: 'https://currentbot.example.org/mcp' }
 +type Name = keyof typeof urls
++const link = { 'L-1': 'https://example.org/pull/5', 'L-2': 'https://example.org/pull/53' }
++const text = `• Waiting for you: Budget: asked 1 day ago ${link['L-1']}\n• Not moved: Report: 3 days ${link['L-2']}`
 +const meta = (state: string, ids: string[] = []) => ({
-+  content: [],
++  content: [{ type: 'text', text: ids.length ? text : 'Nothing new needs you today.' }],
 +  _meta: { 'currentai.org/brief': { state, ids, day: '2026-12-29' } },
 +})
-+type Has = { listed?: string[]; state?: string; mark?: () => unknown; list?: () => Promise<void> }
++type Has = { listed?: string[]; state?: string | (() => string); mark?: () => unknown; list?: () => Promise<void> }
 +
 +/** What the app asked the server and the chat, in order. */
 +const asked: unknown[] = []
@@ -75,21 +80,29 @@ index 00000000..5c912799
 +      [name]: {
 +        execute: async (args: unknown) => {
 +          asked.push([name, args])
-+          return name === 'my_brief' ? meta(state, state === 'lines' ? ['L-1', 'L-2'] : []) : mark()
++          const now = typeof state === 'string' ? state : state()
++          return name === 'my_brief' ? meta(now, now === 'lines' ? ['L-1', 'L-2'] : []) : mark()
 +        },
 +      },
 +    }),
 +    close: async () => {},
 +  }) as unknown as MCPClient
 +
++type Chat = { status?: string; answer?: string; between?: () => void }
 +/** An empty chat on screen, with these servers connected one after the other. */
-+const show = async (clients: Partial<Record<Name, MCPClient>>, status = 'ready', between?: () => void) => {
++const show = async (
++  clients: Partial<Record<Name, MCPClient>>,
++  { status = 'ready', answer = text, between }: Chat = {},
++) => {
 +  const chatInstance = {
 +    status: 'ready',
 +    messages: [] as unknown[],
 +    sendMessage: async ({ text }: { text: string }) => {
 +      asked.push(['chat', text])
-+      Object.assign(chatInstance, { status, messages: [{ role: 'assistant' }] })
++      Object.assign(chatInstance, {
++        status,
++        messages: [{ role: 'assistant', parts: [{ type: 'text', text: answer }] }],
++      })
 +    },
 +  }
 +  const useSession = (() => ({ chatInstance })) as unknown as typeof useCurrentChatSession
@@ -153,9 +166,36 @@ index 00000000..5c912799
 +  })
 +
 +  it('does not say that they were shown when the answer failed', async () => {
-+    await show({ currentbot: server() }, 'error')
++    await show({ currentbot: server() }, { status: 'error' })
 +    await press('Open')
 +    expect(asked.slice(1)).toEqual([['chat', '/morning-brief']])
++  })
++
++  it.each([
++    ['the second line only', `- [Report](${link['L-2']})`, ['L-2']],
++    ['the first line only', `See ${link['L-1']}.`, ['L-1']],
++  ])('reports no line that the answer left out: %s', async (_, answer, ids) => {
++    await show({ currentbot: server() }, { answer })
++    await press('Open')
++    expect(asked.at(-1)).toEqual(['brief_mark', { what: 'shown', ids, day: '2026-12-29' }])
++  })
++
++  it.each(['', 'Nothing new needs you today.'])(
++    'reports nothing when the answer has none of them: "%s"',
++    async (answer) => {
++      await show({ currentbot: server() }, { answer })
++      await press('Open')
++      expect(asked.slice(1)).toEqual([['chat', '/morning-brief']])
++    },
++  )
++
++  it('goes away once the lines went out in another way', async () => {
++    let state = 'lines'
++    await show({ currentbot: server({ state: () => state }) })
++    expect(line()).toBeDefined()
++    state = 'sent'
++    await focus()
++    expect(line()).toBeUndefined()
 +  })
 +
 +  it.each(['Open', 'Not today'])('comes no more that day after %s, and again on the next', async (button) => {
@@ -214,27 +254,32 @@ index 00000000..5c912799
 +    const hers = server({
 +      list: async () => void (lines.length > 1 && (await Promise.reject(new Error('No brief for Bea')))),
 +    })
-+    await show({ currentbot: hers, slow: server({ listed: [] }) }, 'ready', () => {
-+      lines.push(line())
-+      join(lines.length > 1 ? 'bea@example.org' : 'ada@example.org')
-+    })
++    await show(
++      { currentbot: hers, slow: server({ listed: [] }) },
++      {
++        between: () => {
++          lines.push(line())
++          join(lines.length > 1 ? 'bea@example.org' : 'ada@example.org')
++        },
++      },
++    )
 +    expect(lines).toEqual([undefined, 'New for your morning brief: 2'])
 +    expect(line()).toBeUndefined()
 +  })
 +})
 diff --git a/src/org-setup/brief-line.tsx b/src/org-setup/brief-line.tsx
 new file mode 100644
-index 00000000..d1b5b293
+index 00000000..238e1693
 --- /dev/null
 +++ b/src/org-setup/brief-line.tsx
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,161 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +import { Trans } from '@lingui/react/macro'
 +import { Sunrise } from 'lucide-react'
-+import { useEffect, useRef, useState } from 'react'
++import { useEffect, useState } from 'react'
 +import { z } from 'zod'
 +import { useCurrentChatSession } from '@/chats/chat-store'
 +import { Button } from '@/components/ui/button'
@@ -258,16 +303,30 @@ index 00000000..d1b5b293
 +/** What the server says for the app beside its lines. `day` is its own date for them, which can be another than the person's. */
 +const linesSchema = z.object({ state: z.string(), ids: z.array(z.string()).default([]), day: z.string().optional() })
 +
++type Answer = { isError?: boolean; content?: { text?: string }[]; _meta?: Record<string, unknown> }
++
 +/** Calls a tool for the app, not for the model. `brief_mark` is not listed, so no model is offered it. */
 +const call = async (client: Client, name: 'my_brief' | 'brief_mark', args: Record<string, unknown> = {}) => {
 +  const definition = { name, inputSchema: { type: 'object' as const, properties: {} } }
 +  const tools = client.toolsFromDefinitions({ tools: [definition] })
 +  const result = await tools[name].execute?.(args, { toolCallId: name, messages: [] })
-+  const { isError, _meta } = (result ?? {}) as { isError?: boolean; _meta?: Record<string, unknown> }
++  const { isError, content, _meta } = (result ?? {}) as Answer
 +  if (isError) {
 +    throw new Error(`${name} was refused`)
 +  }
-+  return linesSchema.parse(_meta?.['currentai.org/brief'])
++  return { ...linesSchema.parse(_meta?.['currentai.org/brief']), text: content?.[0]?.text ?? '' }
++}
++
++/** The ids of the lines whose link is in the answer. The server's text has one line for each id, which ends with its link. */
++const shownIn = (answer: string, { ids, text }: { ids: string[]; text: string }) => {
++  const links = text.split('\n').map((line) => line.match(/https:\/\/\S+$/)?.[0])
++  const isShown = (link?: string) =>
++    link !== undefined &&
++    answer
++      .split(link)
++      .slice(1)
++      .some((after) => !/^[\w-]/.test(after))
++  return links.length === ids.length ? ids.filter((_, at) => isShown(links[at])) : []
 +}
 +
 +/** The brief of the server that has one for this person. It lists the tool for nobody else. */
@@ -292,17 +351,13 @@ index 00000000..d1b5b293
 +  const { servers } = useMCP()
 +  const [offer, setOffer] = useState<Offer>()
 +  const [isStopFailed, setIsStopFailed] = useState(false)
-+  const offered = useRef('')
 +
 +  useEffect(() => {
 +    const look = async () => {
 +      const [key, today] = [answeredKey(), dayOf(new Date())]
-+      if (offered.current === key + today || !isDue(new Date())) {
-+        return
-+      }
-+      const found = await findBrief(servers)
-+      if (found?.state === 'lines' && found.ids.length > 0 && isDue(new Date())) {
-+        offered.current = key + today
++      const found = isDue(new Date()) ? await findBrief(servers) : undefined
++      // Asked again whenever the window gets the focus: the lines may have gone out in another way since.
++      if (found && isDue(new Date())) {
 +        setOffer({ ...found, key, today })
 +      }
 +    }
@@ -311,7 +366,7 @@ index 00000000..d1b5b293
 +    return () => window.removeEventListener('focus', look)
 +  }, [servers])
 +
-+  if (!offer || offer.key !== answeredKey() || offer.today !== dayOf(new Date())) {
++  if (!offer?.ids.length || offer.key !== answeredKey() || offer.today !== dayOf(new Date())) {
 +    return null
 +  }
 +
@@ -331,9 +386,13 @@ index 00000000..d1b5b293
 +    putAway()
 +    try {
 +      await chatInstance.sendMessage({ text: '/morning-brief' })
-+      // Only now: the model reads the same lines, and the server gives none that were shown already.
-+      if (chatInstance.status === 'ready' && chatInstance.messages.at(-1)?.role === 'assistant') {
-+        await call(client, 'brief_mark', { what: 'shown', ids, day })
++      // Only now, and only what the answer holds: a line that is reported as shown comes in no other way for days.
++      const answer = chatInstance.messages.at(-1)
++      const said =
++        answer?.role === 'assistant' ? answer.parts.map((part) => (part.type === 'text' ? part.text : '')) : []
++      const shown = chatInstance.status === 'ready' ? shownIn(said.join('\n'), offer) : []
++      if (shown.length > 0) {
++        await call(client, 'brief_mark', { what: 'shown', ids: shown, day })
 +      }
 +    } catch (error) {
 +      console.warn('The same lines may come again', error)
