@@ -1,0 +1,59 @@
+A restart on a Mac opens the app in front
+
+"Restart Now" closes the app after an update, and on a Mac Tauri has macOS open the new one in the background (`open -g` in its
+restart). With a browser open, the app then sat behind it, and it looked as if it had never come back. Asking for
+the front from the new app did nothing on macOS 26. So the app that closes opens the new one without `-g`. If that fails, Tauri's own restart goes on. Windows and Linux stay as they were.
+
+Drop this when Tauri's restart on macOS opens the app in front.
+
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 84a845e..bab5d84 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -176,5 +176,46 @@ pub fn run() {
+                     eprintln!("Could not restore the main window: {error}");
+                 }
+             }
++            #[cfg(target_os = "macos")]
++            restart_in_front::on(_app, &_event);
+         });
+ }
++
++/// Tauri's restart opens the new app with `open -g`, behind every other window, and asking for the front
++/// from the new app did nothing on macOS 26. This opens it without `-g`. If that fails, Tauri's own restart goes on.
++#[cfg(target_os = "macos")]
++mod restart_in_front {
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    static RESTARTING: AtomicBool = AtomicBool::new(false);
++
++    pub fn on(app: &tauri::AppHandle, event: &tauri::RunEvent) {
++        match event {
++            tauri::RunEvent::ExitRequested { code, .. } => {
++                RESTARTING.store(*code == Some(tauri::RESTART_EXIT_CODE), Ordering::Relaxed);
++            }
++            // By now the single-instance plugin has let go, so the new app isn't taken for a second one.
++            tauri::RunEvent::Exit if RESTARTING.load(Ordering::Relaxed) => {
++                let binary = tauri::process::current_binary(&tauri::Env::default());
++                let Some(bundle) = binary
++                    .ok()
++                    .and_then(|path| path.ancestors().nth(3).map(|p| p.to_path_buf()))
++                else {
++                    return;
++                };
++                if bundle.extension() != Some(std::ffi::OsStr::new("app")) {
++                    return;
++                }
++                app.cleanup_before_exit();
++                let opened = std::process::Command::new("/usr/bin/open")
++                    .arg("-n")
++                    .arg(&bundle)
++                    .output();
++                if opened.is_ok_and(|output| output.status.success()) {
++                    std::process::exit(0);
++                }
++            }
++            _ => {}
++        }
++    }
++}

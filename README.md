@@ -68,17 +68,18 @@ Take the newest release marked **Latest** from [Releases](../../releases).
 - **Mac with an Apple chip (M1 or later), a trial:** `currentai-desktop.dmg`. It doesn't run on an Intel Mac. No Apple certificate
   signs it, so macOS can't say who made it. Go on only if the file came from this repository's Releases:
   1. Open the file and drag Potluck Desktop to Applications. Open it there. macOS says: "'Potluck Desktop' Not Opened. Apple could
-     not verify 'Potluck Desktop' is free of malware that may harm your Mac or compromise your privacy." Press **Done**, never
-     **Move to Trash**.
+     not verify 'Potluck Desktop' is free of malware that may harm your Mac or compromise your privacy." Press the grey
+     **Done**. The blue button, **Move to Trash**, throws the app away.
   2. Open **System Settings**, then **Privacy & Security**. Near the bottom, beside Potluck Desktop, press **Open Anyway**. The
      button is there for about an hour after you tried to open the app. If it is gone, open the app again first.
-  3. macOS asks once more. Confirm, with the password of an administrator of the Mac. On a Mac that your organisation manages, this
-     may be switched off.
+  3. macOS asks once more: "Open 'Potluck Desktop'?" Press the grey **Open Anyway**, not the blue **Move to Trash**. Confirm
+     with the password of an administrator of the Mac. On a Mac that your organisation manages, this may be switched off.
 
-  It doesn't update itself: take the new file from Releases and replace the app in Applications. macOS may ask again. Its own
-  check for a new version, under Settings, says that it failed.
+  When the release marked Latest holds `currentai-desktop.app.tar.gz`, the app offers it as an update. This is new on a Mac.
+  Until then its check for a new version, under Settings, says that it failed. If an update doesn't work, take the new `.dmg`
+  from Releases and replace the app in Applications. macOS may ask again.
 
-On Windows and Linux the app offers a new version when there is one.
+The app offers a new version when there is one.
 
 ## Set up an organisation
 
@@ -178,8 +179,9 @@ language there. `translate.ts` stops the build when one is missing. It can't see
 
 **Windows and macOS.** The Windows and Linux files are built from the same prepared source and go out in one release, or not at
 all: one bad entry in `latest.json` stops updates for everybody. The macOS file
-is a trial. It joins the release when it was built and opened, and is not in `latest.json`: a Mac's update from one unsigned
-app to the next hasn't been tried. Without it the others still go out, and the run ends red. No certificate signs either.
+is a trial. It joins the release, and `latest.json`, when it was built and opened. Without it the others still go out, and the
+run ends red. No certificate signs either. After a release the job `update-macos` takes the Mac app from the release marked
+Latest to the new one, and shows that it refuses a changed file. Look at it before you mark a release: it stops nothing.
 
 **Trial builds.** A pull request compiles for speed and reuses the dependencies that main's last build compiled, so don't
 judge the app's size or speed by its files. Their version says `-trial`. A build to publish starts from nothing, and stops if
@@ -203,5 +205,5 @@ half is `UPDATE_KEY` in the `app-release` environment, open to `main` only, with
 store. If it is lost, everyone has to install the app again by hand.
 
 ```bash
-minisign -G -W -p update.pub -s update.key
+minisign -G -W -p update.pub -s update.key # minisign 2 and later: add -E. The app reads no other kind of key
 ```
