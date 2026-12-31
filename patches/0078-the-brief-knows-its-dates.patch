@@ -1,0 +1,163 @@
+The brief knows its dates
+
+The morning brief's instructions speak of the last seven days and the last working day. The app sends the time and nothing
+more, so the model works both out, at length, each time. Now the app writes the finished dates after those instructions, by
+the device's own clock and zone: typed, started by the app or loaded by the model. No other skill gets them. A weekend has
+no working day; public holidays aren't known.
+
+Drop this when upstream gives a skill the dates it needs.
+
+diff --git a/src/skills/brief-dates.test.ts b/src/skills/brief-dates.test.ts
+new file mode 100644
+index 00000000..7b86a0dc
+--- /dev/null
++++ b/src/skills/brief-dates.test.ts
+@@ -0,0 +1,61 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterEach, describe, expect, it, setSystemTime } from 'bun:test'
++import type { ToolCallOptions } from 'ai'
++import { briefDates } from './brief-dates'
++import { loadSkillTokenInstructions } from './resolve-skill-system-messages'
++import { createSkillTool } from './skill-tool'
++
++const zone = process.env.TZ
++afterEach(() => {
++  setSystemTime()
++  process.env.TZ = zone
++})
++
++const working = (now: Date) => briefDates(now).match(/last working day: (\w+, \w+ \d+, \d+)\./)?.[1]
++const week = (now: Date) =>
++  briefDates(now)
++    .match(/from (.+) up to and including today, (.+)\./)
++    ?.slice(1)
++
++describe('the dates in the morning brief', () => {
++  it.each([
++    ['a Thursday', new Date(2026, 11, 31, 8), 'Wednesday, December 30, 2026'],
++    ['a Monday', new Date(2027, 0, 4, 8), 'Friday, January 1, 2027'],
++    ['a Tuesday', new Date(2027, 0, 5, 8), 'Monday, January 4, 2027'],
++    ['a Saturday', new Date(2027, 0, 2, 8), 'Friday, January 1, 2027'],
++    ['a Sunday', new Date(2027, 0, 3, 8), 'Friday, January 1, 2027'],
++  ])('the last working day on %s', (_, now, expected) => {
++    expect(working(now)).toBe(expected)
++  })
++
++  it('the last seven days begin on the same weekday, over a new year and a change of the clocks', () => {
++    expect(week(new Date(2027, 0, 4, 8))).toEqual(['Monday, December 28, 2026', 'Monday, January 4, 2027'])
++    process.env.TZ = 'Europe/Paris'
++    expect(week(new Date('2027-03-28T22:30:00Z'))).toEqual(['Monday, March 22, 2027', 'Monday, March 29, 2027'])
++  })
++
++  it("go by the person's own day, not the one in UTC", () => {
++    const now = new Date('2027-01-04T03:00:00Z')
++    process.env.TZ = 'America/Los_Angeles'
++    expect(week(now)?.[1]).toBe('Sunday, January 3, 2027')
++    process.env.TZ = 'Asia/Tokyo'
++    expect(week(now)?.[1]).toBe('Monday, January 4, 2027')
++  })
++
++  it('reach the model whether the brief is typed, started by the app or loaded by the model, and with no other skill', async () => {
++    setSystemTime(new Date(2027, 0, 4, 8))
++    const skill = (name: string) => ({ id: name, name, description: '', instruction: `Text of ${name}.`, enabled: 1 })
++    const skills = [skill('morning-brief'), skill('call-notes')]
++    const load = createSkillTool(skills).execute!
++    const options: ToolCallOptions = { toolCallId: 'call', messages: [] }
++    const brief = `Text of morning-brief.\n\n${briefDates(new Date())}`
++
++    expect(await loadSkillTokenInstructions('/morning-brief', skills)).toEqual([brief])
++    expect(await load({ name: 'morning-brief' }, options)).toBe(brief)
++    expect(await loadSkillTokenInstructions('/call-notes', skills)).toEqual(['Text of call-notes.'])
++    expect(await load({ name: 'call-notes' }, options)).toBe('Text of call-notes.')
++  })
++})
+diff --git a/src/skills/brief-dates.ts b/src/skills/brief-dates.ts
+new file mode 100644
+index 00000000..88f56aa0
+--- /dev/null
++++ b/src/skills/brief-dates.ts
+@@ -0,0 +1,31 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { sourceLocale } from '@shared/i18n/locales'
++import { skillInstruction } from '@/defaults/skills'
++import type { Skill } from '@/types'
++
++const day = (now: Date, back: number): Date => new Date(now.getFullYear(), now.getMonth(), now.getDate() - back)
++
++const written = (date: Date): string =>
++  date.toLocaleDateString(sourceLocale, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
++
++/** The two dates the morning brief's instructions speak of, by the device's own clock and zone. Weekends aren't working days. */
++export const briefDates = (now: Date): string => {
++  const back = [1, 2, 3].find((days) => day(now, days).getDay() % 6 !== 0) ?? 1
++  return [
++    'The dates meant above are worked out already. Use them as they are:',
++    `- The last seven days: from ${written(day(now, 7))} up to and including today, ${written(now)}.`,
++    `- The last working day: ${written(day(now, back))}.`,
++  ].join('\n')
++}
++
++/** A skill's instructions as the model gets them: for the morning brief, with its dates after them. */
++export const skillInstructionToSend = async (
++  skill: Pick<Skill, 'id' | 'name' | 'instruction'>,
++  now = new Date(),
++): Promise<string> => {
++  const instruction = await skillInstruction(skill)
++  return skill.name === 'morning-brief' ? `${instruction}\n\n${briefDates(now)}` : instruction
++}
+diff --git a/src/skills/resolve-skill-system-messages.ts b/src/skills/resolve-skill-system-messages.ts
+index 78db11cc..c430f236 100644
+--- a/src/skills/resolve-skill-system-messages.ts
++++ b/src/skills/resolve-skill-system-messages.ts
+@@ -3,9 +3,9 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { selectMinimalMode, useConfigStore } from '@/api/config-store'
+-import { skillInstruction } from '@/defaults/skills'
+ import type { Skill, ThunderboltUIMessage } from '@/types'
+ import { isAskAnswersMessage } from '@/widgets/ask/lib'
++import { skillInstructionToSend } from './brief-dates'
+ import { parseSkillTokens } from './parse-skill-tokens'
+ 
+ /**
+@@ -64,7 +64,7 @@ export const resolveSkillTokenSkills = <T extends Pick<Skill, 'name' | 'instruct
+ export const loadSkillTokenInstructions = (
+   text: string,
+   skills: readonly Pick<Skill, 'id' | 'name' | 'instruction'>[],
+-): Promise<string[]> => Promise.all(resolveSkillTokenSkills(text, skills).map((skill) => skillInstruction(skill)))
++): Promise<string[]> => Promise.all(resolveSkillTokenSkills(text, skills).map((skill) => skillInstructionToSend(skill)))
+ 
+ /**
+  * Walk `messages` from the end and return the concatenated text of the most
+diff --git a/src/skills/skill-tool.ts b/src/skills/skill-tool.ts
+index fba0a876..4f50d369 100644
+--- a/src/skills/skill-tool.ts
++++ b/src/skills/skill-tool.ts
+@@ -9,11 +9,11 @@ import {
+   defaultSkillConnectIntegration,
+   isWidgetSkillId,
+   selectOfferedSkillRows,
+-  skillInstruction,
+ } from '@/defaults/skills'
+ import { getJoined } from '@/org-setup/org-setup'
+ import { tool, type Tool } from 'ai'
+ import { z } from 'zod'
++import { skillInstructionToSend } from './brief-dates'
+ 
+ /** A skill offered to one built-in request. Its id lets an Office skill's manual load only when the skill is used. */
+ export type RequestSkillDefinition = SkillDefinition & { readonly id: string }
+@@ -82,7 +82,7 @@ export const createSkillTool = (
+         onSkillLoaded?.(skill.name)
+       }
+       // An Office manual can fail to load, and then the model has not read it.
+-      const instruction = await skillInstruction(skill)
++      const instruction = await skillInstructionToSend(skill)
+       loaded?.add(skill.name)
+       return instruction
+     },
