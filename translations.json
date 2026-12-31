@@ -355,5 +355,33 @@
     "es": "Permitir una vez",
     "pt-BR": "Permitir uma vez",
     "ja": "1回だけ許可"
+  },
+  "New for your morning brief: {count}": {
+    "de": "Neu für Ihren Morgenüberblick: {count}",
+    "fr": "Nouveau pour votre point du matin : {count}",
+    "es": "Nuevo para tu resumen de la mañana: {count}",
+    "pt-BR": "Novo para seu resumo da manhã: {count}",
+    "ja": "朝のまとめの新着：{count}件"
+  },
+  "Stop these": {
+    "de": "Nicht mehr zeigen",
+    "fr": "Ne plus les afficher",
+    "es": "No mostrar más",
+    "pt-BR": "Não mostrar mais",
+    "ja": "今後は表示しない"
+  },
+  "Not today": {
+    "de": "Heute nicht",
+    "fr": "Pas aujourd’hui",
+    "es": "Hoy no",
+    "pt-BR": "Hoje não",
+    "ja": "今日は不要"
+  },
+  "That did not work, so the briefs go on. Try again.": {
+    "de": "Das hat nicht geklappt, die Überblicke kommen also weiter. Versuchen Sie es noch einmal.",
+    "fr": "Cela n’a pas fonctionné : les points du matin continuent. Réessayez.",
+    "es": "No ha funcionado, así que los resúmenes continúan. Inténtalo de nuevo.",
+    "pt-BR": "Não funcionou, então os resumos continuam. Tente de novo.",
+    "ja": "うまくいかなかったため、まとめは引き続き表示されます。もう一度お試しください。"
   }
 }
