@@ -1,0 +1,393 @@
+A corrected file takes the old one's place in the side view, and a save says where it went
+
+After a correction, the answer ended with a new version of the file under the same name, while the side view still showed
+the old one. The old text could be taken for the corrected one. When an answer ends with a new version of the file that is
+open beside the chat, the side view now goes on to it. An older version opened after that stays open.
+
+On a computer, the download arrow saved the file and said nothing. Phones already get "Saved report.docx to Downloads.";
+computers now get it too.
+
+Drop the first when Thunderbolt's side view follows a file's versions, and the second when it says on a computer where a
+save went.
+
+diff --git a/src/components/chat/assistant-message.tsx b/src/components/chat/assistant-message.tsx
+index aa4138b..988438d 100644
+--- a/src/components/chat/assistant-message.tsx
++++ b/src/components/chat/assistant-message.tsx
+@@ -18,7 +18,7 @@ import { splitPartType } from '@/lib/utils'
+ import type { HaystackReferenceMeta, ThunderboltUIMessage, UIMessageMetadata } from '@/types'
+ import type { SourceMetadata } from '@/types/source'
+ import type { TextUIPart } from 'ai'
+-import { memo, useMemo, type ReactNode } from 'react'
++import { memo, useMemo, useState, type ReactNode } from 'react'
+ import { AccessNote } from '@/org-setup/access-note'
+ import { ArtifactMessagePart } from './artifact-message-part'
+ import { AssistantAttachments } from './assistant-attachments'
+@@ -77,6 +77,7 @@ export const mountMessageParts = (
+   haystackReferences?: HaystackReferenceMeta[],
+   mcpTools?: UIMessageMetadata['mcpTools'],
+   hasReply = false,
++  filesAreNew = false,
+ ) => {
+   const partElements: ReactNode[] = []
+   // File chips are not counted, so holding them back never moves another part's animation class.
+@@ -127,7 +128,7 @@ export const mountMessageParts = (
+             key={`file-${versions.latest.filename}`}
+             className={`my-2 inline-flex max-w-full align-top ${fileIndex === 0 ? 'ps-4' : ''} ${fileIndex === part.files.length - 1 ? 'pe-4' : 'pe-2'}`}
+           >
+-            <CreatedFileVersionGroup versions={versions} />
++            <CreatedFileVersionGroup versions={versions} isNew={filesAreNew} />
+           </div>,
+         )
+       })
+@@ -202,6 +203,11 @@ export const AssistantMessage = memo(
+       const grouped = groupMessageParts(filterMessageParts(message.parts))
+       return holdFiles ? grouped.filter((part) => part.type !== 'created_files') : grouped
+     }, [message.parts, holdFiles])
++    // Files held back in this view belong to an answer the person saw being written.
++    const [filesAreNew, setFilesAreNew] = useState(holdFiles)
++    if (holdFiles && !filesAreNew) {
++      setFilesAreNew(true)
++    }
+ 
+     // Read metadata fields directly. During streaming `message.parts` grows every
+     // token, so `groupedParts` — and therefore `partElements` below — already
+@@ -229,6 +235,7 @@ export const AssistantMessage = memo(
+           haystackReferences,
+           mcpTools,
+           hasReply,
++          filesAreNew,
+         ),
+       [
+         groupedParts,
+@@ -240,6 +247,7 @@ export const AssistantMessage = memo(
+         haystackReferences,
+         mcpTools,
+         hasReply,
++        filesAreNew,
+       ],
+     )
+ 
+diff --git a/src/components/chat/created-file-card.test.tsx b/src/components/chat/created-file-card.test.tsx
+index e253cf7..96673b7 100644
+--- a/src/components/chat/created-file-card.test.tsx
++++ b/src/components/chat/created-file-card.test.tsx
+@@ -369,4 +369,89 @@ describe('the chip for a file the agent created', () => {
+     expect(screen.getByRole('button', { name: 'Download report.docx' })).toBeDefined()
+     expect(screen.getByText('Here is the report.').closest('.animate-in')).toBeNull()
+   })
++
++  describe('a new version of the file in the side view', () => {
++    const corrected = { ...report, id: 'file-9' }
++    const chat = (holdFiles: boolean, second = corrected) => (
++      <ContentViewProvider>
++        <AssistantMessage message={answer('m1', report)} isStreaming={false} />
++        <AssistantMessage message={answer('m2', second)} isStreaming={false} holdFiles={holdFiles} />
++        <OpenSideview />
++      </ContentViewProvider>
++    )
++    const answer = (id: string, file: typeof report): ThunderboltUIMessage => ({
++      id,
++      role: 'assistant',
++      parts: [finishedCall({ ok: true, files: [file], logs: '' })],
++    })
++    const firstAndSideview = (
++      <>
++        <AssistantMessage message={answer('m1', report)} isStreaming={false} />
++        <OpenSideview />
++      </>
++    )
++    const settle = () => act(async () => void (await getClock().runAllAsync()))
++    const openFirst = () => fireEvent.click(screen.getAllByTitle('report.docx')[0])
++
++    beforeEach(() => {
++      getAttachment.mockImplementation(async (id) => ({ ...storedFiles[0], id }))
++    })
++
++    it('takes the place of the old one when the answer ends, and leaves an old one opened later', async () => {
++      const view = render(chat(true))
++      await settle()
++      openFirst()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
++
++      view.rerender(chat(false))
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-9:report.docx')
++
++      openFirst()
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
++    })
++
++    it("goes by the name and the file in this device's store, never by the result alone", async () => {
++      getAttachment.mockImplementation(async (id) =>
++        id === 'file-1'
++          ? { ...storedFiles[0], id }
++          : id === 'file-9'
++            ? { ...storedFiles[0], id, filename: 'budget.docx' }
++            : null,
++      )
++      for (const second of [corrected, { ...corrected, id: 'not-here' }]) {
++        const view = render(chat(true, second))
++        await settle()
++        openFirst()
++        view.rerender(chat(false, second))
++        await settle()
++        expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
++        view.unmount()
++      }
++    })
++
++    it('stays where it is when an old chat with a newer version is opened', async () => {
++      const view = render(<ContentViewProvider>{firstAndSideview}</ContentViewProvider>)
++      await settle()
++      openFirst()
++      view.rerender(
++        <ContentViewProvider>
++          {firstAndSideview}
++          <AssistantMessage message={answer('m2', corrected)} isStreaming={false} holdFiles={false} />
++        </ContentViewProvider>,
++      )
++      await settle()
++      expect(screen.getAllByTitle('report.docx')).toHaveLength(2)
++      expect(screen.getByTestId('sideview').textContent).toBe('local-file|file-1:report.docx')
++    })
++
++    it('opens nothing when the side view is closed', async () => {
++      const view = render(chat(true))
++      await settle()
++      view.rerender(chat(false))
++      await settle()
++      expect(screen.getByTestId('sideview').textContent).toBe('null|null')
++    })
++  })
+ })
+diff --git a/src/components/chat/created-file-card.tsx b/src/components/chat/created-file-card.tsx
+index a88fbbd..1dd4593 100644
+--- a/src/components/chat/created-file-card.tsx
++++ b/src/components/chat/created-file-card.tsx
+@@ -9,18 +9,19 @@ import { withoutBidiControls } from '@/lib/safe-file-name'
+ import { buildDocumentSideviewId } from '@/types/citation'
+ import { Check, Download } from 'lucide-react'
+ import { FileCard } from './file-card'
+-import { useCreatedFileCardState } from './use-created-file-card-state'
++import { useCreatedFileCardState, useNewVersionInSideview } from './use-created-file-card-state'
+ 
+ /**
+  * The chip for a file the agent created. The bytes live only in the attachment store of the device that ran
+  * the script, so a chat opened on another device says the file is not there instead of offering a download.
+  * When the bytes are on this device, clicking the chip opens the file in the side view, like the card of an
+- * attached file.
++ * attached file. `isNew`: this is the latest version of the file, from an answer that ended just now.
+  */
+-export const CreatedFileCard = ({ file }: { file: CreatedFile }) => {
++export const CreatedFileCard = ({ file, isNew = false }: { file: CreatedFile; isNew?: boolean }) => {
+   const { t } = useLingui()
+   const showSideview = useShowSideview()
+   const { status, filename, mimeType, isSaved, saveError, download } = useCreatedFileCardState(file)
++  useNewVersionInSideview(file.id, status === 'ready' ? filename : undefined, isNew)
+ 
+   const shownName = withoutBidiControls(filename)
+   const downloadLabel = t`Download ${shownName}`
+diff --git a/src/components/chat/created-file-version-group.tsx b/src/components/chat/created-file-version-group.tsx
+index 7715ce1..f842d20 100644
+--- a/src/components/chat/created-file-version-group.tsx
++++ b/src/components/chat/created-file-version-group.tsx
+@@ -8,9 +8,12 @@ import { ChevronDown } from 'lucide-react'
+ import { CreatedFileCard } from './created-file-card'
+ import { useCreatedFileVersionGroupState } from './use-created-file-version-group-state'
+ 
+-export const CreatedFileVersionGroup = ({ versions: { latest, earlier } }: { versions: CreatedFileVersions }) => {
++type Props = { versions: CreatedFileVersions; isNew: boolean }
++
++/** `isNew`: the answer that made these files ended just now, rather than being read from the history. */
++export const CreatedFileVersionGroup = ({ versions: { latest, earlier }, isNew }: Props) => {
+   const { expanded, toggle } = useCreatedFileVersionGroupState()
+-  const latestChip = <CreatedFileCard key={latest.id} file={latest} />
++  const latestChip = <CreatedFileCard key={latest.id} file={latest} isNew={isNew} />
+   if (!earlier.length) {
+     return latestChip
+   }
+diff --git a/src/components/chat/use-created-file-card-state.ts b/src/components/chat/use-created-file-card-state.ts
+index c8a5a69..28e6dd7 100644
+--- a/src/components/chat/use-created-file-card-state.ts
++++ b/src/components/chat/use-created-file-card-state.ts
+@@ -3,11 +3,13 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { i18n } from '@/i18n'
++import { useOpenSideview, useShowSideview } from '@/content-view/context'
+ import { useTransientFlag } from '@/hooks/use-transient-flag'
+ import { downloadFile, saveErrorMessage } from '@/lib/download'
+ import { getAttachment, type StoredFile } from '@/lib/file-blob-storage'
+ import type { CreatedFile } from '@/office/office-script-tool'
+-import { useEffect, useState } from 'react'
++import { buildDocumentSideviewId, parseDocumentSideviewId } from '@/types/citation'
++import { useEffect, useRef, useState } from 'react'
+ 
+ type StoredState = { status: 'loading' } | { status: 'ready'; file: StoredFile } | { status: 'error' }
+ 
+@@ -63,3 +65,28 @@ export const useCreatedFileCardState = (file: CreatedFile) => {
+   /** `error` means the bytes are not on this device. */
+   return { status: stored.status, filename: shown.filename, mimeType: shown.mimeType, isSaved, saveError, download }
+ }
++
++/**
++ * When an answer ends with a new version of the file that the side view shows, the side view goes on to that version.
++ * Once per answer, so an earlier version opened after that stays open. `storedName` is the name in this device's store,
++ * undefined while the store has no such file: a tool result alone never moves the side view.
++ */
++export const useNewVersionInSideview = (id: string, storedName: string | undefined, isNew: boolean) => {
++  const open = useOpenSideview()
++  const showSideview = useShowSideview()
++  const checked = useRef(!isNew)
++
++  useEffect(() => {
++    if (checked.current || storedName === undefined) {
++      return
++    }
++    checked.current = true
++    if (open?.sideviewType !== 'local-file') {
++      return
++    }
++    const shown = parseDocumentSideviewId(open.sideviewId)
++    if (shown.fileId !== id && shown.fileName === storedName) {
++      showSideview?.('local-file', buildDocumentSideviewId({ fileId: id, fileName: storedName }))
++    }
++  }, [open, showSideview, id, storedName])
++}
+diff --git a/src/components/saved-file-notice/saved-file-notice.test.tsx b/src/components/saved-file-notice/saved-file-notice.test.tsx
+index c95c671..e9a52df 100644
+--- a/src/components/saved-file-notice/saved-file-notice.test.tsx
++++ b/src/components/saved-file-notice/saved-file-notice.test.tsx
+@@ -10,8 +10,8 @@ import { downloadFile, type DownloadNative } from '@/lib/download'
+ import { getClock } from '@/testing-library'
+ import { SavedFileNotice } from './saved-file-notice'
+ 
+-/** A phone whose native save keeps the name it is given. */
+-const phone = (platform: 'ios' | 'android'): DownloadNative => ({
++/** A device whose native save keeps the name it is given. */
++const phone = (platform: DownloadNative['platform']): DownloadNative => ({
+   platform,
+   fs: { writeTextFile: async () => {}, writeFile: async () => {} },
+   invoke: async (_command, args) => ({ name: args.name }),
+@@ -25,6 +25,9 @@ describe('SavedFileNotice', () => {
+   it.each([
+     ['android', 'Saved q3.html to Downloads.'],
+     ['ios', 'Saved q3.html to the Files app.'],
++    ['macos', 'Saved q3.html to Downloads.'],
++    ['windows', 'Saved q3.html to Downloads.'],
++    ['linux', 'Saved q3.html to Downloads.'],
+   ] as const)('says where a save on %s went', async (platform, message) => {
+     render(<SavedFileNotice />)
+     expect(screen.getByRole('status')).toHaveTextContent('')
+diff --git a/src/components/saved-file-notice/saved-file-notice.tsx b/src/components/saved-file-notice/saved-file-notice.tsx
+index 8a649af..aadb24f 100644
+--- a/src/components/saved-file-notice/saved-file-notice.tsx
++++ b/src/components/saved-file-notice/saved-file-notice.tsx
+@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
+ import { useSavedFileNoticeState } from './use-saved-file-notice-state'
+ 
+ /**
+- * Says where a file went after a save on a phone, which shows no download bar of its own. Mounted once for the app,
++ * Says where a file went after a save by the app, which shows no download bar of its own. Mounted once for the app,
+  * so every save (a file card, a preview, an export) gets the same notice.
+  */
+ export const SavedFileNotice = () => {
+diff --git a/src/components/saved-file-notice/use-saved-file-notice-state.ts b/src/components/saved-file-notice/use-saved-file-notice-state.ts
+index 76b0dc8..72317f9 100644
+--- a/src/components/saved-file-notice/use-saved-file-notice-state.ts
++++ b/src/components/saved-file-notice/use-saved-file-notice-state.ts
+@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
+ const noticeDurationMs = 4_000
+ 
+ /**
+- * The latest save on a phone, shown for four seconds or until dismissed. Listens to every save made through
++ * The latest save by the app, shown for four seconds or until dismissed. Listens to every save made through
+  * `downloadFile`.
+  */
+ export const useSavedFileNoticeState = () => {
+diff --git a/src/content-view/context.tsx b/src/content-view/context.tsx
+index d57465c..19eefa6 100644
+--- a/src/content-view/context.tsx
++++ b/src/content-view/context.tsx
+@@ -289,6 +289,12 @@ export const useShowSideview = (): ContentViewContextType['showSideview'] | unde
+   return useContext(ContentViewContext)?.showSideview
+ }
+ 
++/** What the side view shows, or undefined when it is closed or there is no ContentViewProvider. */
++export const useOpenSideview = () => {
++  const state = useContext(ContentViewContext)?.state
++  return state?.type === 'sideview' ? state.data : undefined
++}
++
+ /** Returns setPreviewHidden when inside ContentViewProvider, undefined otherwise. */
+ export const useSetPreviewHidden = (): ((hidden: boolean) => void) | undefined => {
+   return useContext(ContentViewContext)?.setPreviewHidden
+diff --git a/src/lib/download.test.ts b/src/lib/download.test.ts
+index 7ba6ad3..4f4c4c6 100644
+--- a/src/lib/download.test.ts
++++ b/src/lib/download.test.ts
+@@ -280,7 +280,7 @@ describe('downloadFile names', () => {
+ })
+ 
+ describe('subscribeToMobileSaves', () => {
+-  it.each(['ios', 'android'] as const)('hears a save on %s with the name it was saved under', async (platform) => {
++  it.each(['ios', 'android', 'linux', 'macos', 'windows'] as const)('hears a save on %s', async (platform) => {
+     const { native } = fakeNative(platform, ['q3.html'])
+     const saves: MobileSave[] = []
+     const unsubscribe = subscribeToMobileSaves((save) => saves.push(save))
+@@ -292,12 +292,11 @@ describe('subscribeToMobileSaves', () => {
+     expect(saves).toEqual([{ name: 'q3 (1).html', platform }])
+   })
+ 
+-  /** The desktop and the browser show their own download feedback. */
+-  it('hears nothing from a desktop save', async () => {
++  /** The browser shows its own download feedback. */
++  it('hears nothing from a save in the browser', async () => {
+     const saves: MobileSave[] = []
+     const unsubscribe = subscribeToMobileSaves((save) => saves.push(save))
+ 
+-    await downloadFile(request, fakeNative('linux').native)
+     await downloadFile(request)
+     unsubscribe()
+ 
+diff --git a/src/lib/download.ts b/src/lib/download.ts
+index fdf2937..7231556 100644
+--- a/src/lib/download.ts
++++ b/src/lib/download.ts
+@@ -197,12 +197,12 @@ const saveToDownloads = async (request: DownloadRequest, invoke: DownloadNative[
+   }
+ }
+ 
+-/** A file a phone saved. Phones show no download bar, so the app says where it went. */
+-export type MobileSave = { name: string; platform: 'ios' | 'android' }
++/** A file the app saved itself. It has no download bar as a browser does, so it says where the file went. */
++export type MobileSave = { name: string; platform: DownloadNative['platform'] }
+ 
+ const mobileSaveListeners = new Set<(save: MobileSave) => void>()
+ 
+-/** Call `listener` after each native save on a phone. Returns the unsubscribe. */
++/** Call `listener` after each native save. Returns the unsubscribe. */
+ export const subscribeToMobileSaves = (listener: (save: MobileSave) => void): (() => void) => {
+   mobileSaveListeners.add(listener)
+   return () => {
+@@ -210,16 +210,14 @@ export const subscribeToMobileSaves = (listener: (save: MobileSave) => void): ((
+   }
+ }
+ 
+-/** Tell the listeners from {@link subscribeToMobileSaves} that a phone saved a file. */
++/** Tell the listeners from {@link subscribeToMobileSaves} that the app saved a file. */
+ export const notifyMobileSave = (save: MobileSave): void => {
+   mobileSaveListeners.forEach((listener) => listener(save))
+ }
+ 
+ const saveNatively = async (request: DownloadRequest, { platform, fs, invoke }: DownloadNative): Promise<string> => {
+   const name = await (platform === 'ios' ? saveToDocuments(request, fs) : saveToDownloads(request, invoke))
+-  if (platform === 'ios' || platform === 'android') {
+-    notifyMobileSave({ name, platform })
+-  }
++  notifyMobileSave({ name, platform })
+   return name
+ }
+ 

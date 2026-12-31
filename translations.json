@@ -342,6 +342,13 @@
     "pt-BR": "O assistente ainda está trabalhando. Sua mensagem fica aqui. Pressione Enter de novo quando ele terminar.",
     "ja": "アシスタントはまだ作業中です。メッセージはここに残ります。完了したら、もう一度 Enter キーを押してください。"
   },
+  "The assistant is waiting for you. Answer the question above. Your message stays here.": {
+    "de": "Der Assistent wartet auf Sie. Beantworten Sie die Frage oben. Ihre Nachricht bleibt hier stehen.",
+    "fr": "L'assistant vous attend. Répondez à la question ci-dessus. Votre message reste ici.",
+    "es": "El asistente te está esperando. Responde a la pregunta de arriba. Tu mensaje se queda aquí.",
+    "pt-BR": "O assistente está esperando você. Responda à pergunta acima. Sua mensagem fica aqui.",
+    "ja": "アシスタントはあなたの返答を待っています。上の質問に答えてください。メッセージはここに残ります。"
+  },
   "Allow once": {
     "de": "Einmal erlauben",
     "fr": "Autoriser une fois",
