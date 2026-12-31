@@ -1,0 +1,76 @@
+After an update the Mac app comes to the front
+
+"Restart Now" closes the app, and on a Mac Tauri has macOS open the new one in the background (`open -g` in its restart). With a
+browser open, the app then sat behind it, and it looked as if it had never come back. Now the first start after an update brings
+the app forward, as it does after a sign-in. Any other start stays as it was, and so do Windows and Linux, which open it in front.
+
+Drop this when Tauri's restart on macOS opens the app in front.
+
+diff --git a/src/lib/post-update-redirect.test.ts b/src/lib/post-update-redirect.test.ts
+index 6dabc0f..18225c8 100644
+--- a/src/lib/post-update-redirect.test.ts
++++ b/src/lib/post-update-redirect.test.ts
+@@ -2,7 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test'
++import * as tauriCore from '@tauri-apps/api/core'
++import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test'
++import * as platform from './platform'
+ import { setPostUpdateFlag, handlePostUpdateRedirect } from './post-update-redirect'
+ 
+ const mockLocation = (pathname: string) => {
+@@ -62,6 +64,26 @@ describe('handlePostUpdateRedirect', () => {
+     expect(localStorage.getItem('thunderbolt_post_update')).toBeNull()
+   })
+ 
++  it.each([
++    ['on a Mac after an update', true, '1', 1],
++    ['on a Mac at any other start', true, null, 0],
++    ['on Windows and Linux, which open it in front', false, '1', 0],
++  ])('brings the restarted app to the front: %s', (_, isMac, flag, times) => {
++    const spies = [
++      spyOn(platform, 'isMacDesktop').mockReturnValue(isMac),
++      spyOn(platform, 'isTauriDesktop').mockReturnValue(true),
++      spyOn(tauriCore, 'invoke').mockResolvedValue(undefined),
++    ] as const
++    mockLocation('/')
++    if (flag) {
++      setPostUpdateFlag()
++    }
++    handlePostUpdateRedirect()
++    const shown = spies[2].mock.calls.filter(([command]) => command === 'show_main_window').length
++    spies.forEach((spy) => spy.mockRestore())
++    expect(shown).toBe(times)
++  })
++
+   it('returns false without flag even on a non-root path', () => {
+     mockLocation('/settings')
+     expect(handlePostUpdateRedirect()).toBe(false)
+diff --git a/src/lib/post-update-redirect.ts b/src/lib/post-update-redirect.ts
+index d499ff9..23152e8 100644
+--- a/src/lib/post-update-redirect.ts
++++ b/src/lib/post-update-redirect.ts
+@@ -2,6 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++import { comeForward } from '@/org-setup/come-forward'
++import { isMacDesktop } from './platform'
++
+ const postUpdateKey = 'thunderbolt_post_update'
+ 
+ /**
+@@ -33,6 +36,11 @@ export const handlePostUpdateRedirect = (): boolean => {
+ 
+   localStorage.removeItem(postUpdateKey)
+ 
++  // On a Mac, Tauri opens the restarted app behind whatever else is open, and it looks as if it never came back.
++  if (isMacDesktop()) {
++    comeForward()
++  }
++
+   if (window.location.pathname !== '/') {
+     window.location.replace('/')
+     return true
