@@ -36,12 +36,17 @@ def lines(name="now"):
     return [(int(x), int(y), words) for x, y, words in (line.split("\t", 2) for line in screen("read", picture).splitlines())]
 
 
+def alike(words):
+    """macOS reads "failed" as "falled" now and then: letters that look alike count as one."""
+    return words.strip().lower().translate(str.maketrans("i1|0", "lllo"))
+
+
 def find(words, whole=False, wait=90):
-    end = time.time() + wait
+    wanted, end = alike(words), time.time() + wait
     while time.time() < end:
         seen = lines()
         for x, y, line in seen:
-            if (line.strip() == words) if whole else (words.lower() in line.lower()):
+            if (alike(line) == wanted) if whole else (wanted in alike(line)):
                 return x, y
         time.sleep(1)
     raise RuntimeError(f"{words!r}: never in {wait} s. In front: {front()}. The screen reads: {[line for *_, line in seen]}")
@@ -181,6 +186,7 @@ else:
              ("allowed once on the organisation's page", allow_on_a_page)]
     if PACKAGE.exists():
         steps += [("a changed update is refused", refuse_a_changed_update), ("the app updates itself", update_itself)]
+    failed = False
     for name, step in steps:
         began = time.time()
         try:
@@ -190,4 +196,8 @@ else:
             lines("fail")
             asked = Path("asked.log")
             print("the website, all of it:", asked.read_text() if asked.exists() else "no asked.log", sep="\n", flush=True)
-            sys.exit(f"::error::{name}: {e}")
+            print(f"::error::{name}: {e}", flush=True)
+            if step is not refuse_a_changed_update:  # the real update can still be tried, and says more
+                sys.exit(1)
+            failed = True
+    sys.exit(1 if failed else 0)

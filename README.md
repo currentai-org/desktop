@@ -75,10 +75,11 @@ Take the newest release marked **Latest** from [Releases](../../releases).
   3. macOS asks once more: "Open 'Potluck Desktop'?" Press the grey **Open Anyway**, not the blue **Move to Trash**. Confirm
      with the password of an administrator of the Mac. On a Mac that your organisation manages, this may be switched off.
 
-  It doesn't update itself: take the new file from Releases and replace the app in Applications. macOS may ask again. Its own
-  check for a new version, under Settings, says that it failed.
+  When the release marked Latest holds `currentai-desktop.app.tar.gz`, the app offers it as an update. This is new on a Mac.
+  Until then its check for a new version, under Settings, says that it failed. If an update doesn't work, take the new `.dmg`
+  from Releases and replace the app in Applications. macOS may ask again.
 
-On Windows and Linux the app offers a new version when there is one.
+The app offers a new version when there is one.
 
 ## Set up an organisation
 
@@ -204,5 +205,5 @@ half is `UPDATE_KEY` in the `app-release` environment, open to `main` only, with
 store. If it is lost, everyone has to install the app again by hand.
 
 ```bash
-minisign -G -W -p update.pub -s update.key
+minisign -G -W -p update.pub -s update.key # minisign 2 and later: add -E. The app reads no other kind of key
 ```

@@ -355,7 +355,7 @@ jobs:
           done
           mac=()
           if [ -e app/currentai-desktop.dmg ]; then
-            mac=("**Mac with an Apple chip, a trial:** take \`currentai-desktop.dmg\`. No Apple certificate signs it, so macOS stops it the first time: see the link below. It doesn't update itself." "")
+            mac=("**Mac with an Apple chip, a trial:** take \`currentai-desktop.dmg\`. No Apple certificate signs it, so macOS stops it the first time: see the link below. Updating itself is new on a Mac: if it fails, install the new file by hand." "")
           fi
           printf '%s\n' "${mac[@]}" "**Windows 10 or 11:** take \`currentai-desktop-setup.exe\`. Windows warns about it: see the link below." "" \
             "**Ubuntu or Debian:** take \`currentai-desktop.deb\`." "" \
