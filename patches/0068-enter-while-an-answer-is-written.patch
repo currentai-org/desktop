@@ -3,16 +3,24 @@ Enter while an answer is being written says why the message waits
 While an answer was being written, Enter in the message box only added a line break, and nothing said that the message had
 not been sent. Enter now leaves the text as it is, and a line above the box says that the message stays there and can be
 sent when the assistant is done. When the assistant waits for the person's answer to a question on the screen, the line
-says that instead. It goes when the work ends. Nothing is sent by itself. Shift and Enter still adds a
-line break, and so does Enter on a phone.
+says that instead. It goes when the work ends or the message is cleared, and stands below the question, never on it. Nothing
+is sent by itself. Shift and Enter still adds a line break, and so does Enter on a phone.
 
 Drop this when Thunderbolt sends or queues such a message, or says why it doesn't.
 
 diff --git a/src/components/chat/chat-prompt-input.test.tsx b/src/components/chat/chat-prompt-input.test.tsx
-index 6e2045e..cee1058 100644
+index 6e2045e..a9abc5a 100644
 --- a/src/components/chat/chat-prompt-input.test.tsx
 +++ b/src/components/chat/chat-prompt-input.test.tsx
-@@ -777,6 +777,77 @@ describe('ChatPromptInput', () => {
+@@ -18,6 +18,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, mock,
+ import { createElement, createRef, type ReactNode, useReducer } from 'react'
+ import { BrowserRouter } from 'react-router'
+ import { useChatStore } from '@/chats/chat-store'
++import { usePendingQuotesStore } from '@/chats/pending-quotes-store'
+ import { setPendingPrompt, usePendingPromptStore } from '@/chats/pending-prompt-store'
+ import { useAcpSessionStore } from '@/acp/session-state-store'
+ import { useAgentCommandsStore } from '@/acp/agent-commands-store'
+@@ -777,6 +778,99 @@ describe('ChatPromptInput', () => {
      })
    })
  
@@ -50,18 +58,18 @@ index 6e2045e..cee1058 100644
 +      expect(screen.queryByText(line)).not.toBeInTheDocument()
 +    })
 +
-+    it('says that the assistant waits for the person while a question to them is open', async () => {
++    it.each(['miniAppApprovalQueue', 'skillDeleteQueue'] as const)('says that it waits for them: %s', async (queue) => {
 +      const { mockUseChat } = setupStore('streaming')
 +      render(<ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile()} />, { wrapper: TestWrapper })
 +      const box = screen.getByPlaceholderText('Ask me anything…')
 +      fireEvent.change(box, { target: { value: 'Yes, go ahead' } })
 +      await act(async () => fireEvent.keyDown(box, { key: 'Enter' }))
 +      await act(async () =>
-+        useChatStore.getState().updateSession('thread-1', { miniAppApprovalQueue: [{ id: 'one' } as never] }),
++        useChatStore.getState().updateSession('thread-1', { [queue]: [{ id: 'one' } as never] }),
 +      )
 +      expect(screen.getByText(/The assistant is waiting for you/)).toBeInTheDocument()
 +      expect(screen.queryByText(line)).not.toBeInTheDocument()
-+      await act(async () => useChatStore.getState().updateSession('thread-1', { miniAppApprovalQueue: [] }))
++      await act(async () => useChatStore.getState().updateSession('thread-1', { [queue]: [] }))
 +      expect(screen.getByText(line)).toBeInTheDocument()
 +    })
 +
@@ -81,6 +89,28 @@ index 6e2045e..cee1058 100644
 +      expect(screen.queryByText(line)).not.toBeInTheDocument()
 +    })
 +
++    it('takes the line away with the message, and a new message starts without it', async () => {
++      const { box } = await press('streaming')
++      expect(screen.getByText(line)).toBeInTheDocument()
++      await act(async () => fireEvent.change(box, { target: { value: '' } }))
++      await act(async () => fireEvent.change(box, { target: { value: 'S' } }))
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++    })
++
++    it('says nothing in another chat that is busy and has a message waiting too', async () => {
++      await press('streaming')
++      expect(screen.getByText(line)).toBeInTheDocument()
++      const { sessions } = useChatStore.getState()
++      const other = { ...sessions.get('thread-1')!, id: 'thread-2' }
++      usePendingQuotesStore.getState().setQuotes('thread-2', [{ text: 'A line to reply to' } as never])
++      await act(async () =>
++        useChatStore.setState({ sessions: new Map([...sessions, ['thread-2', other]]), currentSessionId: 'thread-2' }),
++      )
++      expect(screen.getByText('A line to reply to')).toBeInTheDocument()
++      expect(screen.queryByText(line)).not.toBeInTheDocument()
++      usePendingQuotesStore.getState().clearQuotes('thread-2')
++    })
++
 +    it('says nothing when no answer is being written', async () => {
 +      await press('ready')
 +      expect(screen.queryByText(line)).not.toBeInTheDocument()
@@ -91,48 +121,49 @@ index 6e2045e..cee1058 100644
      const chipSkill = {
        id: 'skill-1',
 diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
-index 1875285..5d83624 100644
+index 1875285..05cfc46 100644
 --- a/src/components/chat/chat-prompt-input.tsx
 +++ b/src/components/chat/chat-prompt-input.tsx
-@@ -289,6 +289,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -289,6 +289,9 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
        retriesExhausted,
        stopping,
        compactionStatus,
 +      miniAppApprovalQueue,
 +      pendingPermission,
++      skillDeleteQueue,
        selectedAgent,
        selectedModel,
      } = useCurrentChatSession()
-@@ -411,6 +413,12 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -411,6 +414,9 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
      const [input, setInput, clearDraft] = useDraftInput(draftKey, { persist: !isNewChat })
      const [attachments, setAttachments] = useState<AttachmentData[]>([])
      const [attachError, setAttachError] = useState<string | null>(null)
-+    // Enter was pressed while an answer was being written: the message waits in the box, and a line says so.
-+    const [heldBack, setHeldBack] = useState(false)
-+    if (heldBack && !isBusy) {
-+      setHeldBack(false)
-+    }
-+    const asksThePerson = miniAppApprovalQueue.length > 0 || pendingPermission !== null
++    // Enter was pressed in this chat while an answer was being written: the message waits in the box, and a line says so.
++    const [heldBackIn, setHeldBackIn] = useState<string | null>(null)
++    const asksThePerson = miniAppApprovalQueue.length > 0 || skillDeleteQueue.length > 0 || pendingPermission !== null
      // Quote-reply passages pulled in from the "Reply" button on a response. Held
      // in a per-thread store (not local state) so that button — which lives deep
      // in the message list — can add to the composer without prop-drilling.
-@@ -996,6 +1004,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -996,6 +1002,11 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
        [addSkillChip],
      )
  
 +    const hasMessage = input.trim().length > 0 || attachments.length > 0 || quotes.length > 0
++    if (heldBackIn !== null && !(isBusy && hasMessage && heldBackIn === chatThreadId)) {
++      setHeldBackIn(null)
++    }
 +
      // Backspace treats a display-title chip (`/Daily Brief`) as atomic: one
      // press removes the whole token instead of eating it a letter at a time.
      const handleTextareaKeyDown = useCallback(
-@@ -1029,8 +1039,22 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+@@ -1029,8 +1040,23 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
            }
          }
          handleSlashKeyDown(e)
 +        const pressedSend = e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !e.isDefaultPrevented()
 +        if (isBusy && !shouldInsertNewlineOnEnter && pressedSend && hasMessage) {
 +          e.preventDefault()
-+          setHeldBack(true)
++          setHeldBackIn(chatThreadId)
 +        }
        },
 -      [minimalMode, displayNameToSlug, setInput, setCursorPos, handleSlashKeyDown],
@@ -145,29 +176,33 @@ index 1875285..5d83624 100644
 +        isBusy,
 +        shouldInsertNewlineOnEnter,
 +        hasMessage,
++        chatThreadId,
 +      ],
      )
  
      const handleSelectFromSlashPopup = useCallback(
-@@ -1133,6 +1157,17 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
-                   {attachError}
-                 </ComposerAlert>
+@@ -1175,6 +1201,20 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
                )}
-+              {heldBack && isBusy && hasMessage && (
-+                <ComposerAlert key="held-back" tone="info">
-+                  {asksThePerson ? (
-+                    <Trans>The assistant is waiting for you. Answer the question above. Your message stays here.</Trans>
-+                  ) : (
-+                    <Trans>
-+                      The assistant is still working. Your message stays here. Press Enter again when it is done.
-+                    </Trans>
-+                  )}
-+                </ComposerAlert>
-+              )}
-               {queuedAttachmentsBlockSend && (
-                 <ComposerAlert key="attachments-unsupported">
-                   <Trans>{agentName} can&apos;t take attachments. Remove the attached files to send.</Trans>
-@@ -1218,7 +1253,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+             </AnimatePresence>
+           </div>
++          {/* In the flow, unlike the banners above: it would cover the question it speaks of. */}
++          <AnimatePresence initial={false}>
++            {heldBackIn === chatThreadId && isBusy && hasMessage && (
++              <ComposerAlert key="held-back" tone="info">
++                {asksThePerson ? (
++                  <Trans>The assistant is waiting for you. Answer the question above. Your message stays here.</Trans>
++                ) : (
++                  <Trans>
++                    The assistant is still working. Your message stays here. Press Enter again when it is done.
++                  </Trans>
++                )}
++              </ComposerAlert>
++            )}
++          </AnimatePresence>
+           <PromptInput
+             ref={formRef}
+             headerSlot={
+@@ -1218,7 +1258,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
              showSubmitButton
              onSubmit={handleSubmit}
              // Allow sending an attachment even with no typed text (matches the Enter behavior).

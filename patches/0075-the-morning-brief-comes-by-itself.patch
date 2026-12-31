@@ -5,14 +5,16 @@ Nobody remembers to type /morning-brief. The assistant can't know that a chat is
 Now, on an empty chat of a working day from 5 in the morning, the app asks the organisation's server whether it has something
 for this person. If so, one line above the message box says how much, with Open, Not today and Stop these. Open runs
 /morning-brief in that chat, as if the person had typed it. If there is nothing, or the server can't be reached, nothing
-appears. Only for somebody to whom the server offers the tool my_brief. No model runs before Open.
+appears. Only for somebody to whom the server offers the tool my_brief, and only in a chat with one of the organisation's own
+models, which alone reach that server. No model runs before Open.
 
 After the answer the app tells the server which of its lines were shown, and of which of its days, so that the same lines
-need not come in another way too. It names only the lines whose link is in the answer; if none is, it says nothing. Not
-today and Stop these tell the server as well. The app keeps the last day the person opened the brief or put it away, on this
-computer only.
+need not come in another way too. It names only the lines whose own link is in the answer, not a longer one; if
+none is, it says nothing. Not today and Stop these tell the server as well. The app keeps the last day the person opened the
+brief or put it away, on this computer only. When the message could not be sent, the line comes back.
 
-When the window gets the focus the app asks again, and the line goes away if the lines have gone out in another way since.
+When the window gets the focus the app asks again, and the line goes away if the lines have gone out in another way since, or
+if the server no longer has any. The server has 10 seconds for each answer.
 
 Drop this when Thunderbolt can offer something at the start of a day by itself.
 
@@ -38,10 +40,10 @@ index 49b89c35..4e717f9c 100644
                  <Suspense fallback={null}>
 diff --git a/src/org-setup/brief-line.test.tsx b/src/org-setup/brief-line.test.tsx
 new file mode 100644
-index 00000000..674b22a8
+index 00000000..ed77077a
 --- /dev/null
 +++ b/src/org-setup/brief-line.test.tsx
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,319 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -60,16 +62,22 @@ index 00000000..674b22a8
 +type Name = keyof typeof urls
 +const link = { 'L-1': 'https://example.org/pull/5', 'L-2': 'https://example.org/pull/53' }
 +const text = `• Waiting for you: Budget: asked 1 day ago ${link['L-1']}\n• Not moved: Report: 3 days ${link['L-2']}`
-+const meta = (state: string, ids: string[] = []) => ({
-+  content: [{ type: 'text', text: ids.length ? text : 'Nothing new needs you today.' }],
++const meta = (state: string, ids: string[] = [], said = 'Nothing new needs you today.') => ({
++  content: [{ type: 'text', text: said }],
 +  _meta: { 'currentai.org/brief': { state, ids, day: '2026-12-29' } },
 +})
-+type Has = { listed?: string[]; state?: string | (() => string); mark?: () => unknown; list?: () => Promise<void> }
++type Has = {
++  listed?: string[]
++  state?: string | (() => string | Promise<string>)
++  said?: string
++  mark?: () => unknown
++  list?: () => Promise<void>
++}
 +
 +/** What the app asked the server and the chat, in order. */
 +const asked: unknown[] = []
 +/** A server with a brief for this person. */
-+const server = ({ listed = ['my_brief'], state = 'lines', mark = () => meta('shown'), list }: Has = {}) =>
++const server = ({ listed = ['my_brief'], state = 'lines', said = text, mark = () => meta('shown'), list }: Has = {}) =>
 +  ({
 +    tools: async () => ({}),
 +    listTools: async () => {
@@ -80,32 +88,49 @@ index 00000000..674b22a8
 +      [name]: {
 +        execute: async (args: unknown) => {
 +          asked.push([name, args])
-+          const now = typeof state === 'string' ? state : state()
-+          return name === 'my_brief' ? meta(now, now === 'lines' ? ['L-1', 'L-2'] : []) : mark()
++          if (name === 'brief_mark') {
++            return mark()
++          }
++          const now = typeof state === 'string' ? state : await state()
++          return now === 'lines' ? meta(now, ['L-1', 'L-2'], said) : meta(now)
 +        },
 +      },
 +    }),
 +    close: async () => {},
 +  }) as unknown as MCPClient
 +
-+type Chat = { status?: string; answer?: string; between?: () => void }
++type Chat = {
++  status?: string
++  answer?: string
++  between?: () => void
++  agent?: string
++  model?: string
++  send?: () => void
++}
 +/** An empty chat on screen, with these servers connected one after the other. */
 +const show = async (
 +  clients: Partial<Record<Name, MCPClient>>,
-+  { status = 'ready', answer = text, between }: Chat = {},
++  { status = 'ready', answer = text, between, agent = 'built-in', model = 'orgs', send }: Chat = {},
 +) => {
 +  const chatInstance = {
 +    status: 'ready',
 +    messages: [] as unknown[],
 +    sendMessage: async ({ text }: { text: string }) => {
 +      asked.push(['chat', text])
++      send?.()
 +      Object.assign(chatInstance, {
 +        status,
 +        messages: [{ role: 'assistant', parts: [{ type: 'text', text: answer }] }],
 +      })
 +    },
 +  }
-+  const useSession = (() => ({ chatInstance })) as unknown as typeof useCurrentChatSession
++  const isOrgs = async (_: unknown, { providerConnectionId }: { providerConnectionId?: string | null }) =>
++    providerConnectionId === 'orgs'
++  const useSession = (() => ({
++    chatInstance,
++    selectedAgent: { type: agent },
++    selectedModel: { providerConnectionId: model },
++  })) as unknown as typeof useCurrentChatSession
 +  const Outer = createTestProvider()
 +  const wrapper = ({ children }: { children: ReactNode }) => (
 +    <Outer>
@@ -115,7 +140,7 @@ index 00000000..674b22a8
 +  const seen: { mcp?: ReturnType<typeof useMCP> } = {}
 +  const Seen = () => {
 +    seen.mcp = useMCP()
-+    return <BriefLine useSession={useSession} />
++    return <BriefLine useSession={useSession} isOrgs={isOrgs} />
 +  }
 +  render(<Seen />, { wrapper })
 +  for (const id of Object.keys(clients) as Name[]) {
@@ -188,6 +213,77 @@ index 00000000..674b22a8
 +      expect(asked.slice(1)).toEqual([['chat', '/morning-brief']])
 +    },
 +  )
++
++  it.each([
++    ['a page under it', `${link['L-1']}/files`, []],
++    ['a part of it', `${link['L-1']}#discussion_r1`, []],
++    ['another view of it', `${link['L-1']}?w=1`, []],
++    ['in italics', `_${link['L-1']}_`, ['L-1']],
++    ['at the end of a question', `Did you see <${link['L-1']}>, or ${link['L-1']}?`, ['L-1']],
++  ])('takes a link as shown only when it is that very address: %s', async (_, answer, ids) => {
++    await show({ currentbot: server() }, { answer })
++    await press('Open')
++    expect(asked.slice(2)).toEqual(ids.length ? [['brief_mark', { what: 'shown', ids, day: '2026-12-29' }]] : [])
++  })
++
++  it('reports lines that share a link only when the answer has it for each', async () => {
++    const said = `• Went wrong: One: ${link['L-1']}\n• Not moved: Two: ${link['L-1']}`
++    await show({ currentbot: server({ said }) }, { answer: `One: ${link['L-1']}` })
++    await press('Open')
++    expect(asked.slice(1)).toEqual([['chat', '/morning-brief']])
++    cleanup()
++    localStorage.removeItem('org-setup-brief ada@example.org')
++    await show({ currentbot: server({ said }) }, { answer: said })
++    await press('Open')
++    expect(asked.at(-1)).toEqual(['brief_mark', { what: 'shown', ids: ['L-1', 'L-2'], day: '2026-12-29' }])
++  })
++
++  it.each([
++    ['a model that the person connected', { model: 'own' }],
++    ['another agent', { agent: 'remote-acp' }],
++  ])('is not offered in a chat with %s, which can not read it', async (_, chat) => {
++    await show({ currentbot: server() }, chat)
++    expect(line()).toBeUndefined()
++    expect(asked).toEqual([])
++  })
++
++  it('comes back when the message could not be sent', async () => {
++    const send = () => {
++      throw new Error('No selected model')
++    }
++    await show({ currentbot: server() }, { send })
++    await press('Open')
++    expect(line()).toBe('New for your morning brief: 2')
++  })
++
++  it('goes away when its server no longer has a brief', async () => {
++    const listed = ['my_brief']
++    await show({ currentbot: server({ listed }) })
++    expect(line()).toBeDefined()
++    listed.length = 0
++    await focus()
++    expect(line()).toBeUndefined()
++  })
++
++  it('goes by the latest look, also when an earlier one ends after it', async () => {
++    const first = Promise.withResolvers<string>()
++    const answers = [first.promise, 'sent']
++    await show({ currentbot: server({ state: () => answers.shift()! }) })
++    await focus()
++    await act(async () => first.resolve('lines'))
++    expect(answers).toEqual([])
++    expect(line()).toBeUndefined()
++  })
++
++  it('says after 10 seconds that a stop got no answer, and not on the next offer', async () => {
++    await show({ currentbot: server({ mark: () => new Promise(() => {}) }) })
++    await press('Stop these')
++    expect(line()).not.toContain('That did not work')
++    await act(async () => void (await getClock().tickAsync(10_000)))
++    expect(line()).toContain('That did not work')
++    await focus()
++    expect(line()).toBe('New for your morning brief: 2')
++  })
 +
 +  it('goes away once the lines went out in another way', async () => {
 +    let state = 'lines'
@@ -269,10 +365,10 @@ index 00000000..674b22a8
 +})
 diff --git a/src/org-setup/brief-line.tsx b/src/org-setup/brief-line.tsx
 new file mode 100644
-index 00000000..238e1693
+index 00000000..4a3a53a5
 --- /dev/null
 +++ b/src/org-setup/brief-line.tsx
-@@ -0,0 +1,161 @@
+@@ -0,0 +1,187 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -283,13 +379,17 @@ index 00000000..238e1693
 +import { z } from 'zod'
 +import { useCurrentChatSession } from '@/chats/chat-store'
 +import { Button } from '@/components/ui/button'
++import { useDatabase } from '@/contexts'
++import { isBuiltInAgent } from '@/defaults/agents'
 +import { type MCPServerConnection, useMCP } from '@/lib/mcp-provider'
 +import { withDeadline } from '@/lib/timeout'
-+import { getJoined, orgServer } from './org-setup'
++import { getJoined, isOrgModel, orgServer } from './org-setup'
 +
 +type Client = NonNullable<MCPServerConnection['client']>
 +
-+const listWithinMs = 10_000
++const answersWithinMs = 10_000
++const inTime = <T,>(asked: Promise<T>) =>
++  withDeadline(asked, answersWithinMs, () => new Error('The server of the brief gave no answer'))
 +const firstHour = 5
 +
 +/** Where the last day is kept on which this person opened the brief or put it away. Another can sign in on this computer. */
@@ -309,7 +409,7 @@ index 00000000..238e1693
 +const call = async (client: Client, name: 'my_brief' | 'brief_mark', args: Record<string, unknown> = {}) => {
 +  const definition = { name, inputSchema: { type: 'object' as const, properties: {} } }
 +  const tools = client.toolsFromDefinitions({ tools: [definition] })
-+  const result = await tools[name].execute?.(args, { toolCallId: name, messages: [] })
++  const result = await inTime(Promise.resolve(tools[name].execute?.(args, { toolCallId: name, messages: [] })))
 +  const { isError, content, _meta } = (result ?? {}) as Answer
 +  if (isError) {
 +    throw new Error(`${name} was refused`)
@@ -317,15 +417,24 @@ index 00000000..238e1693
 +  return { ...linesSchema.parse(_meta?.['currentai.org/brief']), text: content?.[0]?.text ?? '' }
 +}
 +
-+/** The ids of the lines whose link is in the answer. The server's text has one line for each id, which ends with its link. */
++/** What follows a link in a text and still belongs to its address: nothing after "link.", "(link)" or "_link_". */
++const restOfAddress = (after: string) => (after.match(/^[^\s<>()[\]"'`|]*/)?.[0] ?? '').replace(/[.,;:!?*_~/]+$/, '')
++
++/**
++ * The ids of the lines whose link is in the answer. The server's text has one line for each id, which ends with its link.
++ * Lines that share a link count only when the answer has it as often: nothing else tells which of them is missing.
++ */
 +const shownIn = (answer: string, { ids, text }: { ids: string[]; text: string }) => {
 +  const links = text.split('\n').map((line) => line.match(/https:\/\/\S+$/)?.[0])
-+  const isShown = (link?: string) =>
-+    link !== undefined &&
-+    answer
-+      .split(link)
-+      .slice(1)
-+      .some((after) => !/^[\w-]/.test(after))
++  const isShown = (link?: string) => {
++    const times = link
++      ? answer
++          .split(link)
++          .slice(1)
++          .filter((after) => !restOfAddress(after)).length
++      : 0
++    return times > 0 && times >= links.filter((other) => other === link).length
++  }
 +  return links.length === ids.length ? ids.filter((_, at) => isShown(links[at])) : []
 +}
 +
@@ -333,7 +442,7 @@ index 00000000..238e1693
 +const findBrief = async (servers: MCPServerConnection[]) => {
 +  const asked = servers.flatMap(({ client, enabled, url }) => (client && enabled && orgServer(url) ? [client] : []))
 +  const looks = asked.map(async (client) => {
-+    const { tools } = await withDeadline(client.listTools(), listWithinMs, () => new Error('No list of tools came'))
++    const { tools } = await inTime(client.listTools())
 +    if (!tools.some(({ name }) => name === 'my_brief')) {
 +      throw new Error('No brief here')
 +    }
@@ -343,34 +452,43 @@ index 00000000..238e1693
 +}
 +
 +/** `key` and `today` say for whom and when it was offered. */
-+type Offer = NonNullable<Awaited<ReturnType<typeof findBrief>>> & { key: string; today: string }
++type Offer = NonNullable<Awaited<ReturnType<typeof findBrief>>> & { key: string; today: string; isStopFailed?: boolean }
++type BriefLineProps = { useSession?: typeof useCurrentChatSession; isOrgs?: typeof isOrgModel }
 +
 +/** Offers the morning brief on an empty chat, if the organisation's server has something for this person. */
-+export const BriefLine = ({ useSession = useCurrentChatSession }: { useSession?: typeof useCurrentChatSession }) => {
-+  const { chatInstance } = useSession()
++export const BriefLine = ({ useSession = useCurrentChatSession, isOrgs = isOrgModel }: BriefLineProps) => {
++  const db = useDatabase()
++  const { chatInstance, selectedAgent, selectedModel } = useSession()
 +  const { servers } = useMCP()
 +  const [offer, setOffer] = useState<Offer>()
-+  const [isStopFailed, setIsStopFailed] = useState(false)
++  // Only the organisation's own models reach its server, so with another one Open could give no brief.
++  const connection = isBuiltInAgent(selectedAgent) ? selectedModel.providerConnectionId : null
 +
 +  useEffect(() => {
++    let latest = 0
 +    const look = async () => {
++      const mine = ++latest
 +      const [key, today] = [answeredKey(), dayOf(new Date())]
-+      const found = isDue(new Date()) ? await findBrief(servers) : undefined
++      const canRead = isDue(new Date()) && (await isOrgs(db, { providerConnectionId: connection }))
++      const found = canRead ? await findBrief(servers) : undefined
 +      // Asked again whenever the window gets the focus: the lines may have gone out in another way since.
-+      if (found && isDue(new Date())) {
-+        setOffer({ ...found, key, today })
++      if (mine === latest) {
++        setOffer(found && isDue(new Date()) ? { ...found, key, today } : undefined)
 +      }
 +    }
 +    void look()
 +    window.addEventListener('focus', look)
-+    return () => window.removeEventListener('focus', look)
-+  }, [servers])
++    return () => {
++      latest = -1
++      window.removeEventListener('focus', look)
++    }
++  }, [servers, db, isOrgs, connection])
 +
 +  if (!offer?.ids.length || offer.key !== answeredKey() || offer.today !== dayOf(new Date())) {
 +    return null
 +  }
 +
-+  const { client, ids, day, key, today } = offer
++  const { client, ids, day, key, today, isStopFailed } = offer
 +  const count = ids.length
 +  const putAway = () => {
 +    localStorage.setItem(key, today)
@@ -396,6 +514,10 @@ index 00000000..238e1693
 +      }
 +    } catch (error) {
 +      console.warn('The same lines may come again', error)
++      if (chatInstance.messages.length === 0) {
++        localStorage.removeItem(key) // nothing was sent, so it is offered again
++        setOffer(offer)
++      }
 +    }
 +  }
 +  const stop = async () => {
@@ -404,7 +526,7 @@ index 00000000..238e1693
 +      putAway()
 +    } catch (error) {
 +      console.warn('The brief could not be stopped', error)
-+      setIsStopFailed(true)
++      setOffer({ ...offer, isStopFailed: true })
 +    }
 +  }
 +
