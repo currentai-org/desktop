@@ -7,6 +7,7 @@ person's at an address that says "no".
 | Address | When | Why | May your words go there? |
 | --- | --- | --- | --- |
 | your organisation's server | always | your chats, files and searches, and its tools | yes |
+| the address you type, or your work e-mail's domain, and where it sends the app on to | when you set the app up | to find your organisation's server | no, and the part before the @ isn't sent |
 | `github.com`, `release-assets.githubusercontent.com` | at each start | whether there is a new version | no |
 | `mcp.notion.com`, `mcp.linear.app`, `api.githubcopilot.com`, `mcp.slack.com` | once you have signed in to that service | the service's tools, if your organisation lists it | yes, what you ask of it |
 | `api.thunderbolt.io` | when you connect Google or Microsoft under Settings | the address their sign-in needs | no |
