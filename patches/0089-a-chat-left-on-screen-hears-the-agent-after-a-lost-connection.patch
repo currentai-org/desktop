@@ -1,0 +1,353 @@
+A chat left on screen hears the agent after a lost connection
+
+When a connection to an agent was lost, the app made a new one by itself, but no chat opened its session there. So what
+the agent said on its own afterwards, such as the end of a background job, waited until the person wrote again or opened
+the chat anew. A server that ends each connection after a while to check the sign-in made that the ordinary case.
+
+Now the chat on screen opens its session again as soon as the connection is back. A chat that was new when it opened
+reads from the database which session is its own.
+
+Permissions after Stop. Until the agent has ended the stopped turn, whatever that turn still asks is refused, as before.
+After that the person is asked again, because a later question can only come from something the agent began by itself.
+A test of the released app pushed such a question after the end of the turn; it now pushes it before.
+
+Needs "What an agent does by itself reaches the person". Drop this when upstream opens the session again after a
+reconnect.
+
+diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
+index 7765e04..17d3fa3 100644
+--- a/src/acp/acp-adapter.test.ts
++++ b/src/acp/acp-adapter.test.ts
+@@ -694,14 +694,17 @@ describe('a turn the agent still had when the app closed', () => {
+     expect(await pushPermission(permission)).toEqual(allowed)
+   })
+ 
+-  it('asks nobody for a permission after the person stopped the turn', async () => {
+-    const { ask, pushPermission } = await reopen([asked, answer])
++  it('asks nobody for a permission of a stopped turn, and the person again once the agent has ended it', async () => {
++    const { ask, pushPermission, releasePrompts } = await reopen([asked, answer])
+     const stop = new AbortController()
+     const reply = readSse(await ask({ ...again('submit-message'), signal: stop.signal }))
+     stop.abort()
+     await reply
+ 
+     expect(await pushPermission(permission)).toEqual({ outcome: { outcome: 'cancelled' } })
++    releasePrompts()
++    await pass(1_000)
++    expect(await pushPermission(permission)).toEqual(allowed)
+   })
+ 
+   it('tells the chat what the agent says with no question open, once its tools are done', async () => {
+@@ -1336,8 +1339,10 @@ describe('connectAcpAdapter — Stop cancels the remote ACP turn', () => {
+     expect(calls.cancel).toHaveLength(0)
+ 
+     let sse: string[] = []
++    let late: RequestPermissionResponse | undefined
+     await act(async () => {
+       controller.abort()
++      late = await pushPermission(permissionReq('sess-1'))
+       // Even though the agent later finishes the (now-cancelled) turn, cancel
+       // must have fired exactly once — driven by the abort, not the resolution.
+       releasePrompts()
+@@ -1355,9 +1360,8 @@ describe('connectAcpAdapter — Stop cancels the remote ACP turn', () => {
+     expect(sse).toContain('[CLOSED]')
+ 
+     // ...and the thread's permission handler was unregistered, so a late
+-    // permission prompt for that session now hits the `cancelled` fallback.
+-    const outcome = await pushPermission(permissionReq('sess-1'))
+-    expect(outcome?.outcome.outcome).toBe('cancelled')
++    // permission prompt of the stopped turn hit the `cancelled` fallback.
++    expect(late?.outcome.outcome).toBe('cancelled')
+   })
+ 
+   it.each([false, true])(
+diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
+index bf0d51c..acbbea3 100644
+--- a/src/acp/acp-adapter.ts
++++ b/src/acp/acp-adapter.ts
+@@ -649,7 +649,10 @@ export const connectAcpAdapter = async (
+     }
+   }
+ 
+-  /** From now on this asks the person, after the dialog that is open. Requests queued for the one before are cancelled. */
++  /**
++   * From now on this asks the person. Requests queued for the one before find another owner and are cancelled.
++   * `pending` carries none of them over: it is only the wait for the dialog that is still open.
++   */
+   const askThrough = (sessionId: string, request: RequestPermissionFn): void => {
+     permissionHandlers.set(sessionId, {
+       request,
+@@ -1028,7 +1031,7 @@ export const connectAcpAdapter = async (
+       signal?.removeEventListener('abort', onAbort)
+       sessionUpdateSinks.delete(sessionId)
+       // The agent may begin a later turn by itself, and the person is asked for its permissions too. What this
+-      // turn still had in the queue ends with it.
++      // turn still had in the queue ends with it. After Stop nobody is asked until the agent has ended the turn.
+       if (stopped) {
+         permissionHandlers.delete(sessionId)
+       } else if (context.requestPermission) {
+@@ -1090,6 +1093,9 @@ export const connectAcpAdapter = async (
+       } finally {
+         activePrompts.delete(sessionId)
+         teardown()
++        if (context.requestPermission && !permissionHandlers.has(sessionId)) {
++          askThrough(sessionId, context.requestPermission)
++        }
+         log.tellSoon()
+       }
+     })()
+diff --git a/src/acp/adapter-cache.test.ts b/src/acp/adapter-cache.test.ts
+index 69769c5..b294e68 100644
+--- a/src/acp/adapter-cache.test.ts
++++ b/src/acp/adapter-cache.test.ts
+@@ -14,7 +14,13 @@ import '@/testing-library'
+ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test'
+ import type { ConnectToAgentContext } from './connect'
+ import type { Agent, AgentAdapter } from '@/types/acp'
+-import { clearAdapterCache, disposeAdapter, disposeAllAdapters, getOrConnectAdapter } from './adapter-cache'
++import {
++  clearAdapterCache,
++  disposeAdapter,
++  disposeAllAdapters,
++  getOrConnectAdapter,
++  onAdapterReconnected,
++} from './adapter-cache'
+ import { useAgentCommandsStore } from './agent-commands-store'
+ import type { ReconnectSchedulerLike } from './reconnect-scheduler'
+ import { TransportTerminationError } from './termination'
+@@ -312,6 +318,27 @@ describe('adapter-cache', () => {
+     )
+   })
+ 
++  it('tells once a lost connection is back, and not while it is still away', async () => {
++    const { promise: closed, resolve: close } = Promise.withResolvers<void>()
++    const connectToAgent = mock(async () => buildAdapter(agentA).adapter)
++    connectToAgent.mockResolvedValueOnce(buildAdapter(agentA, closed).adapter)
++    connectToAgent.mockRejectedValueOnce(new Error('not up yet'))
++    const { scheduler, registered } = buildScheduler()
++    const told: string[] = []
++    const stop = onAdapterReconnected((agentId) => void told.push(agentId))
++    await getOrConnectAdapter(agentA, ctx, { connectToAgent, reconnectScheduler: scheduler })
++
++    close()
++    await closed
++    await Promise.resolve()
++    const reconnect = registered.get(agentA.id)
++    await expect(reconnect?.()).rejects.toThrow('not up yet')
++    expect(told).toEqual([])
++    await reconnect?.()
++    expect(told).toEqual([agentA.id])
++    stop()
++  })
++
+   it('keeps recovery registered when the fresh adapter dies before the caller resumes', async () => {
+     // `closed` is already rejected when the slot's ready-handler runs, so the
+     // terminate → onTerminated → register chain is queued ahead of the
+diff --git a/src/acp/adapter-cache.ts b/src/acp/adapter-cache.ts
+index e3a338f..2ec3379 100644
+--- a/src/acp/adapter-cache.ts
++++ b/src/acp/adapter-cache.ts
+@@ -22,6 +22,14 @@ type AdapterCacheEntry = {
+ 
+ const cache = new Map<string, AdapterCacheEntry>()
+ 
++const reconnectListeners = new Set<(agentId: string) => void>()
++
++/** Tells when a lost connection is there again with nobody having asked for it. It knows none of the chats the old one had open. */
++export const onAdapterReconnected = (listener: (agentId: string) => void): (() => void) => {
++  reconnectListeners.add(listener)
++  return () => void reconnectListeners.delete(listener)
++}
++
+ /** Warm the selected adapter alongside its dispatcher. Failed preloads are retried by the awaited connection. */
+ export const preloadAgentConnection = (agentType: Agent['type']): void => {
+   void import('./connect').catch(() => {})
+@@ -96,6 +104,7 @@ const createEntry = (
+         }
+         entry.scheduler.register(agent.id, async () => {
+           await entry.slot.getOrConnect(entry.connect)
++          reconnectListeners.forEach((listener) => listener(agent.id))
+         })
+       },
+     }),
+diff --git a/src/chats/use-warm-acp-commands.test.tsx b/src/chats/use-warm-acp-commands.test.tsx
+index e0d77a5..e3763ee 100644
+--- a/src/chats/use-warm-acp-commands.test.tsx
++++ b/src/chats/use-warm-acp-commands.test.tsx
+@@ -44,7 +44,23 @@ const getDb = (() => fakeDb) as NonNullable<WarmAcpCommandsDeps['getDb']>
+ 
+ const isAgentActive = mock<NonNullable<WarmAcpCommandsDeps['isAgentActive']>>(() => Promise.resolve(true))
+ 
+-const deps: WarmAcpCommandsDeps = { getOrConnectAdapter, updateChatThread, makeCommandSink, getDb, isAgentActive }
++const getChatThread = mock<NonNullable<WarmAcpCommandsDeps['getChatThread']>>()
++const reconnectListeners = new Set<(agentId: string) => void>()
++const onAdapterReconnected = (listener: (agentId: string) => void) => {
++  reconnectListeners.add(listener)
++  return () => void reconnectListeners.delete(listener)
++}
++const reconnect = (agentId: string) => act(() => reconnectListeners.forEach((listener) => listener(agentId)))
++
++const deps: WarmAcpCommandsDeps = {
++  getOrConnectAdapter,
++  onAdapterReconnected,
++  getChatThread,
++  updateChatThread,
++  makeCommandSink,
++  getDb,
++  isAgentActive,
++}
+ 
+ const makeAdapter = (agent: Agent): AgentAdapter => ({
+   agent,
+@@ -139,6 +155,26 @@ describe('useWarmAcpCommands', () => {
+     expect(ensureSession).toHaveBeenCalledTimes(1)
+   })
+ 
++  it('opens the session of the chat on screen again when a lost connection is back', async () => {
++    getOrConnectAdapter.mockResolvedValue(makeAdapter(remote))
++    getChatThread.mockResolvedValue({ id: 'thread-1', acpSessionId: 'stored-1' } as ChatThread)
++    const { unmount } = renderWarm({ id: 'thread-1', selectedAgent: remote, chatThread: null })
++    await flush()
++
++    reconnect('another-agent')
++    await flush()
++    expect(ensureSession).toHaveBeenCalledTimes(1)
++
++    reconnect(remote.id)
++    await flush()
++    expect(ensureSession).toHaveBeenCalledTimes(2)
++    expect(ensureSession.mock.calls[1]?.[0]).toMatchObject({ threadId: 'thread-1', acpSessionId: 'stored-1' })
++    expect(ensureSession.mock.calls[1]?.[0].requestPermission).toBeDefined()
++
++    unmount()
++    expect(reconnectListeners.size).toBe(0)
++  })
++
+   it('persists a fresh ACP session id via onAcpSessionId', async () => {
+     ensureSession.mockImplementation(async (ctx) => {
+       await ctx.onAcpSessionId('sess-new')
+diff --git a/src/chats/use-warm-acp-commands.ts b/src/chats/use-warm-acp-commands.ts
+index 79720eb..572037c 100644
+--- a/src/chats/use-warm-acp-commands.ts
++++ b/src/chats/use-warm-acp-commands.ts
+@@ -2,12 +2,15 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { useEffect, useRef } from 'react'
++import { useEffect, useReducer, useRef } from 'react'
+ 
+-import { getOrConnectAdapter as defaultGetOrConnectAdapter } from '@/acp/adapter-cache'
++import {
++  getOrConnectAdapter as defaultGetOrConnectAdapter,
++  onAdapterReconnected as defaultOnAdapterReconnected,
++} from '@/acp/adapter-cache'
+ import { useHttpClient } from '@/contexts'
+ import { isAgentActive as defaultIsAgentActive } from '@/dal/agents'
+-import { updateChatThread as defaultUpdateChatThread } from '@/dal/chat-threads'
++import { getChatThread as defaultGetChatThread, updateChatThread as defaultUpdateChatThread } from '@/dal/chat-threads'
+ import { getDb as defaultGetDb } from '@/db/database'
+ import { useProxyFetchGetter } from '@/lib/proxy-fetch-context'
+ import type { ChatThread } from '@/types'
+@@ -20,6 +23,8 @@ import { useChatStore } from './chat-store'
+  *  Production omits these and binds to the real module-level functions. */
+ export type WarmAcpCommandsDeps = {
+   getOrConnectAdapter?: typeof defaultGetOrConnectAdapter
++  onAdapterReconnected?: typeof defaultOnAdapterReconnected
++  getChatThread?: typeof defaultGetChatThread
+   updateChatThread?: typeof defaultUpdateChatThread
+   makeCommandSink?: typeof defaultMakeCommandSink
+   getDb?: typeof defaultGetDb
+@@ -41,6 +46,10 @@ export type WarmAcpCommandsDeps = {
+  * Legitimate effect: it opens an external connection (an async on-select side
+  * effect that can't be expressed in render). Re-warming is guarded to once per
+  * (agent, thread); a failed warm clears the guard so a later render retries.
++ *
++ * When a lost connection is there again, the chat on screen opens its session on it
++ * too. Otherwise what the agent says by itself, such as the end of a background job,
++ * would wait for the next message or the next opening of the chat.
+  */
+ export const useWarmAcpCommands = (
+   session: {
+@@ -52,6 +61,8 @@ export const useWarmAcpCommands = (
+ ): void => {
+   const { id, selectedAgent, chatThread } = session
+   const getOrConnectAdapter = deps.getOrConnectAdapter ?? defaultGetOrConnectAdapter
++  const onAdapterReconnected = deps.onAdapterReconnected ?? defaultOnAdapterReconnected
++  const getChatThread = deps.getChatThread ?? defaultGetChatThread
+   const updateChatThread = deps.updateChatThread ?? defaultUpdateChatThread
+   const makeCommandSink = deps.makeCommandSink ?? defaultMakeCommandSink
+   const getDb = deps.getDb ?? defaultGetDb
+@@ -59,6 +70,20 @@ export const useWarmAcpCommands = (
+   const httpClient = useHttpClient()
+   const getProxyFetch = useProxyFetchGetter()
+   const warmedKey = useRef<string | null>(null)
++  const hasReconnected = useRef(false)
++  const [reconnects, countReconnect] = useReducer((count: number) => count + 1, 0)
++
++  useEffect(
++    () =>
++      onAdapterReconnected((agentId) => {
++        if (agentId === selectedAgent.id) {
++          warmedKey.current = null
++          hasReconnected.current = true
++          countReconnect()
++        }
++      }),
++    [selectedAgent.id, onAdapterReconnected],
++  )
+ 
+   useEffect(() => {
+     if (selectedAgent.type === 'built-in') {
+@@ -69,6 +94,8 @@ export const useWarmAcpCommands = (
+       return
+     }
+     warmedKey.current = key
++    const isReconnect = hasReconnected.current
++    hasReconnected.current = false
+ 
+     let cancelled = false
+     let warmed = false
+@@ -87,6 +114,8 @@ export const useWarmAcpCommands = (
+         }
+         return
+       }
++      // A chat that was new when it opened has its session only in the database.
++      const thread = isReconnect ? await getChatThread(getDb(), id) : chatThread
+       if (cancelled) {
+         return
+       }
+@@ -94,16 +123,17 @@ export const useWarmAcpCommands = (
+       await adapter
+         .ensureSession({
+           threadId: id,
+-          acpSessionId: chatThread?.acpSessionId ?? null,
++          acpSessionId: thread?.acpSessionId ?? null,
+           getAcpCompactions: useChatStore.getState().sessions.get(id)?.chatInstance.getAcpCompactions,
+           onAcpSessionEvent: useChatStore.getState().sessions.get(id)?.chatInstance.onAcpSessionEvent,
+           // A chat that opens by asking again brings its own.
+-          requestPermission: useChatStore.getState().sessions.get(id)?.openingPromptId
+-            ? undefined
+-            : (request) => requestPermissionViaStore(id, selectedAgent.id, request),
++          requestPermission:
++            !isReconnect && useChatStore.getState().sessions.get(id)?.openingPromptId
++              ? undefined
++              : (request) => requestPermissionViaStore(id, selectedAgent.id, request),
+           onAcpSessionId: async (sessionId) => {
+-            if (chatThread) {
+-              await updateChatThread(getDb(), chatThread.id, { acpSessionId: sessionId })
++            if (thread) {
++              await updateChatThread(getDb(), thread.id, { acpSessionId: sessionId })
+             }
+           },
+         })
+@@ -125,7 +155,9 @@ export const useWarmAcpCommands = (
+     chatThread,
+     httpClient,
+     getProxyFetch,
++    reconnects,
+     getOrConnectAdapter,
++    getChatThread,
+     updateChatThread,
+     makeCommandSink,
+     getDb,
