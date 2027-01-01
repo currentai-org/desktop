@@ -425,5 +425,26 @@
     "es": "Enviar",
     "pt-BR": "Enviar",
     "ja": "送信"
+  },
+  "Loading the tools…": {
+    "de": "Die Tools werden geladen…",
+    "fr": "Chargement des outils…",
+    "es": "Cargando las herramientas…",
+    "pt-BR": "Carregando as ferramentas…",
+    "ja": "ツールを読み込んでいます…"
+  },
+  "Connected, but there is nothing here for you.": {
+    "de": "Verbunden, aber hier gibt es nichts für Sie.",
+    "fr": "Connecté, mais il n'y a rien ici pour vous.",
+    "es": "Conectado, pero aquí no hay nada para ti.",
+    "pt-BR": "Conectado, mas não há nada aqui para você.",
+    "ja": "接続済みですが、ここにはあなたが利用できるものがありません。"
+  },
+  "Connected, but the tools could not be loaded.": {
+    "de": "Verbunden, aber die Tools konnten nicht geladen werden.",
+    "fr": "Connecté, mais les outils n'ont pas pu être chargés.",
+    "es": "Conectado, pero no se pudieron cargar las herramientas.",
+    "pt-BR": "Conectado, mas não foi possível carregar as ferramentas.",
+    "ja": "接続済みですが、ツールを読み込めませんでした。"
   }
 }
