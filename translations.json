@@ -383,5 +383,47 @@
     "es": "No ha funcionado, así que los resúmenes continúan. Inténtalo de nuevo.",
     "pt-BR": "Não funcionou, então os resumos continuam. Tente de novo.",
     "ja": "うまくいかなかったため、まとめは引き続き表示されます。もう一度お試しください。"
+  },
+  "Send this to {strangers}?": {
+    "de": "Das an {strangers} senden?",
+    "fr": "Envoyer ceci à {strangers} ?",
+    "es": "¿Enviar esto a {strangers}?",
+    "pt-BR": "Enviar isto para {strangers}?",
+    "ja": "これを {strangers} に送信しますか？"
+  },
+  "Not a colleague, and nobody you have written to before. Nothing has gone there yet.": {
+    "de": "Weder aus Ihrem Kollegium noch jemand, dem Sie schon geschrieben haben. Bisher wurde nichts dorthin gesendet.",
+    "fr": "Ni un collègue, ni quelqu’un à qui vous avez déjà écrit. Rien n’y a encore été envoyé.",
+    "es": "No es de tu organización ni alguien a quien ya hayas escrito. Todavía no se ha enviado nada.",
+    "pt-BR": "Não é colega nem alguém para quem você já escreveu. Nada foi enviado ainda.",
+    "ja": "同僚でも、これまでに連絡したことのある相手でもありません。まだ何も送信されていません。"
+  },
+  "This has letters that can look like others. Check it letter by letter.": {
+    "de": "Darin sind Buchstaben, die anderen ähnlich sehen können. Prüfen Sie jeden einzeln.",
+    "fr": "Certaines lettres peuvent ressembler à d’autres. Vérifiez lettre par lettre.",
+    "es": "Contiene letras que pueden parecerse a otras. Compruébalo letra por letra.",
+    "pt-BR": "Há letras que podem se parecer com outras. Confira letra por letra.",
+    "ja": "ほかの文字と見間違えやすい文字が含まれています。一文字ずつ確認してください。"
+  },
+  "Don't send": {
+    "de": "Nicht senden",
+    "fr": "Ne pas envoyer",
+    "es": "No enviar",
+    "pt-BR": "Não enviar",
+    "ja": "送信しない"
+  },
+  "Your answer didn't get through, or sending failed. Ask the assistant to check before it tries again.": {
+    "de": "Ihre Antwort kam nicht an, oder das Senden ist fehlgeschlagen. Lassen Sie den Assistenten nachsehen, bevor er es noch einmal versucht.",
+    "fr": "Votre réponse n’est pas arrivée, ou l’envoi a échoué. Demandez à l’assistant de vérifier avant de réessayer.",
+    "es": "Tu respuesta no llegó o el envío falló. Pide al asistente que lo compruebe antes de volver a intentarlo.",
+    "pt-BR": "Sua resposta não chegou ou o envio falhou. Peça ao assistente para verificar antes de tentar de novo.",
+    "ja": "回答が届かなかったか、送信に失敗しました。もう一度試す前に、アシスタントに確認を頼んでください。"
+  },
+  "Send": {
+    "de": "Senden",
+    "fr": "Envoyer",
+    "es": "Enviar",
+    "pt-BR": "Enviar",
+    "ja": "送信"
   }
 }

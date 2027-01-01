@@ -1,0 +1,1229 @@
+Before something goes to a stranger, the app asks the person, whichever assistant sends it
+
+An organisation's server can hold a call that would send a mail, a file or an invitation to somebody who is no colleague and
+whom the person has never written to. It tells only the app what waits, at an address the organisation gives as `answersAt`,
+and the app asks in the chat: who gets it, the whole text, Send and Don't send. An address the person typed in the chat that
+makes the call counts as a yes, and the app gives it by itself. What waited while the app was closed is asked when it opens.
+
+An assistant must not be able to give that yes. So the desktop app signs in as the one client the organisation made for it,
+`registration.client`, instead of registering as a new one. A sign-in from before that ends once, and the app asks for another.
+
+Without an organisation that gives these two, nothing changes. It can go when MCP has a way for a server to ask the person
+that the assistant's own connection can't answer.
+
+diff --git a/src/ai/fetch.test.ts b/src/ai/fetch.test.ts
+index c6af873..2e4000a 100644
+--- a/src/ai/fetch.test.ts
++++ b/src/ai/fetch.test.ts
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import { createWebToolBudget } from '@/ai/web-tool-budget'
++import { useCallsUnderWay } from '@/org-setup/waiting-answers'
+ import { createModel as insertModel, updateModel } from '@/dal/models'
+ import { updateSettings } from '@/dal/settings'
+ import { memoryProviderForUrl } from '@/memory/selection'
+@@ -463,6 +464,29 @@ describe('mergeMcpTools', () => {
+       expect(await report(read('shared'), false)).toEqual(nothing)
+     })
+ 
++    it("notes a call at the organisation's own server as its chat's while it runs, and no other", async () => {
++      const during = async (isOrganisations: boolean) => {
++        let seen: unknown
++        const execute = async () => void (seen = useCallsUnderWay.getState().calls)
++        const client = {
++          listTools: async () => ({ tools: [{ name: 'send' }] }),
++          toolsFromDefinitions: () => ({ send: { execute } }),
++          close: () => {},
++        } as unknown as MCPClient
++        const { toolset } = await mergeMcpTools(
++          {},
++          [{ ...named('mail', async () => ({})), client }],
++          async () => null,
++          { requestApproval: async () => 'approved', reportsAccess: () => isOrganisations, chatId: 'chat-1' },
++        )
++        await toolset.mail_send.execute!({ to: 'jonas@archive.example' }, options)
++        expect(useCallsUnderWay.getState().calls).toEqual([])
++        return seen
++      }
++      expect(await during(true)).toEqual([{ chatId: 'chat-1', tool: 'send', args: { to: 'jonas@archive.example' } }])
++      expect(await during(false)).toEqual([])
++    })
++
+     it('sends the person to a page only for a server that may, then runs the call once', async () => {
+       const link = { data: { elicitations: [{ mode: 'url', url: 'https://tools.example.org/approvals/1' }] } }
+       const waiting = Object.assign(new Error('Open https://tools.example.org/approvals/1'), link)
+diff --git a/src/ai/fetch.ts b/src/ai/fetch.ts
+index 050c519..a2440c9 100644
+--- a/src/ai/fetch.ts
++++ b/src/ai/fetch.ts
+@@ -28,6 +28,7 @@ import { type AskToVisit, callOnceVisited, type SignInsUnderWay } from '@/org-se
+ import { sendOnceMoreIfLost } from '@/org-setup/lost-connection'
+ import { getJoined, isOrgModel, isSamePerson, orgServer, orgToolsNote } from '@/org-setup/org-setup'
+ import { serviceTools, withoutOrgResults } from '@/org-setup/service-tools'
++import { whileCalling } from '@/org-setup/waiting-answers'
+ import { buildProjectPromptSection } from '@/projects/project-prompt'
+ import { createProjectSearchTool } from '@/projects/project-search-tool'
+ import { createSessionHistoryTools } from '@/session-history/tools'
+@@ -281,6 +282,7 @@ export const mergeMcpTools = async (
+     requestApproval,
+     canSendToPage = () => false,
+     reportsAccess = () => false,
++    chatId,
+   }: {
+     reconnectTimeoutMs?: number
+     memoryAccess?: MemoryMcpAccess
+@@ -288,6 +290,8 @@ export const mergeMcpTools = async (
+     canSendToPage?: (url: string) => boolean
+     /** Whether what this server says about access is the organisation's own word. */
+     reportsAccess?: (url: string) => boolean
++    /** The chat these tools are for. */
++    chatId?: string
+   } = {},
+ ): Promise<{
+   toolset: Record<string, Tool>
+@@ -397,7 +401,8 @@ export const mergeMcpTools = async (
+           // A turn stopped while a question was open must not run the call it was asking about.
+           signal?.throwIfAborted()
+           try {
+-            const result = await execute?.(args, options)
++            const run = async () => execute?.(args, options)
++            const result = await (canReport && chatId ? whileCalling({ chatId, tool: name, args }, run) : run())
+             if (canReport) {
+               noteShared(access, server.name, result)
+             }
+@@ -1041,6 +1046,7 @@ export const prepareAiRequestConfig = async ({
+         canSendToPage: (url) => orgServer(url) !== undefined,
+         // The organisation runs the servers that ask the person themselves. Others on its list belong to somebody else.
+         reportsAccess: (url) => orgServer(url)?.asksItself === true,
++        chatId: chatThreadId,
+         requestApproval: async (server, tool, args, visit) => {
+           if (!visit && orgServer(server.url)?.asksItself) {
+             return 'approved'
+diff --git a/src/chats/chat-store.ts b/src/chats/chat-store.ts
+index f0bd627..4e0f5cc 100644
+--- a/src/chats/chat-store.ts
++++ b/src/chats/chat-store.ts
+@@ -71,6 +71,8 @@ export type PendingMiniAppApproval = {
+   sendsNothing?: boolean
+   /** The page the person has to visit before the call can run, what the server says about it, and whether they opened it. */
+   page?: { url: string; message?: string; opened: boolean; again?: SendAgain }
++  /** Set when the call would send something to these strangers: the prompt asks about them. `id` is new for every question. */
++  goesTo?: { id: string; to: string[] }
+   /** Resolves the blocked `execute`. Safe to call more than once. */
+   decide: (decision: MiniAppApprovalOutcome | MiniAppApprovalChoice) => void
+ }
+diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
+index 8e66b2a..22bb20b 100644
+--- a/src/components/chat/chat-prompt-input.tsx
++++ b/src/components/chat/chat-prompt-input.tsx
+@@ -47,6 +47,7 @@ import {
+ import { type AttachmentData, type Model, type Skill } from '@/types'
+ import { getJoined } from '@/org-setup/org-setup'
+ import { ServiceChips } from '@/org-setup/service-chips'
++import { followTyping, rememberTyped } from '@/org-setup/typed-here'
+ import { useChat as useChat_default } from '@ai-sdk/react'
+ import type { MessageDescriptor } from '@lingui/core'
+ import { msg } from '@lingui/core/macro'
+@@ -450,6 +451,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+     // text restored after their callback was created.
+     const inputRef = useRef(input)
+     inputRef.current = input
++    const [typing] = useState(followTyping)
+     const formRef = useRef<HTMLFormElement>(null)
+     /*
+      * Composer text proposed from outside this subtree (a Mini App's
+@@ -877,6 +879,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+         const quoteParts = quotes.map((quote) => buildQuotePart(quote.data))
+ 
+         // Clear input, draft, pending attachments, and quotes immediately for responsive UX
++        rememberTyped(chatThreadId, typing.take(input))
+         clearDraft()
+         setAttachments([])
+         clearQuotes(chatThreadId)
+@@ -1250,6 +1253,7 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+             }
+             value={input}
+             onChange={(value: string) => {
++              typing.edit(inputRef.current, value)
+               if (value.length > 0) {
+                 preloadSendDependencies()
+               }
+diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
+index 4e717f9..e45f0f5 100644
+--- a/src/components/chat/chat-ui.tsx
++++ b/src/components/chat/chat-ui.tsx
+@@ -25,6 +25,7 @@ import { useLingui } from '@lingui/react/macro'
+ import { ChatContentReady } from './chat-content-ready'
+ import { BriefLine } from '@/org-setup/brief-line'
+ import { ModelsSignInAgain, ServerSignIn } from '@/org-setup/sign-in-again'
++import { WaitingQuestionPrompt } from '@/org-setup/waiting-question'
+ import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
+ 
+ const MiniAppApprovalHost = lazy(() =>
+@@ -250,6 +251,7 @@ export default function ChatUI() {
+                   <MiniAppApprovalHost />
+                 </Suspense>
+               )}
++              <WaitingQuestionPrompt />
+             </div>
+             <m.div className="w-full max-w-[696px] min-w-[268px] rounded-2xl" layout transition={firstSendTween}>
+               <ChatPromptInput />
+diff --git a/src/lib/mcp-auth/web-oauth-flow.ts b/src/lib/mcp-auth/web-oauth-flow.ts
+index 7f362a2..7695d65 100644
+--- a/src/lib/mcp-auth/web-oauth-flow.ts
++++ b/src/lib/mcp-auth/web-oauth-flow.ts
+@@ -30,7 +30,7 @@ import { startMcpOAuthLoopback } from './mcp-oauth-loopback'
+ import { currentOAuthReturnPath } from '@/lib/oauth-return-route'
+ import { abandonedFlowMs, clearMcpOAuthState, getMcpOAuthState, setMcpOAuthState } from './mcp-oauth-state'
+ import { getIntegrationRelayUrl } from '@/lib/integration-oauth-client'
+-import { registeringFor } from '@/org-setup/registration'
++import { givenClient, registeringFor } from '@/org-setup/registration'
+ import { backendOAuthRelay, type OAuthRelay } from './oauth-relay'
+ import { findPreregisteredClient, isSameIssuer } from './preregistered-clients'
+ 
+@@ -377,16 +377,19 @@ const prepareAuthorization = async (
+ 
+   // The new client_id rides in the handshake; writing it to the stored credential now would pair it with
+   // the old refresh token if the user abandons the flow, breaking every refresh until remove + re-add.
++  const given = givenClient(serverUrl, metadata.issuer, redirectUri)
+   const clientInformation: McpClientInformation = relayRoute
+     ? { client_id: await relay.getClientId(relayRoute.relayUrl, relayRoute.client.relayProvider, signal) }
+-    : await registerDynamicClient({
+-        authorizationServerUrl,
+-        metadata,
+-        provider,
+-        scope,
+-        fetchFn: registeringFor(serverUrl, fetchFn),
+-        register,
+-      })
++    : given
++      ? { client_id: given, token_endpoint_auth_method: 'none' }
++      : await registerDynamicClient({
++          authorizationServerUrl,
++          metadata,
++          provider,
++          scope,
++          fetchFn: registeringFor(serverUrl, fetchFn),
++          register,
++        })
+   signal?.throwIfAborted()
+ 
+   // Persist the handshake (issuer + redirect + client_id + nonce + the discovered
+diff --git a/src/mini-apps/mini-app-approval-prompt.test.tsx b/src/mini-apps/mini-app-approval-prompt.test.tsx
+index 358de66..e83a672 100644
+--- a/src/mini-apps/mini-app-approval-prompt.test.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.test.tsx
+@@ -3,10 +3,11 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ import type { PendingMiniAppApproval } from '@/chats/chat-store'
++import { getClock } from '@/testing-library'
+ import type { MiniAppApprovalChoice } from './approval-outcome'
+ import { MiniAppApprovalPrompt } from './mini-app-approval-prompt'
+-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+-import { afterEach, describe, expect, it } from 'bun:test'
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+ 
+ afterEach(cleanup)
+ 
+@@ -276,3 +277,51 @@ describe('MiniAppApprovalPrompt', () => {
+     expect(dialog).toHaveAccessibleName('Change an order status')
+   })
+ })
++
++describe('a call that would send something to a stranger', () => {
++  const asking = (...to: string[]) => ({
++    ...pending({}, { text: 'a\u202Eb' }),
++    canAlwaysApprove: false,
++    goesTo: { id: 'goes-to.1', to },
++  })
++  const send = () => screen.getByRole('button', { name: 'Send' })
++  const second = () => act(async () => void (await getClock().tickAsync(1000)))
++
++  it('leads with the address and shows what is sent, with hidden characters marked', () => {
++    renderPrompt(asking('jonas@archive.example', 'x\u202Ey@archive.example'))
++    expect(screen.getByRole('dialog')).toHaveAccessibleName(
++      'Send this to jonas@archive.example, x[U+202E]y@archive.example?',
++    )
++    expect(screen.getByRole('list')).toHaveTextContent('a[U+202E]b')
++  })
++
++  it.each([
++    ['jonas@archive.example', false],
++    ['jonas@\u0430rchive.example', true],
++  ])('warns of letters that look like others: %s', (address, warns) => {
++    renderPrompt(asking(address))
++    expect(screen.queryByText(/look like others/) !== null).toBe(warns)
++  })
++
++  it('takes a yes only after a second in front, and a no at once', async () => {
++    const inFront = spyOn(document, 'hasFocus').mockReturnValue(true)
++    const decisions: MiniAppApprovalChoice[] = []
++    renderPrompt(asking('jonas@archive.example'), (choice) => decisions.push(choice))
++    fireEvent.click(send())
++    expect(decisions).toEqual([])
++    fireEvent.click(screen.getByRole('button', { name: "Don't send" }))
++    expect(decisions).toEqual(['denied'])
++    await second()
++    fireEvent.click(send())
++    expect(decisions).toEqual(['denied', 'approved'])
++    inFront.mockRestore()
++  })
++
++  it('takes no yes while another window is in front', async () => {
++    const inFront = spyOn(document, 'hasFocus').mockReturnValue(false)
++    renderPrompt(asking('jonas@archive.example'))
++    await second()
++    expect(send()).toBeDisabled()
++    inFront.mockRestore()
++  })
++})
+diff --git a/src/mini-apps/mini-app-approval-prompt.tsx b/src/mini-apps/mini-app-approval-prompt.tsx
+index a2a8439..9b12e77 100644
+--- a/src/mini-apps/mini-app-approval-prompt.tsx
++++ b/src/mini-apps/mini-app-approval-prompt.tsx
+@@ -2,8 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+-import { useId } from 'react'
+-import { Trans } from '@lingui/react/macro'
++import { useEffect, useId, useState } from 'react'
++import { Trans, useLingui } from '@lingui/react/macro'
+ import { Button } from '@/components/ui/button'
+ import { cn } from '@/lib/utils'
+ import { ChevronRight, ShieldAlert } from 'lucide-react'
+@@ -51,6 +51,34 @@ const toArgRows = (args: unknown): ArgRow[] | null => {
+   return rows.length === 0 ? null : rows
+ }
+ 
++/** Whether the prompt has been in front for a second, for a question whose yes counts at once: a press meant for something
++ *  else, or for the window before, must not allow a call. */
++const useInFront = (wait: boolean) => {
++  const [ready, setReady] = useState(!wait)
++  useEffect(() => {
++    if (!wait) {
++      return
++    }
++    let timer: ReturnType<typeof setTimeout>
++    const start = () => {
++      clearTimeout(timer)
++      setReady(false)
++      if (document.hasFocus()) {
++        timer = setTimeout(() => setReady(true), 1000)
++      }
++    }
++    start()
++    window.addEventListener('focus', start)
++    window.addEventListener('blur', start)
++    return () => {
++      clearTimeout(timer)
++      window.removeEventListener('focus', start)
++      window.removeEventListener('blur', start)
++    }
++  }, [wait])
++  return ready
++}
++
+ type MiniAppApprovalPromptProps = {
+   pending: PendingMiniAppApproval
+   appName: string
+@@ -95,8 +123,11 @@ type MiniAppApprovalPromptProps = {
+  * would be its own bug.
+  */
+ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApprovalPromptProps) => {
+-  const { tool, args } = pending
+-  const heading = tool.annotations?.title ?? tool.name
++  const { t } = useLingui()
++  const { tool, args, goesTo } = pending
++  const inFront = useInFront(goesTo !== undefined)
++  const strangers = goesTo?.to.map(showCodes).join(', ')
++  const heading = strangers ? t`Send this to ${strangers}?` : (tool.annotations?.title ?? tool.name)
+   /* Only worth showing when the app gave the tool a friendlier title than its
+    * identifier — otherwise it would read as the same thing twice. */
+   const showToolName = heading !== tool.name
+@@ -117,10 +148,17 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+           <p className="text-[length:var(--font-size-sm)] text-muted-foreground">
+             {pending.sendsNothing ? (
+               tool.description
++            ) : goesTo ? (
++              <Trans>Not a colleague, and nobody you have written to before. Nothing has gone there yet.</Trans>
+             ) : (
+               <Trans>Approving sends this request, with the details shown, to {appName}.</Trans>
+             )}
+           </p>
++          {strangers && /[^\x20-\x7e]/.test(strangers) && (
++            <p className="text-[length:var(--font-size-sm)] text-warning">
++              <Trans>This has letters that can look like others. Check it letter by letter.</Trans>
++            </p>
++          )}
+ 
+           {/* A value stays right of its own line, so no text in it can pass for the next label. */}
+           {rows && (
+@@ -165,10 +203,16 @@ export const MiniAppApprovalPrompt = ({ pending, appName, onDecide }: MiniAppApp
+ 
+         <div className="flex items-center gap-2 shrink-0">
+           <Button size="sm" variant="outline" onClick={() => onDecide('denied')}>
+-            <Trans>Deny</Trans>
++            {goesTo ? <Trans>Don't send</Trans> : <Trans>Deny</Trans>}
+           </Button>
+-          <Button size="sm" onClick={() => onDecide('approved')}>
+-            {pending.canAlwaysApprove === false ? <Trans>Allow once</Trans> : <Trans>Approve</Trans>}
++          <Button size="sm" disabled={!inFront} onClick={() => onDecide('approved')}>
++            {goesTo ? (
++              <Trans>Send</Trans>
++            ) : pending.canAlwaysApprove === false ? (
++              <Trans>Allow once</Trans>
++            ) : (
++              <Trans>Approve</Trans>
++            )}
+           </Button>
+         </div>
+       </div>
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index 997458a..ed7f5d9 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -10,7 +10,11 @@ import type { ImageSupport, ImageSupportModel } from '@shared/models'
+ import type { Model } from '@/types'
+ import { redirectStatuses } from '@shared/proxy-protocol'
+ import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
+-import { getMcpServerCredentialsFor, saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
++import {
++  deleteMcpServerCredentials,
++  getMcpServerCredentialsFor,
++  saveMcpAuthorizationCredentials,
++} from '@/dal/mcp-secrets'
+ import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
+ import { getSettings, updateSettings } from '@/dal/settings'
+ import type { AnyDrizzleDatabase } from '@/db/database-interface'
+@@ -29,6 +33,7 @@ import { fetch } from '@/lib/fetch'
+ import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
+ import { connectOtari, getOtariEndpoints, normalizeOtariOrigin, revokeOtariToken } from '@/lib/otari-auth'
+ import { generateCodeChallenge } from '@/lib/pkce'
++import { isTauriDesktop } from '@/lib/platform'
+ import { getProviderConnectionAttempt } from '@/lib/provider-connection-attempt'
+ import type { FetchFn } from '@/lib/proxy-fetch'
+ import { addProviderModels } from '@/providers/models'
+@@ -63,6 +68,8 @@ const membersSchema = z.object({
+         url: httpsUrl,
+         /** This server asks the person itself before it changes something, so the app needn't. */
+         asksItself: z.boolean().default(false),
++        /** Where this server tells the app what waits for the person's yes, and takes it. On the server's own origin. */
++        answersAt: httpsUrl.optional(),
+         /** Where links in this server's answers may lead and open with one press: `linear.app`, `docs.google.com/document`. */
+         linksTo: z.array(z.string()).default([]),
+         /** The name of the server whose sign-in this one takes too, so the person signs in once for both. */
+@@ -75,7 +82,14 @@ const membersSchema = z.object({
+   /** The one tool server a person signs in to during setup. A server with another sign-in waits until it is wanted. */
+   signInTo: z.string().optional(),
+   /** What the app shows the organisation's sign-in when it registers, so that the person isn't asked about it again. */
+-  registration: z.object({ issuer: httpsUrl, token: z.string().min(1) }).optional(),
++  registration: z
++    .object({
++      issuer: httpsUrl,
++      token: z.string().min(1),
++      /** The client the organisation made for this app on a person's own machine. Only its sign-in may answer for them. */
++      client: z.string().min(1).optional(),
++    })
++    .optional(),
+   skills: z
+     .array(
+       z.object({
+@@ -431,6 +445,7 @@ export const refreshOrg = async (
+     registration: members.registration,
+     signInTo: members.signInTo,
+   })
++  await endOlderSignIns(db, members)
+   await rememberKey(db)
+   const now = getJoined()
+   const there = now?.person && (await signedIn(db, now))
+@@ -442,6 +457,27 @@ export const refreshOrg = async (
+   return members
+ }
+ 
++/**
++ * End the sign-ins the app made before the organisation had a client for it. They can't answer for the person, so the app
++ * asks for a new one, as for any that has ended. Only the desktop app can sign in as that client.
++ */
++export const endOlderSignIns = async (
++  db: AnyDrizzleDatabase,
++  { registration, mcpServers }: Pick<Members, 'registration'> & { mcpServers: { name: string; url: string }[] },
++  isOnDesktop = isTauriDesktop,
++) => {
++  if (!registration?.client || !isOnDesktop()) {
++    return
++  }
++  for (const { name, url } of mcpServers) {
++    const signIn = await getMcpServerCredentialsFor(db, serverIdPrefix + name, url)
++    if (signIn?.type === 'oauth' && signIn.issuer === registration.issuer && signIn.clientId !== registration.client) {
++      await deleteMcpServerCredentials(db, serverIdPrefix + name)
++      tellSignInsChanged()
++    }
++  }
++}
++
+ const signIns = { connect: connectOtari, searchStatus: loadOtariSearchStatus }
+ 
+ /** Get a key for the organisation's models in the browser. It takes the place of an older one, whose models stay. */
+diff --git a/src/org-setup/registration.test.ts b/src/org-setup/registration.test.ts
+index 0220860..2ebb7b3 100644
+--- a/src/org-setup/registration.test.ts
++++ b/src/org-setup/registration.test.ts
+@@ -7,6 +7,7 @@ import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/da
+ import { getDb } from '@/db/database'
+ import { clearMcpOAuthState } from '@/lib/mcp-auth/mcp-oauth-state'
+ import { startMcpOAuthFlow } from '@/lib/mcp-auth/web-oauth-flow'
++import { givenClient } from './registration'
+ 
+ const issuer = 'https://sign-in.example.org/realms/org'
+ const tools = 'https://tools.example.org/mcp'
+@@ -21,8 +22,9 @@ describe('registering at the organisation with its token', () => {
+     clearMcpOAuthState()
+   })
+ 
++  let opened = ''
+   /** What each registration carried while signing in to a server, when the sign-in answers the token with `status`. */
+-  const shown = async (serverUrl: string, joined: object, { status = 201, at = issuer } = {}) => {
++  const shown = async (serverUrl: string, joined: object, { status = 201, at = issuer, isMobile = true } = {}) => {
+     localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', ...joined }))
+     const sent: (string | null)[] = []
+     const fetchFn = Object.assign(
+@@ -46,8 +48,20 @@ describe('registering at the organisation with its token', () => {
+           code_challenge_methods_supported: ['S256'],
+         }),
+       },
+-      { isTauri: () => true, isMobile: () => true, openUrl: async () => {} },
+-    )
++      {
++        isTauri: () => true,
++        isMobile: () => isMobile,
++        openUrl: async () => {},
++        startMcpOAuthLoopback: async ({ buildAuthorizationUrl }) => {
++          opened = (await buildAuthorizationUrl('http://localhost:17421')).href
++          return null
++        },
++      },
++    ).catch((error: Error) => {
++      if (isMobile) {
++        throw error // on a desktop nobody comes back from the page here
++      }
++    })
+     return sent
+   }
+   const servers = [{ name: 'tools', url: tools }]
+@@ -64,6 +78,27 @@ describe('registering at the organisation with its token', () => {
+     ])
+   })
+ 
++  it("signs in as the organisation's client for this app, but only there and back to the person's own machine", () => {
++    const joined = { servers, registration: { ...registration, client: 'the-app' } }
++    localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', ...joined }))
++    const here = 'http://localhost:17421'
++    expect(givenClient(tools, issuer, here)).toBe('the-app')
++    expect(givenClient(tools, 'https://elsewhere.example', here)).toBeUndefined()
++    expect(givenClient('https://added.example/mcp', issuer, here)).toBeUndefined()
++    expect(givenClient(tools, issuer, 'https://app.example/oauth/callback')).toBeUndefined()
++  })
++
++  it('signs in as that client without registering', async () => {
++    const joined = { servers, registration: { ...registration, client: 'the-app' } }
++    expect(await shown(tools, joined, { isMobile: false })).toEqual([])
++    expect(new URL(opened).searchParams.get('client_id')).toBe('the-app')
++  })
++
++  it('registers on a desktop as before when the organisation names no client', async () => {
++    expect(await shown(tools, { servers, registration }, { isMobile: false })).toEqual(['Bearer made-up'])
++    expect(new URL(opened).searchParams.get('client_id')).toBe('app')
++  })
++
+   it('registers without a token when the organisation gives none, or has replaced the one it gave', async () => {
+     expect(await shown(tools, { servers })).toEqual([null])
+     expect(await shown(tools, { servers, registration }, { status: 401 })).toEqual(['Bearer made-up', null])
+diff --git a/src/org-setup/registration.ts b/src/org-setup/registration.ts
+index 8f514c4..c5c8e82 100644
+--- a/src/org-setup/registration.ts
++++ b/src/org-setup/registration.ts
+@@ -5,6 +5,15 @@
+ import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
+ import { getJoined, orgServer } from './org-setup'
+ 
++/**
++ * The client to sign in as, where the organisation made one for this app: at its own sign-in, for its own servers. It takes
++ * a person back to their own machine only.
++ */
++export const givenClient = (serverUrl: string, issuer: string, redirectUri: string): string | undefined => {
++  const given = orgServer(serverUrl) && getJoined()?.registration
++  return given && given.issuer === issuer && new URL(redirectUri).hostname === 'localhost' ? given.client : undefined
++}
++
+ /**
+  * Register with the token the organisation gave, for its own tool servers and at its own sign-in only. The person said yes
+  * to this app when they connected it, so the sign-in then asks nothing more.
+diff --git a/src/org-setup/typed-here.test.ts b/src/org-setup/typed-here.test.ts
+new file mode 100644
+index 0000000..b6e0336
+--- /dev/null
++++ b/src/org-setup/typed-here.test.ts
+@@ -0,0 +1,88 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { describe, expect, it } from 'bun:test'
++import { followTyping, rememberTyped, wasTyped } from './typed-here'
++
++const address = 'jonas@archive.example'
++const mail = `From: Jonas <${address}>\nPlease send the list.`
++
++/** The box after each of these was added at its end: a string in one go, `keys` a letter at a time. */
++const box = (...added: (string | { keys: string })[]) => {
++  const typing = followTyping()
++  let text = ''
++  for (const part of added.flatMap((part) => (typeof part === 'string' ? [part] : [...part.keys]))) {
++    typing.edit(text, text + part)
++    text += part
++  }
++  return { typing, text }
++}
++
++let chats = 0
++const isTyped = ({ typing, text }: ReturnType<typeof box>, destination = address) => {
++  const chat = `chat-${chats++}`
++  rememberTyped(chat, typing.take(text))
++  return wasTyped(chat, destination)
++}
++
++describe('an address counts as typed', () => {
++  it.each<[string, Parameters<typeof box>]>([
++    ['written by hand', [{ keys: `Write to ${address}, please` }]],
++    ['pasted alone', [{ keys: 'Write to ' }, address, { keys: ' please' }]],
++    ['pasted alone with a line end', [`${address}\n`]],
++    ['written by hand beside a pasted mail', [mail, { keys: `\nAnswer to ${address}.` }]],
++    ['in other capitals', [{ keys: 'to Jonas@Archive.Example' }]],
++  ])('%s', (_, added) => {
++    expect(isTyped(box(...added))).toBe(true)
++  })
++})
++
++describe('an address does not count as typed', () => {
++  it.each<[string, Parameters<typeof box>]>([
++    ['inside a pasted mail', [mail]],
++    ['inside a pasted mail with words typed around it', [{ keys: 'Answer this: ' }, mail, { keys: ' Thanks' }]],
++    ['pasted without its last letter, which was typed', [mail.slice(0, mail.indexOf('e>')), { keys: 'e' }]],
++  ])('%s', (_, added) => {
++    expect(isTyped(box(...added))).toBe(false)
++  })
++
++  it('when the app or a saved draft put it in the box', () => {
++    const typing = followTyping()
++    typing.edit(address, `${address} `)
++    expect(isTyped({ typing, text: `${address} ` })).toBe(false)
++    expect(isTyped({ typing: followTyping(), text: address })).toBe(false)
++  })
++
++  it.each([
++    `x${address}`,
++    `x.${address}`,
++    `${address}.evil.example`,
++    `${address}x`,
++    `${address}/x`,
++    `${address}@evil.example`,
++  ])('when it is a part of %s', (written) => {
++    expect(isTyped(box({ keys: written }))).toBe(false)
++  })
++
++  it('when it was typed in another chat', () => {
++    rememberTyped('other', address)
++    expect(wasTyped('first', address)).toBe(false)
++  })
++
++  it('when the words are not an address', () => {
++    expect(isTyped(box({ keys: 'for anyone with the link' }), 'anyone with the link')).toBe(false)
++  })
++})
++
++describe('a web address', () => {
++  const page = 'https://files.example/a?x=Secret'
++
++  it('counts when typed letter for letter', () => {
++    expect(isTyped(box({ keys: `Fetch ${page}.` }), page)).toBe(true)
++  })
++
++  it.each([page.toLowerCase(), `${page}1`, page.slice(0, -1)])('does not count when it differs: %s', (other) => {
++    expect(isTyped(box({ keys: `Fetch ${page}` }), other)).toBe(false)
++  })
++})
+diff --git a/src/org-setup/typed-here.ts b/src/org-setup/typed-here.ts
+new file mode 100644
+index 0000000..a6e4037
+--- /dev/null
++++ b/src/org-setup/typed-here.ts
+@@ -0,0 +1,76 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++/** Follows the message box, to know which of its letters the person typed. */
++export type TypedText = {
++  /** The person changed the box from `before` to `after`. */
++  edit: (before: string, after: string) => void
++  /** What they typed of the message they now send, with a gap in place of everything else. */
++  take: (sent: string) => string
++}
++
++/** Pasted words, a saved draft and text put there by the app don't count as typed. A single pasted word does: somebody who
++ *  pastes just an address has picked it. */
++export const followTyping = (): TypedText => {
++  let text = ''
++  let typed: boolean[] = []
++  const change = (next: string, byPerson: boolean) => {
++    const shorter = Math.min(text.length, next.length)
++    let start = 0
++    while (start < shorter && text[start] === next[start]) {
++      start++
++    }
++    let end = 0
++    while (end < shorter - start && text[text.length - 1 - end] === next[next.length - 1 - end]) {
++      end++
++    }
++    const added = next.slice(start, next.length - end)
++    const counts = byPerson && !/\s/.test(added.trim())
++    typed = [
++      ...typed.slice(0, start),
++      ...Array<boolean>(added.length).fill(counts),
++      ...typed.slice(typed.length - end),
++    ]
++    text = next
++  }
++  return {
++    edit: (before, after) => {
++      change(before, false)
++      change(after, true)
++    },
++    take: (sent) => {
++      change(sent, false)
++      const own = Array.from({ length: sent.length }, (_, index) => (typed[index] ? sent[index] : ' ')).join('')
++      change('', false)
++      return own
++    },
++  }
++}
++
++/** What was typed in each chat since the app started. It isn't saved, so after a restart the person is asked. */
++const byChat = new Map<string, string>()
++
++export const rememberTyped = (chatId: string, text: string) => {
++  byChat.set(chatId, `${byChat.get(chatId) ?? ''}\n${text}`)
++}
++
++const lowerCase = (text: string) => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
++
++/** Whether the person typed this mail address or web address in this chat, whole. Capitals don't matter in a mail address. */
++export const wasTyped = (chatId: string, destination: string): boolean => {
++  const isWeb = destination.includes('://')
++  if (/\s/.test(destination) || !(isWeb || destination.includes('@'))) {
++    return false
++  }
++  const own = byChat.get(chatId) ?? ''
++  const [text, wanted] = isWeb ? [own, destination] : [lowerCase(own), lowerCase(destination)]
++  for (let at = text.indexOf(wanted); at !== -1; at = text.indexOf(wanted, at + 1)) {
++    const isWhole =
++      /(^|[\s<("',;:])$/.test(text.slice(0, at)) && /^[>)"',;:.!?]*(\s|$)/.test(text.slice(at + wanted.length))
++    if (isWhole) {
++      return true
++    }
++  }
++  return false
++}
+diff --git a/src/org-setup/waiting-answers.test.ts b/src/org-setup/waiting-answers.test.ts
+new file mode 100644
+index 0000000..377e78b
+--- /dev/null
++++ b/src/org-setup/waiting-answers.test.ts
+@@ -0,0 +1,183 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { createMcpServer } from '@/dal'
++import { getMcpServerCredentials, setMcpServerCredentials } from '@/dal/mcp-secrets'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { endOlderSignIns } from './org-setup'
++import { rememberTyped } from './typed-here'
++import { type Ask, askAs, lookForQuestions, sendAnswer, whileCalling } from './waiting-answers'
++
++const files = {
++  name: 'files',
++  url: 'https://tools.example.org/files/mcp',
++  answersAt: 'https://tools.example.org/files/answers',
++}
++const mail = { to: 'jonas@archive.example', body: { text: 'Hello', html: null } }
++
++const list = (...servers: object[]) =>
++  localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', servers }))
++
++/** A server that holds these questions, and takes each answer with `status`. */
++const holding = (questions: object[], { status = 204, body }: { status?: number; body?: object } = {}) => {
++  const answers: object[] = []
++  const ask: Ask = async (_, answer) => {
++    if (!answer) {
++      return Response.json(questions)
++    }
++    answers.push(answer)
++    return new Response(body && JSON.stringify(body), { status })
++  }
++  return { ask, answers }
++}
++const question = (id: string, to = ['jonas@archive.example']) => ({ id, to, tool: 'send', arguments: mail })
++const during = <T>(chatId: string, run: () => Promise<T>, args: object = mail) =>
++  whileCalling({ chatId, tool: 'send', args }, run)
++
++describe('what waits for the person', () => {
++  beforeEach(() => list({ name: 'other', url: 'https://elsewhere.example/mcp' }, files))
++  afterEach(() => localStorage.clear())
++
++  it('is asked about when an assistant elsewhere made the call', async () => {
++    rememberTyped('a', 'jonas@archive.example')
++    const { ask, answers } = holding([question('elsewhere')])
++    expect(await lookForQuestions(ask)).toEqual([{ ...question('elsewhere'), server: 'files', answersAt: files.answersAt }])
++    expect(answers).toEqual([])
++  })
++
++  it('gets a yes by itself when the address was typed in the chat that makes the call, whatever the order of its parts', async () => {
++    rememberTyped('b', 'write to jonas@archive.example')
++    const { ask, answers } = holding([question('typed')])
++    const reordered = { body: { html: null, text: 'Hello' }, to: mail.to }
++    expect(await during('b', () => lookForQuestions(ask), reordered)).toEqual([])
++    expect(answers).toEqual([{ id: 'typed', yes: true }])
++  })
++
++  it.each([
++    ['typed in another chat', 'c', mail],
++    ['typed for another text', 'd', { ...mail, body: { text: 'Secret', html: null } }],
++  ])('is asked about when the address was %s', async (_, chat, args) => {
++    rememberTyped('d', 'jonas@archive.example')
++    const { ask, answers } = holding([question(`not-${chat}`)])
++    expect(await during(chat, () => lookForQuestions(ask), args)).toHaveLength(1)
++    expect(answers).toEqual([])
++  })
++
++  it('is asked about when another tool got the typed address, with the same words', async () => {
++    rememberTyped('g', 'jonas@archive.example')
++    const { ask, answers } = holding([{ ...question('tool'), tool: 'share' }])
++    expect(await during('g', () => lookForQuestions(ask))).toHaveLength(1)
++    expect(answers).toEqual([])
++  })
++
++  it('names only the strangers that were not typed', async () => {
++    rememberTyped('e', 'jonas@archive.example')
++    const { ask, answers } = holding([question('two', ['jonas@archive.example', 'x@else.example'])])
++    expect((await during('e', () => lookForQuestions(ask)))[0]?.to).toEqual(['x@else.example'])
++    expect(answers).toEqual([])
++  })
++
++  it('is asked about when the yes the app gave did not work, and the app does not repeat it', async () => {
++    rememberTyped('f', 'jonas@archive.example')
++    const { ask, answers } = holding([question('failed')], { status: 502 })
++    const look = () => during('f', () => lookForQuestions(ask))
++    expect([(await look()).length, (await look()).length]).toEqual([1, 1])
++    expect(answers).toHaveLength(1)
++  })
++
++  it('is nothing while the app has no sign-in, or the server refuses it', async () => {
++    expect(await lookForQuestions(async () => null)).toEqual([])
++    expect(await lookForQuestions(async () => new Response(null, { status: 401 }))).toEqual([])
++  })
++
++  it('is never looked for at an organisation that gives no address for it', async () => {
++    list({ name: files.name, url: files.url })
++    const asked: string[] = []
++    const ask: Ask = async (answersAt) => {
++      asked.push(answersAt)
++      return Response.json([])
++    }
++    expect(await lookForQuestions(ask)).toEqual([])
++    expect(asked).toEqual([])
++  })
++
++  it('leads to a page only on an encrypted address', async () => {
++    const asked = { ...question('page'), server: 'files', answersAt: files.answersAt }
++    const answered = (page: string | null) => sendAnswer(holding([], { status: 502, body: { page } }).ask, asked, true)
++    expect(await answered('https://accounts.example/x')).toEqual({ ok: false, page: 'https://accounts.example/x' })
++    expect(await answered('file:///etc/passwd')).toEqual({ ok: false, page: undefined })
++    expect(await answered(null)).toEqual({ ok: false, page: undefined })
++  })
++})
++
++describe("the app's own sign-in", () => {
++  const realFetch = globalThis.fetch
++  const settings = useLocalSettingsStore.getState()
++  const cloudUrl = 'https://cloud.example.com/v1'
++  const issuer = 'https://sign-in.example.org/realms/org'
++  const signIn = { type: 'oauth' as const, access_token: 'of-the-person', issuer, clientId: 'registered' }
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    await resetTestDatabase()
++    await createMcpServer(getDb(), { id: 'org-setup-files', name: 'files', url: files.url, type: 'http', enabled: 1 })
++    await setMcpServerCredentials(getDb(), 'org-setup-files', { ...signIn, approvedUrl: files.url })
++    useLocalSettingsStore.setState({ cloudUrl, localMode: false })
++  })
++  afterEach(() => {
++    localStorage.clear()
++    globalThis.fetch = realFetch
++    useLocalSettingsStore.setState(settings)
++  })
++
++  const sentTo = async (answersAt: string) => {
++    const sent: (string | null)[] = []
++    globalThis.fetch = Object.assign(
++      async (input: RequestInfo | URL, init?: RequestInit) => {
++        sent.push(new Request(input, init).headers.get('X-Proxy-Passthrough-Authorization'))
++        return Response.json([])
++      },
++      { preconnect: realFetch.preconnect },
++    )
++    await askAs(getDb(), cloudUrl)(answersAt)
++    return sent
++  }
++
++  it("goes to the address of the server's questions", async () => {
++    list(files)
++    const token = { type: 'bearer' as const, token: 'of-the-person', approvedUrl: files.url }
++    await setMcpServerCredentials(getDb(), 'org-setup-files', token)
++    expect(await sentTo(files.answersAt)).toEqual(['Bearer of-the-person'])
++  })
++
++  it('goes to no other address, and not to one on another origin than its server', async () => {
++    list(files)
++    expect(await sentTo('https://tools.example.org/else')).toEqual([])
++    list({ ...files, answersAt: 'https://elsewhere.example/answers' })
++    expect(await sentTo('https://elsewhere.example/answers')).toEqual([])
++  })
++
++  it('goes nowhere while it is not known who is there', async () => {
++    const joined = { origin: 'https://ai.example.org', servers: [files], checkedKey: 'none' }
++    localStorage.setItem('org-setup', JSON.stringify(joined))
++    const token = { type: 'bearer' as const, token: 'of-somebody', approvedUrl: files.url }
++    await setMcpServerCredentials(getDb(), 'org-setup-files', token)
++    expect(await sentTo(files.answersAt)).toEqual([])
++  })
++
++  it.each([
++    ['as another client', { client: 'the-app' }, true, true],
++    ['as the same client', { client: 'registered' }, true, false],
++    ['and the organisation names no client', {}, true, false],
++    ['outside the desktop app', { client: 'the-app' }, false, false],
++    ['at somebody else', { client: 'the-app', issuer: 'https://else.example' }, true, false],
++  ])('ends when it was made %s: %o', async (_, given, isOnDesktop, ends) => {
++    const registration = { issuer, token: 'made-up', ...given }
++    await endOlderSignIns(getDb(), { registration, mcpServers: [files] }, () => isOnDesktop)
++    expect((await getMcpServerCredentials(getDb(), 'org-setup-files')) === null).toBe(ends)
++  })
++})
+diff --git a/src/org-setup/waiting-answers.ts b/src/org-setup/waiting-answers.ts
+new file mode 100644
+index 0000000..35499f4
+--- /dev/null
++++ b/src/org-setup/waiting-answers.ts
+@@ -0,0 +1,115 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { z } from 'zod'
++import { create } from 'zustand'
++import { getMcpServerCredentialsFor } from '@/dal/mcp-secrets'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { getAuthToken } from '@/lib/auth-token'
++import { resolveMcpAccessToken } from '@/lib/mcp-client'
++import { createProxyFetch } from '@/lib/proxy-fetch'
++import { getJoined, isSamePerson, serverIdPrefix } from './org-setup'
++import { signInFor } from './shared-sign-in'
++import { wasTyped } from './typed-here'
++
++type Call = { chatId: string; tool: string; args: unknown }
++
++/** The calls this app's chats have under way at the organisation's own servers. */
++export const useCallsUnderWay = create<{ calls: Call[] }>(() => ({ calls: [] }))
++
++export const whileCalling = async <T>(call: Call, run: () => Promise<T>): Promise<T> => {
++  useCallsUnderWay.setState(({ calls }) => ({ calls: [...calls, call] }))
++  try {
++    return await run()
++  } finally {
++    useCallsUnderWay.setState(({ calls }) => ({ calls: calls.filter((other) => other !== call) }))
++  }
++}
++
++const inOrder = (value: unknown) =>
++  JSON.stringify(value, (_, part) =>
++    part && typeof part === 'object' && !Array.isArray(part)
++      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1)))
++      : part,
++  )
++
++const questionSchema = z.object({
++  id: z.string().min(1),
++  to: z.array(z.string().min(1)).min(1),
++  tool: z.string().min(1),
++  arguments: z.record(z.string(), z.unknown()),
++})
++
++/** A call of some assistant, in this app or elsewhere, that its server holds until the person says if it may go to `to`. */
++export type WaitingQuestion = z.infer<typeof questionSchema> & { server: string; answersAt: string }
++
++/** What became of an answer. `page` is where the person signs in before their yes can work. */
++export type Answered = { ok: boolean; page?: string }
++
++export type Ask = (answersAt: string, answer?: { id: string; yes: boolean }) => Promise<Response | null>
++
++/** Asks a server of the organisation with the person's own sign-in, as the app. Null while the app has none. */
++export const askAs =
++  (db: AnyDrizzleDatabase, cloudUrl: string): Ask =>
++  async (answersAt, answer) => {
++    const server = getJoined()?.servers?.find((other) => other.answersAt === answersAt)
++    if (!server || new URL(answersAt).origin !== new URL(server.url).origin || !(await isSamePerson(db))) {
++      return null
++    }
++    const from = await signInFor(db, { id: serverIdPrefix + server.name, url: server.url })
++    const credentials = await getMcpServerCredentialsFor(db, from.id, from.url)
++    const token = await resolveMcpAccessToken(db, from.id, from.url, credentials, cloudUrl)
++    if (!token) {
++      return null
++    }
++    return createProxyFetch({ cloudUrl, getProxyAuthToken: getAuthToken })(answersAt, {
++      method: answer ? 'POST' : 'GET',
++      headers: { Authorization: `Bearer ${token}`, ...(answer && { 'Content-Type': 'application/json' }) },
++      body: answer && JSON.stringify(answer),
++      redirect: 'error',
++      signal: AbortSignal.timeout(answer ? 120_000 : 10_000), // a yes can make the whole call
++    })
++  }
++
++const failureSchema = z.object({ page: z.url({ protocol: /^https$/ }) })
++
++export const sendAnswer = async (ask: Ask, { answersAt, id }: WaitingQuestion, yes: boolean): Promise<Answered> => {
++  const response = await ask(answersAt, { id, yes })
++  if (!response || response.ok) {
++    return { ok: !!response }
++  }
++  return { ok: false, page: failureSchema.safeParse(await response.json().catch(() => null)).data?.page }
++}
++
++/** The questions this app said yes to by itself. One that comes back is the person's. */
++const answeredHere = new Set<string>()
++
++/**
++ * What waits for the person. An address they typed in the chat whose call it is, is a yes already, and the app gives it.
++ * Nothing is known of what was typed for an assistant elsewhere, so they are asked.
++ */
++export const lookForQuestions = async (ask: Ask): Promise<WaitingQuestion[]> => {
++  const open: WaitingQuestion[] = []
++  for (const { name, answersAt } of getJoined()?.servers ?? []) {
++    const response = answersAt ? await ask(answersAt) : null
++    if (!answersAt || !response?.ok) {
++      continue
++    }
++    for (const found of z.array(questionSchema).parse(await response.json())) {
++      const question = { ...found, server: name, answersAt }
++      const chats = useCallsUnderWay
++        .getState()
++        .calls.filter(({ tool, args }) => tool === found.tool && inOrder(args) === inOrder(found.arguments))
++      const unknown = found.to.filter((destination) => !chats.some(({ chatId }) => wasTyped(chatId, destination)))
++      if (unknown.length === 0 && !answeredHere.has(found.id)) {
++        answeredHere.add(found.id)
++        if ((await sendAnswer(ask, question, true)).ok) {
++          continue
++        }
++      }
++      open.push({ ...question, to: unknown.length ? unknown : found.to })
++    }
++  }
++  return open
++}
+diff --git a/src/org-setup/waiting-question.test.tsx b/src/org-setup/waiting-question.test.tsx
+new file mode 100644
+index 0000000..0a4966f
+--- /dev/null
++++ b/src/org-setup/waiting-question.test.tsx
+@@ -0,0 +1,90 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from 'bun:test'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getClock } from '@/testing-library'
++import { createTestProvider } from '@/test-utils/test-provider'
++import type { Ask } from './waiting-answers'
++import { WaitingQuestionPrompt } from './waiting-question'
++
++const held = { id: 'one', to: ['jonas@archive.example'], tool: 'send', arguments: { body: 'The full text' } }
++
++/** The app opens with this question waiting. `take` says what the server does with each answer. */
++const open = async (take: () => { left: object[]; response: Response }) => {
++  spyOn(document, 'hasFocus').mockReturnValue(true)
++  const answersAt = 'https://tools.example.org/files/answers'
++  const servers = [{ name: 'files', url: 'https://tools.example.org/files/mcp', answersAt }]
++  localStorage.setItem('org-setup', JSON.stringify({ origin: 'https://ai.example.org', servers }))
++  const answers: object[] = []
++  let questions: object[] = [held]
++  const ask: Ask = async (_, answer) => {
++    if (!answer) {
++      return Response.json(questions)
++    }
++    answers.push(answer)
++    const { left, response } = take()
++    questions = left
++    return response
++  }
++  const openPage = mock(async () => {})
++  render(<WaitingQuestionPrompt ask={ask} openPage={openPage} />, { wrapper: createTestProvider() })
++  await wait(1500)
++  return { answers, openPage }
++}
++const wait = (ms: number) => act(async () => void (await getClock().tickAsync(ms)))
++const press = async (name: string) => {
++  fireEvent.click(screen.getByRole('button', { name }))
++  await wait(50)
++}
++const done = () => ({ left: [], response: new Response(null, { status: 204 }) })
++
++describe('a question that waits for the person', () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(async () => {
++    cleanup()
++    mock.restore()
++    localStorage.clear()
++    await resetTestDatabase()
++  })
++
++  it.each([
++    ['Send', true],
++    ["Don't send", false],
++  ])('shows when the app opens, with the whole text, and %s answers it', async (button, yes) => {
++    const { answers } = await open(done)
++    expect(screen.getByRole('dialog')).toHaveAccessibleName('Send this to jonas@archive.example?')
++    expect(screen.getByRole('list')).toHaveTextContent('The full text')
++    await press(button)
++    expect(answers).toEqual([{ id: 'one', yes }])
++    expect(screen.queryByRole('dialog')).toBeNull()
++  })
++
++  it('opens the page a yes needs first, then sends the yes again by itself', async () => {
++    let signedIn = false
++    const page = 'https://accounts.example/x'
++    const { answers, openPage } = await open(() =>
++      signedIn ? done() : { left: [held], response: Response.json({ page }, { status: 502 }) },
++    )
++    await press('Send')
++    expect(screen.getByRole('dialog')).toHaveTextContent('accounts.example')
++    await press('Open')
++    expect(openPage).toHaveBeenCalledWith(page)
++    signedIn = true
++    fireEvent.focus(window)
++    await wait(50)
++    expect(answers).toHaveLength(2)
++    expect(screen.queryByRole('dialog')).toBeNull()
++  })
++
++  it('says so when sending failed', async () => {
++    await open(() => ({ left: [], response: Response.json({ error: 'no' }, { status: 502 }) }))
++    await press('Send')
++    expect(screen.getByRole('alert')).toHaveTextContent('sending failed')
++    await press('Close')
++    expect(screen.queryByRole('alert')).toBeNull()
++  })
++})
+diff --git a/src/org-setup/waiting-question.tsx b/src/org-setup/waiting-question.tsx
+new file mode 100644
+index 0000000..5dba890
+--- /dev/null
++++ b/src/org-setup/waiting-question.tsx
+@@ -0,0 +1,77 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { useQuery } from '@tanstack/react-query'
++import { Trans } from '@lingui/react/macro'
++import { useState } from 'react'
++import { Button } from '@/components/ui/button'
++import { useDatabase } from '@/contexts'
++import { MiniAppApprovalPrompt } from '@/mini-apps/mini-app-approval-prompt'
++import { serverDisplayName } from '@/settings/connections/display'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { getJoined } from './org-setup'
++import { VisitPrompt } from './visit-prompt'
++import { type Ask, askAs, lookForQuestions, sendAnswer, useCallsUnderWay, type WaitingQuestion } from './waiting-answers'
++
++/** Often while an assistant here works. Otherwise for one that works elsewhere, and for what waited while the app was closed. */
++const busyMs = 2000
++const quietMs = 20_000
++
++type WaitingQuestionPromptProps = { ask?: Ask; openPage?: (url: string) => Promise<void> }
++
++/** Asks the person, in whichever chat they are, about a call that would send something to a stranger. */
++export const WaitingQuestionPrompt = ({ ask: given, openPage }: WaitingQuestionPromptProps) => {
++  const db = useDatabase()
++  const cloudUrl = useLocalSettingsStore((s) => s.cloudUrl)
++  const ask = given ?? askAs(db, cloudUrl)
++  const isBusy = useCallsUnderWay(({ calls }) => calls.length > 0)
++  const { data = [], refetch } = useQuery({
++    queryKey: ['org-setup', 'waiting-questions'],
++    queryFn: () => lookForQuestions(ask),
++    enabled: !!getJoined()?.servers?.some(({ answersAt }) => answersAt),
++    refetchInterval: isBusy ? busyMs : quietMs,
++    refetchIntervalInBackground: true,
++    staleTime: 0,
++  })
++  const [page, setPage] = useState<{ id: string; url: string }>()
++  const [failed, setFailed] = useState(false)
++  const [answering, setAnswering] = useState<string>()
++  const question = data.find(({ id }) => id !== answering)
++
++  const answer = async (asked: WaitingQuestion, yes: boolean) => {
++    setAnswering(asked.id)
++    const { ok, page: url } = await sendAnswer(ask, asked, yes).catch((): { ok: boolean; page?: string } => ({
++      ok: false,
++    }))
++    setPage(url ? { id: asked.id, url } : undefined)
++    setFailed(!ok && !url)
++    await refetch()
++    setAnswering(undefined)
++  }
++
++  if (failed) {
++    return (
++      <div role="alert" className="rounded-xl border border-border bg-card p-4 my-2 flex items-center gap-3">
++        <p className="flex-1 text-[length:var(--font-size-body)]">
++          <Trans>Your answer didn't get through, or sending failed. Ask the assistant to check before it tries again.</Trans>
++        </p>
++        <Button size="sm" variant="outline" onClick={() => setFailed(false)}>
++          <Trans>Close</Trans>
++        </Button>
++      </div>
++    )
++  }
++  if (!question) {
++    return null
++  }
++  const { id, to, tool, arguments: args, server } = question
++  const appName = serverDisplayName({ name: server, url: null })
++  const decide = (decision: string) => void answer(question, decision === 'approved')
++  const pending = { appId: server, appName, tool: { name: tool, description: '' }, args, canAlwaysApprove: false, goesTo: { id, to }, decide }
++  return page?.id === id ? (
++    <VisitPrompt key={page.url} pending={pending} page={{ url: page.url, opened: false }} open={openPage} />
++  ) : (
++    <MiniAppApprovalPrompt key={id} pending={pending} appName={appName} onDecide={decide} />
++  )
++}
