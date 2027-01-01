@@ -1,0 +1,270 @@
+Stop ends what an agent does by itself
+
+An agent may go on working after it has answered, for instance when a background job ends. Nothing in the app could
+stop that: Stop belonged to an answer the app had asked for, and in its place stood Send.
+
+Stop now stands there while such a turn is at work, as long as the message box is empty. It sends the agent the
+protocol's `session/cancel`, which names the session and no turn. What the agent says afterwards is shown. With
+something written in the box, Send is there as before.
+
+One message on its own, such as the result of a scheduled job, doesn't count as work. A command that runs quietly in the
+background, outside any turn, doesn't show Stop either: the protocol tells the app nothing about it.
+
+Drop it when the app offers Stop for turns it didn't ask for.
+
+diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
+index 17d3fa3..c26478e 100644
+--- a/src/acp/acp-adapter.test.ts
++++ b/src/acp/acp-adapter.test.ts
+@@ -726,6 +726,47 @@ describe('a turn the agent still had when the app closed', () => {
+     expect(told).toEqual([[expect.stringContaining('Ben is.')]])
+   })
+ 
++  const stopAgent = () =>
++    useAcpSessionStore.getState().sessions.get(sessionConfigKey(remoteAgent.id, 't-closed'))?.stopAgent
++
++  it('lets the person stop what the agent does by itself, and shows what it says afterwards', async () => {
++    const { ask, calls, told, pushUpdate, releasePrompts } = await reopen([asked, answer])
++    releasePrompts()
++    await readSse(await ask(again('submit-message')))
++    expect(stopAgent()).toBeUndefined()
++
++    void pushUpdate(counting)
++    await pass(1_000)
++    const stop = stopAgent()
++    expect(stop).toBeDefined()
++    stop?.()
++    expect(calls.cancel).toEqual([{ sessionId: 'stored-1' }])
++    expect(stopAgent()).toBeUndefined()
++    await pass(3_000)
++
++    void pushUpdate(say({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'failed' }))
++    void pushUpdate(say({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Stopped: count.' } }))
++    expect(stopAgent()).toBeUndefined()
++    await pass(3_000)
++    expect(told.at(-1)).toEqual(['Stopped: count.'])
++  })
++
++  it('offers no Stop once the agent has answered by itself, nor for news that comes as one message', async () => {
++    const { ask, pushUpdate, releasePrompts } = await reopen([asked, answer])
++    releasePrompts()
++    await readSse(await ask(again('submit-message')))
++
++    void pushUpdate(answerElsewhere)
++    expect(stopAgent()).toBeUndefined()
++    await pass(3_000)
++    void pushUpdate(counting)
++    void pushUpdate(counted)
++    void pushUpdate(answerElsewhere)
++    expect(stopAgent()).toBeDefined()
++    await pass(3_000)
++    expect(stopAgent()).toBeUndefined()
++  })
++
+   it('does not tell the chat the last words of a turn that was stopped here', async () => {
+     const { ask, told, pushUpdate } = await reopen([asked, answer])
+     const stop = new AbortController()
+diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
+index acbbea3..4c59864 100644
+--- a/src/acp/acp-adapter.ts
++++ b/src/acp/acp-adapter.ts
+@@ -584,15 +584,28 @@ export const connectAcpAdapter = async (
+     }
+   }
+ 
++  const stopAgent = (sessionId: string): void => {
++    turnLogs.get(sessionId)?.settle()
++    // Fire-and-forget, as for a turn of the chat's own: a rejection means that the connection is closing anyway.
++    void connection.cancel({ sessionId }).catch(() => {})
++  }
++
+   const turnLog = (sessionId: string): TurnLog => {
+     const log =
+       turnLogs.get(sessionId) ??
+-      createTurnLog((turns, later, before) => {
+-        const threadId = sessionThreads.get(sessionId)
+-        if (threadId) {
+-          threadContexts.get(threadId)?.onAcpSessionEvent?.({ type: 'turns', turns, later, before }, false)
+-        }
+-      })
++      createTurnLog(
++        (turns, later, before) => {
++          const threadId = sessionThreads.get(sessionId)
++          if (threadId) {
++            threadContexts.get(threadId)?.onAcpSessionEvent?.({ type: 'turns', turns, later, before }, false)
++          }
++        },
++        (working) => {
++          const stop = working ? () => stopAgent(sessionId) : undefined
++          sessionStates.set(sessionId, { ...sessionState(sessionId), stopAgent: stop })
++          sessionPublishers.get(sessionId)?.()
++        },
++      )
+     turnLogs.set(sessionId, log)
+     return log
+   }
+@@ -645,7 +658,7 @@ export const connectAcpAdapter = async (
+       sink.handle(notification)
+     } else if (!activePrompts.has(sessionId)) {
+       // A prompt that is active without a sink was stopped here, and its last words are not news.
+-      turnLog(sessionId).take(notification)
++      turnLog(sessionId).take(notification, sessionPublishers.has(sessionId))
+     }
+   }
+ 
+diff --git a/src/acp/agent-turns.ts b/src/acp/agent-turns.ts
+index a304e81..e849e2f 100644
+--- a/src/acp/agent-turns.ts
++++ b/src/acp/agent-turns.ts
+@@ -71,18 +71,39 @@ const toMessage = async (turn: AgentTurn): Promise<ThunderboltUIMessage | undefi
+   return messages.at(-1)
+ }
+ 
+-/** Keeps a session's turns that no request is reading, and tells the chat all that have answered once it is quiet. */
+-export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, before?: string) => void) => {
++/** A single message is news, such as the result of a scheduled job. A tool, a thought or a second update is work. */
++const isWork = ({ updates }: AgentTurn): boolean =>
++  updates.length > 1 || (updates.length === 1 && updates[0].update.sessionUpdate !== 'agent_message_chunk')
++
++/**
++ * Keeps a session's turns that no request is reading, and tells the chat all that have answered once it is quiet.
++ * `onWorking` hears when the agent begins to work in such a turn, and when that is over.
++ */
++export const createTurnLog = (
++  tell: (turns: AnsweredTurn[], later: boolean, before?: string) => void,
++  onWorking: (working: boolean) => void = () => {},
++) => {
+   let later = false
+   let turns: AgentTurn[] = []
+   let settled = false
++  let working = false
+   let timer: ReturnType<typeof setTimeout> | undefined
+   const messages = new WeakMap<AgentTurn, Promise<ThunderboltUIMessage | undefined>>()
+ 
++  const setWorking = (now: boolean): void => {
++    if (now !== working) {
++      working = now
++      onWorking(now)
++    }
++  }
++
+   const tellAnswered = async (before?: string): Promise<void> => {
+     const cameLater = later
+     const answered = turns.filter(hasAnswered)
+-    settled = answered.length > 0 && answered.at(-1) === turns.at(-1)
++    settled ||= answered.length > 0 && answered.at(-1) === turns.at(-1)
++    if (settled) {
++      setWorking(false)
++    }
+     const told = await Promise.all(
+       answered.map(async (turn) => {
+         const message = messages.get(turn) ?? toMessage(turn)
+@@ -107,7 +128,8 @@ export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, befo
+     timer = setTimeout(tellNow, settleMs)
+   }
+ 
+-  const take = (notification: SessionNotification): void => {
++  /** `live` says that it happens now. While a session is reopened, the agent tells again what is long over. */
++  const take = (notification: SessionNotification, live = false): void => {
+     const { update } = notification
+     if (!partOfTurn.includes(update.sessionUpdate)) {
+       return
+@@ -129,6 +151,9 @@ export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, befo
+     } else {
+       turn.updates.push(notification)
+       messages.delete(turn)
++      if (live && isWork(turn)) {
++        setWorking(true)
++      }
+     }
+     tellSoon()
+   }
+@@ -137,9 +162,10 @@ export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, befo
+     turns: (): readonly AgentTurn[] => turns,
+     take,
+     tellSoon,
+-    /** The chat has shown the last turn. What still comes is a new one. */
++    /** The chat has shown the last turn, or the person has stopped it. What still comes is a new one. */
+     settle: (): void => {
+       settled = true
++      setWorking(false)
+     },
+     /** Starts afresh for the message the chat is sending now. What was not told yet is told first. */
+     clear: (before?: string): void => {
+@@ -149,6 +175,7 @@ export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, befo
+       turns = []
+       settled = false
+       later = true
++      setWorking(false)
+     },
+   }
+ }
+diff --git a/src/acp/session-state-store.ts b/src/acp/session-state-store.ts
+index ed56a01..cf61f8e 100644
+--- a/src/acp/session-state-store.ts
++++ b/src/acp/session-state-store.ts
+@@ -10,6 +10,8 @@ export type AcpSessionState = {
+   sessionId: string
+   commands: AcpCommand[]
+   usage?: AcpContextUsage
++  /** Ends what the agent is doing by itself, in a turn that no message of this chat began. Only there while it is. */
++  stopAgent?: () => void
+ }
+ 
+ /** Session capabilities and live usage belong to one connection generation. */
+diff --git a/src/components/chat/chat-prompt-input.test.tsx b/src/components/chat/chat-prompt-input.test.tsx
+index 58ac9a3..32a320d 100644
+--- a/src/components/chat/chat-prompt-input.test.tsx
++++ b/src/components/chat/chat-prompt-input.test.tsx
+@@ -439,6 +439,26 @@ describe('ChatPromptInput', () => {
+     })
+   })
+ 
++  it('stops an agent that works by itself, and sends what the person writes meanwhile', async () => {
++    const { mockUseChat, mockChatInstance } = setupStore()
++    const stopAgent = mock(() => {})
++    useChatStore.getState().updateSession('thread-1', { selectedAgent: remoteAcpAgent })
++    useAcpSessionStore
++      .getState()
++      .set(sessionConfigKey(remoteAcpAgent.id, 'thread-1'), { sessionId: 'acp-1', commands: [], stopAgent }, {})
++    render(
++      <ChatPromptInput useChat={mockUseChat} useIsMobile={createMockUseIsMobile()} useWarmAcpCommands={noWarmUp} />,
++      { wrapper: TestWrapper },
++    )
++    fireEvent.click(screen.getByLabelText('Stop generating'))
++    expect(stopAgent).toHaveBeenCalledTimes(1)
++    expect(mockChatInstance.stop).not.toHaveBeenCalled()
++
++    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'use the other file' } })
++    expect(screen.queryByLabelText('Stop generating')).toBeNull()
++    expect(screen.getByLabelText('Send message')).toBeInTheDocument()
++  })
++
+   describe('ACP context controls', () => {
+     it.each([undefined, ''])(
+       'offers manual compaction using the session command (input hint: %p)',
+diff --git a/src/components/chat/chat-prompt-input.tsx b/src/components/chat/chat-prompt-input.tsx
+index 22bb20b..ddee169 100644
+--- a/src/components/chat/chat-prompt-input.tsx
++++ b/src/components/chat/chat-prompt-input.tsx
+@@ -398,6 +398,8 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+     const acpSession = useAcpSessionStore((state) =>
+       state.sessions.get(sessionConfigKey(selectedAgent.id, chatThreadId)),
+     )
++    // The agent can also work without a message of the chat. Stop is there then, until the person writes something to send.
++    const stopAgent = isBusy ? undefined : acpSession?.stopAgent
+     const compactCommand = acpSession?.commands.find((command) => command.name === 'compact')
+     const canCompact =
+       !!chatInstance.compactContext && (builtIn ? supportsPiCompaction(selectedModel) : !!compactCommand)
+@@ -1265,9 +1267,9 @@ const ChatPromptInputComponent = forwardRef<ChatPromptInputRef, ChatPromptInputP
+             // Allow sending an attachment even with no typed text (matches the Enter behavior).
+             canSubmit={!sendBlocked && hasMessage}
+             isLoading={isBusy || isConnecting}
+-            isStreaming={isBusy}
++            isStreaming={isBusy || (stopAgent !== undefined && !hasMessage)}
+             isStopping={isStopping}
+-            onStop={stop}
++            onStop={stopAgent ?? stop}
+             // Desktop always autofocuses. The native mobile app autofocuses on a
+             // fresh chat (opening the app should land ready to type, keyboard up —
+             // programmatic focus raises the iOS keyboard via the main.mm swizzle)
