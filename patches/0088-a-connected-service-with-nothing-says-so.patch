@@ -1,0 +1,225 @@
+A connected service with nothing for the person says so
+
+A connected server whose tool list is empty for this person showed "Connected" and nothing else. Its page now says
+"Connected, but there is nothing here for you.", and only once the server has answered with an empty list. While the
+list loads it says that. When the list fails to load it says that too, with "Retry connection": until now the app
+counted a failed list as an empty one.
+
+Drop this when upstream tells these three apart.
+
+diff --git a/src/settings/connections/index.test.tsx b/src/settings/connections/index.test.tsx
+index 693534c4..ac19eb66 100644
+--- a/src/settings/connections/index.test.tsx
++++ b/src/settings/connections/index.test.tsx
+@@ -1471,6 +1471,44 @@ describe('ConnectionsPage tools refresh after reconnect', () => {
+     expect(await waitForElement(() => screen.queryByText('Connected to Zep'))).toBeVisible()
+   })
+ 
++  const nothingHere = 'Connected, but there is nothing here for you.'
++
++  it('says there is nothing for the person only once the server has answered with an empty list', async () => {
++    const answer = Promise.withResolvers<Awaited<ReturnType<MCPClient['tools']>>>()
++    await addLiveServer(queuedCreateClient([async () => ({ ...fakeClient([]), tools: () => answer.promise })]))
++
++    expect(await waitForElement(() => screen.queryByText('Loading the tools…'))).toBeInTheDocument()
++    expect(screen.queryByText(nothingHere)).not.toBeInTheDocument()
++
++    await act(async () => {
++      answer.resolve({})
++      await getClock().runAllAsync()
++    })
++    expect(await waitForElement(() => screen.queryByText(nothingHere))).toBeInTheDocument()
++    expect(screen.queryByText('Loading the tools…')).not.toBeInTheDocument()
++  })
++
++  it('says the tools could not be loaded when the server fails, never that there is nothing, and Retry asks again', async () => {
++    const broken = async (): Promise<MCPClient> => ({
++      ...fakeClient([]),
++      tools: async () => Promise.reject(new Error('tools/list failed')),
++    })
++    await addLiveServer(queuedCreateClient([broken, async () => fakeClient(['alpha_tool'])]))
++
++    expect(
++      await waitForElement(() => screen.queryByText('Connected, but the tools could not be loaded.')),
++    ).toBeInTheDocument()
++    expect(screen.queryByText(nothingHere)).not.toBeInTheDocument()
++
++    await act(async () => {
++      fireEvent.click(screen.getByRole('button', { name: 'Retry connection' }))
++      await getClock().runAllAsync()
++    })
++    await ensureToolsExpanded()
++    expect(await waitForElement(() => screen.queryByText('alpha_tool'))).toBeInTheDocument()
++    expect(screen.queryByText('Connected, but the tools could not be loaded.')).not.toBeInTheDocument()
++  })
++
+   it('refetches tools when a reconnect swaps the client without changing the connected set', async () => {
+     const serverId = await addLiveServer(
+       queuedCreateClient([async () => fakeClient(['alpha_tool']), async () => fakeClient(['beta_tool'])]),
+diff --git a/src/settings/connections/index.tsx b/src/settings/connections/index.tsx
+index f8951af3..66a9b950 100644
+--- a/src/settings/connections/index.tsx
++++ b/src/settings/connections/index.tsx
+@@ -229,7 +229,7 @@ const ConnectionsPage = ({
+   const formError =
+     formErrorSources.find((source): source is { title: string; body: string } => source.body != null) ?? null
+ 
+-  const { servers, areServersReady, credentialsById, serverTools } = useMcpServersData(db, mcpServers)
++  const { servers, areServersReady, credentialsById, serverTools, toolListStateOf } = useMcpServersData(db, mcpServers)
+   const { servers: orgServers, isReady: areOrgServersReady } = useOrgMcpServers()
+   const isOrgServer = (serverId: string) => orgServers.some((server) => server.id === serverId)
+   const isProxiedOrgServer = (serverId: string) =>
+@@ -438,7 +438,8 @@ const ConnectionsPage = ({
+     // shows its error state, never the previous connection's cached list.
+     // (During an in-place reconnect, e.g. re-authorize, isConnected stays
+     // true so the list doesn't blink.)
+-    const tools = connectionFor(server.id)?.isConnected ? (serverTools[server.id] ?? []) : []
++    const isLive = connectionFor(server.id)?.isConnected === true
++    const tools = isLive ? (serverTools[server.id] ?? []) : []
+     return {
+       server,
+       status: awaitsFirstSignIn(server) ? ('neutral' as const) : getConnectionStatus(server),
+@@ -446,6 +447,7 @@ const ConnectionsPage = ({
+       actionError: serverError?.serverId === server.id ? serverError.message : null,
+       oauthState: getOAuthCardState(server),
+       tools,
++      toolListState: isLive ? toolListStateOf(server.id) : null,
+       isRetrying: retryingServerId === server.id,
+       onRetry: () => handleRetryConnection(server.id),
+       onClose: closePanel,
+diff --git a/src/settings/connections/mcp-server-detail.test.tsx b/src/settings/connections/mcp-server-detail.test.tsx
+index d2bf2edf..aaf3ed5a 100644
+--- a/src/settings/connections/mcp-server-detail.test.tsx
++++ b/src/settings/connections/mcp-server-detail.test.tsx
+@@ -24,6 +24,7 @@ const renderDetail = (overrides: Partial<ComponentProps<typeof McpServerDetail>>
+           actionError={null}
+           oauthState={null}
+           tools={[]}
++          toolListState={null}
+           isRetrying={false}
+           onRetry={mock(() => {})}
+           onClose={mock(() => {})}
+diff --git a/src/settings/connections/mcp-server-detail.tsx b/src/settings/connections/mcp-server-detail.tsx
+index 6883b779..11b717e6 100644
+--- a/src/settings/connections/mcp-server-detail.tsx
++++ b/src/settings/connections/mcp-server-detail.tsx
+@@ -18,6 +18,7 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+ import type { OAuthCardState } from '@/hooks/use-mcp-server-oauth'
+ import type { ConnectionsListServer } from './connections-list'
+ import { cleanServerUrl, serverDisplayName } from './display'
++import type { ToolListState } from './use-mcp-servers-data'
+ import { getMemoryMcpProvider } from '@/memory/providers'
+ import { MemoryConnectionStatus } from '@/settings/memory-connections/memory-connection-status'
+ import { MemoryProviderLogo } from '@/components/memory-provider-logo'
+@@ -54,6 +55,7 @@ export const McpServerDetail = ({
+   actionError,
+   oauthState,
+   tools,
++  toolListState,
+   isRetrying,
+   onRetry,
+   onAuthorize,
+@@ -72,6 +74,8 @@ export const McpServerDetail = ({
+   actionError: string | null
+   oauthState: OAuthCardState | { phase: 'authorized' } | null
+   tools: string[]
++  /** Where the live connection's tool list stands; null without a live connection. */
++  toolListState: ToolListState | null
+   isRetrying: boolean
+   onRetry: () => void
+   onAuthorize?: () => void
+@@ -227,6 +231,32 @@ export const McpServerDetail = ({
+           <AvailableTools tools={tools.map((tool) => ({ name: tool, enabled: true }))} />
+         </>
+       )}
++      {isEnabled && tools.length === 0 && toolListState && (
++        <>
++          <DetailDivider />
++          {toolListState === 'loading' && (
++            <p className="text-sm text-muted-foreground">
++              <Trans>Loading the tools…</Trans>
++            </p>
++          )}
++          {toolListState === 'listed' && (
++            <p className="text-sm text-muted-foreground">
++              <Trans>Connected, but there is nothing here for you.</Trans>
++            </p>
++          )}
++          {toolListState === 'failed' && (
++            <div className="flex flex-wrap items-center gap-3">
++              <p className="text-sm text-destructive">
++                <Trans>Connected, but the tools could not be loaded.</Trans>
++              </p>
++              <Button variant="outline" size="sm" disabled={isRetrying} onClick={onRetry}>
++                <RefreshCw className={`h-3.5 w-3.5 mr-1.5 ${isRetrying ? 'animate-spin' : ''}`} />
++                {isRetrying ? <Trans>Retrying…</Trans> : <Trans>Retry connection</Trans>}
++              </Button>
++            </div>
++          )}
++        </>
++      )}
+     </DetailPanel>
+   )
+ }
+diff --git a/src/settings/connections/use-mcp-servers-data.ts b/src/settings/connections/use-mcp-servers-data.ts
+index 4753dcd3..6737f7d8 100644
+--- a/src/settings/connections/use-mcp-servers-data.ts
++++ b/src/settings/connections/use-mcp-servers-data.ts
+@@ -13,7 +13,10 @@ import { isGoogleMcpServerId } from '@/integrations/google-mcp/services'
+ import type { StoredCredentialType } from '@/lib/mcp-auth/auth-decision'
+ import type { MCPClient, MCPServerConnection } from '@/lib/mcp-provider'
+ 
+-type ServerTools = Record<string, string[]>
++/** Each connected server's tool names; null when the server didn't answer with a list. */
++type ToolAnswers = Record<string, string[] | null>
++/** Where a connected server's tool list stands. Only `listed` says anything about what the server offers. */
++export type ToolListState = 'loading' | 'failed' | 'listed'
+ type CredentialSummary = { type: StoredCredentialType; bearerToken?: string }
+ 
+ /**
+@@ -40,7 +43,8 @@ const clientGenerationOf = (client: MCPClient): number => {
+ /**
+  * Loads persisted MCP rows, credential summaries, and live tool names. `servers` holds only the
+  * user's own servers: the built-in Google rows are shown as the Google integration instead,
+- * though their tools stay in `serverTools`.
++ * though their tools stay in `serverTools`. A server is missing from `serverTools` until it has
++ * answered with a list; `toolListStateOf` tells a list still loading from one that failed.
+  */
+ export const useMcpServersData = (db: AnyDrizzleDatabase, connections: MCPServerConnection[]) => {
+   const { data: allServers = [], isSuccess: areServersReady } = useQuery({
+@@ -71,17 +75,17 @@ export const useMcpServersData = (db: AnyDrizzleDatabase, connections: MCPServer
+   const connectedServers = connections
+     .flatMap((server) => (server.isConnected && server.client ? [{ id: server.id, client: server.client }] : []))
+     .sort((left, right) => left.id.localeCompare(right.id))
+-  const { data: serverTools = {} } = useReactQuery<ServerTools>({
++  const { data: toolAnswers } = useReactQuery<ToolAnswers>({
+     queryKey: ['mcp-server-tools', connectedServers.map(({ id, client }) => `${id}:${clientGenerationOf(client)}`)],
+     enabled: connectedServers.length > 0,
+     queryFn: async () => {
+       const entries = await Promise.all(
+-        connectedServers.map(async ({ id, client }): Promise<[string, string[]]> => {
++        connectedServers.map(async ({ id, client }): Promise<[string, string[] | null]> => {
+           try {
+             return [id, Object.keys(await client.tools())]
+           } catch (error) {
+             console.error('Failed to fetch tools for server:', id, error)
+-            return [id, []]
++            return [id, null]
+           }
+         }),
+       )
+@@ -89,5 +93,13 @@ export const useMcpServersData = (db: AnyDrizzleDatabase, connections: MCPServer
+     },
+   })
+ 
+-  return { servers, areServersReady, credentialsById, serverTools }
++  const serverTools = Object.fromEntries(
++    Object.entries(toolAnswers ?? {}).flatMap(([id, names]) => (names ? [[id, names] as const] : [])),
++  )
++  const toolListStateOf = (serverId: string): ToolListState => {
++    const names = toolAnswers?.[serverId]
++    return names === undefined ? 'loading' : names === null ? 'failed' : 'listed'
++  }
++
++  return { servers, areServersReady, credentialsById, serverTools, toolListStateOf }
+ }
