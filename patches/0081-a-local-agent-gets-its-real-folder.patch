@@ -1,0 +1,60 @@
+A local agent gets its real folder
+
+For every chat the app tells an added agent to work in ".". The Agent Client Protocol asks for an absolute path, and an
+agent that checks, such as Hermes Agent, refuses the chat: every message ends in "Something went wrong". The app can't know
+the folders of a computer it isn't on, so the person who adds the agent can now name one at the end of its address:
+`ws://127.0.0.1:8839/?token=…&folder=/home/me/work`. An address without one works as before.
+
+Drop this when upstream sends an absolute path or has a place to type the folder.
+
+diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
+index 22a37f8..28f5fa8 100644
+--- a/src/acp/acp-adapter.test.ts
++++ b/src/acp/acp-adapter.test.ts
+@@ -312,6 +312,22 @@ describe('connectAcpAdapter — handshake failure modes', () => {
+     expect(result.message).toMatch(/code 4003/)
+   })
+ 
++  it("starts the session in the folder the agent's address names", async () => {
++    const { transport } = buildFakeTransport()
++    const { FakeConnection, calls, releasePrompts } = buildFakeConnection()
++    const url = 'wss://example.test/ws?token=t&folder=/home/me/my%20work'
++
++    const adapter = await connectAcpAdapter({ ...remoteAgent, url }, baseCtx(), {
++      openTransport: async () => transport,
++      ClientSideConnection: FakeConnection as never,
++      handshakeTimeoutMs: 30_000,
++    })
++    await adapter.fetch(promptInit('hi'), threadCtx('t1'))
++
++    expect(calls.newSession[0]?.cwd).toBe('/home/me/my work')
++    releasePrompts()
++  })
++
+   it('regression: a normal handshake resolves and fetch streams a terminal finish + [DONE]', async () => {
+     const { transport } = buildFakeTransport()
+     const { FakeConnection, calls, releasePrompts } = buildFakeConnection()
+diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
+index 4db2c68..c780bff 100644
+--- a/src/acp/acp-adapter.ts
++++ b/src/acp/acp-adapter.ts
+@@ -79,8 +79,9 @@ import { useAcpSessionStore, type AcpSessionState } from './session-state-store'
+ import { acpCompactionKey, applyAcpCompactionUpdate, type AcpCompaction, type AcpSessionEvent } from './compaction'
+ 
+ /** ACP requires `cwd` on session/new + session/load. Browser clients cannot
+- *  know a remote agent's absolute path, so use its launch-relative directory. */
+-const sessionCwd = '.'
++ *  know a remote agent's absolute path, so use its launch-relative directory,
++ *  unless the agent's address names one: `wss://host/ws?folder=/home/me/work`. */
++const sessionFolder = (url?: string | null) => decodeURIComponent(/[?&]folder=([^&]+)/.exec(url ?? '')?.[1] ?? '.')
+ 
+ /** Callback type the adapter invokes when the agent requests permission. The
+  *  chat layer resolves it from a UI dialog; in tests it can be stubbed to
+@@ -640,6 +641,7 @@ export const connectAcpAdapter = async (
+     readonly persistence?: Promise<void>
+   }
+   const freshPending = new Map<string, FreshSessionState>()
++  const sessionCwd = sessionFolder(agent.url)
+ 
+   const guardHandshake = <T>(step: Promise<T>): Promise<T> => withHandshakeGuard(step, closed, handshakeTimeoutMs)
+ 
