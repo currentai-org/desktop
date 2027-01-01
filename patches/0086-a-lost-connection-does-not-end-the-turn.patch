@@ -1,0 +1,378 @@
+A lost connection does not end the turn
+
+An agent that runs outside the app goes on with its job when the connection ends. The app stopped there, said the
+connection was lost, and left it to the person to press Retry, warning that this might do the work twice.
+
+Since "a chat finds what its agent did meanwhile", asking again is safe with an agent that tells its session again
+when it is reopened: the app takes the turn up where the agent is, and sends the question only if the agent never
+got it. So the app now does that by itself and at once, also behind another chat, and however long the job is. The
+error and its Retry still come when the agent can't be reached several times in a row, and at once for an agent
+that can't tell its session again.
+
+A new chat also forgot which session the agent had given it until the chat was opened again. After a lost
+connection it therefore began another session and sent its last question a second time, with Retry too. It now
+goes back to the session it has.
+
+What was already streamed of an answer can be missing at its start until the agent has finished and the chat is
+opened again, if the connection ends in the middle of that answer.
+
+Needs "Retry and reconnect work in WebKit". Drop this when upstream follows a turn across connections.
+
+diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
+index 98e0df3..4a6079c 100644
+--- a/src/acp/acp-adapter.test.ts
++++ b/src/acp/acp-adapter.test.ts
+@@ -442,9 +442,14 @@ describe('connectAcpAdapter — handshake failure modes', () => {
+     expect(closeCalls()).toBe(1)
+   })
+ 
+-  it('serializes connection-lost when an in-flight prompt rejects after termination', async () => {
++  it.each([
++    ['cannot be taken up again with an agent that reopens no session', {}, false],
++    ['can be taken up again with an agent that loads a session', { loadSession: true }, true],
++    ['cannot be taken up again with an agent that only resumes a session', { resume: true }, false],
++    ['can be taken up again with an agent that loads and resumes', { loadSession: true, resume: true }, true],
++  ])('serializes connection-lost for an in-flight prompt, which %s', async (_label, able, canFollow) => {
+     const { transport, rejectClosed } = buildFakeTransport()
+-    const { FakeConnection, releasePrompts } = buildFakeConnection({ rejectPrompt: true })
++    const { FakeConnection, releasePrompts } = buildFakeConnection({ rejectPrompt: true, ...able })
+     const adapter = await connectAcpAdapter(remoteAgent, baseCtx(), {
+       openTransport: async () => transport,
+       ClientSideConnection: FakeConnection as never,
+@@ -457,6 +462,7 @@ describe('connectAcpAdapter — handshake failure modes', () => {
+     const chunks = await readSse(response)
+ 
+     expect(chunks.join('')).toContain('connection-lost')
++    expect(chunks.join('').replaceAll('\\', '')).toContain(`"canFollow":${canFollow}`)
+     expect(chunks).toContain('[CLOSED]')
+   })
+ 
+@@ -515,9 +521,12 @@ describe('a turn the agent still had when the app closed', () => {
+     method: 'POST',
+     body: JSON.stringify({ trigger, messages: [{ role: 'user', parts: [{ type: 'text', text: question }] }] }),
+   })
+-  const reopen = async (replay: SessionNotification[]) => {
++  const reopen = async (
++    replay: SessionNotification[],
++    able: { loadSession?: boolean; resume?: boolean } = { loadSession: true },
++  ) => {
+     const { transport } = buildFakeTransport()
+-    const fake = buildFakeConnection({ loadSession: true })
++    const fake = buildFakeConnection(able)
+     const adapter = await connectAcpAdapter(remoteAgent, baseCtx(), {
+       openTransport: async () => transport,
+       ClientSideConnection: fake.FakeConnection as never,
+@@ -593,10 +602,14 @@ describe('a turn the agent still had when the app closed', () => {
+     expect(calls.prompt).toHaveLength(1)
+   })
+ 
+-  it('does not send the question by itself when the agent tells nothing about it', async () => {
+-    const { calls, ask } = await reopen([])
++  it.each([
++    ['loads a session', { loadSession: true }],
++    ['only resumes a session', { resume: true }],
++  ])('does not send the question by itself when an agent that %s tells nothing about it', async (_label, able) => {
++    const { calls, ask } = await reopen([], able)
+ 
+-    expect(ask(again())).rejects.toThrow('connection-lost')
++    await expect(ask(again())).rejects.toThrow('connection-lost')
++    expect(calls.resumeSession).toHaveLength('resume' in able ? 1 : 0)
+     expect(calls.prompt).toHaveLength(0)
+   })
+ 
+diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
+index 1e58f0a..f59a751 100644
+--- a/src/acp/acp-adapter.ts
++++ b/src/acp/acp-adapter.ts
+@@ -491,6 +491,8 @@ export const connectAcpAdapter = async (
+   })
+ 
+   let terminationError: Error | null = null
++  // An agent that reopens a session can say what it did with the turn. If it doesn't, the question is not sent again.
++  let canFollow = false
+   const markConnectionLost = (cause?: unknown): Error => {
+     if (terminationError) {
+       return terminationError
+@@ -499,7 +501,7 @@ export const connectAcpAdapter = async (
+     for (const cleanup of configCleanups) {
+       cleanup()
+     }
+-    terminationError = new Error(JSON.stringify({ error: detail, kind: 'connection-lost' }), { cause })
++    terminationError = new Error(JSON.stringify({ error: detail, kind: 'connection-lost', canFollow }), { cause })
+     terminationError.name = 'AcpConnectionLostError'
+     return terminationError
+   }
+@@ -702,6 +704,8 @@ export const connectAcpAdapter = async (
+   }
+ 
+   const capabilities = await runInitialize()
++  // An agent that only resumes tells nothing again, so nobody knows whether it got the question.
++  canFollow = capabilities.loadSession
+   const getEnabledSkills = deps.getEnabledSkills ?? (async () => [])
+ 
+   // Resolved ACP session id per chat thread. `null` while a thread's first
+diff --git a/src/chats/chat-instance.test.ts b/src/chats/chat-instance.test.ts
+index 1712d29..6d15263 100644
+--- a/src/chats/chat-instance.test.ts
++++ b/src/chats/chat-instance.test.ts
+@@ -38,6 +38,7 @@ import {
+   createAgentRoutingFetch as createRoutingFetch,
+   createChatInstance,
+   type CreateChatInstanceDeps,
++  maxRetries,
+ } from './chat-instance'
+ import { getTurnActivity } from './turn-activity'
+ 
+@@ -450,6 +451,33 @@ describe('createAgentRoutingFetch — connection status', () => {
+     expect(contexts[0].acpSessionId).toBe('persisted-acp')
+   })
+ 
++  it('goes back to the session a new chat was given, which the open chat does not know yet', async () => {
++    const remote: Agent = { ...builtInAgent, id: 'remote', type: 'remote-acp', transport: 'websocket' }
++    useChatStore.getState().updateSession(sessionId, { selectedAgent: remote, chatThread: null })
++    const contexts: AgentAdapterContext[] = []
++    const fetch = createAgentRoutingFetch(sessionId, async () => {}, httpClient, getProxyFetch, {
++      getAvailableModels: async () => [],
++      isAgentActive: async () => true,
++      updateChatThread: async () => {},
++      getOrConnectAdapter: async () => ({
++        ...makeAdapter(remote),
++        fetch: async (_init, context) => {
++          contexts.push(context)
++          await context.onAcpSessionId('given-by-the-agent')
++          return new Response('ok')
++        },
++      }),
++    })
++    await fetch('https://backend.test', { body: '{}' })
++    await fetch('https://backend.test', { body: '{}' })
++    expect(contexts.map((context) => context.acpSessionId)).toEqual([null, 'given-by-the-agent'])
++
++    // An agent at another address never gave it.
++    useChatStore.getState().updateSession(sessionId, { selectedAgent: { ...remote, url: 'wss://moved.test' } })
++    await fetch('https://backend.test', { body: '{}' })
++    expect(contexts.at(-1)?.acpSessionId).toBeNull()
++  })
++
+   it('routes a remote agent without requiring any local models', async () => {
+     const remote: Agent = { ...builtInAgent, id: 'remote', type: 'remote-acp', transport: 'websocket' }
+     useChatStore.getState().updateSession(sessionId, { selectedAgent: remote })
+@@ -1291,6 +1319,34 @@ describe('createChatInstance — retry policy', () => {
+     }
+   })
+ 
++  it('takes a turn up again after every lost connection when the agent can say what became of it', async () => {
++    const random = spyOn(Math, 'random').mockReturnValue(0.5)
++    const errorLog = spyOn(console, 'error').mockImplementation(() => {})
++    const { finishWithError, regenerate } = createRetryHarness()
++    const lost = () => new Error(JSON.stringify({ error: 'relay dropped', kind: 'connection-lost', canFollow: true }))
++
++    try {
++      for (let cut = 1; cut <= maxRetries + 2; cut++) {
++        await getClock().tickAsync(900_000)
++        await finishWithError(lost())
++        await getClock().tickAsync(250)
++        expect(regenerate).toHaveBeenCalledTimes(cut)
++      }
++      expect(useChatStore.getState().sessions.get(sessionId)!.retriesExhausted).toBe(false)
++
++      // Connections that die at once still end in the error and its Retry.
++      for (let cut = 0; cut < maxRetries; cut++) {
++        await finishWithError(lost())
++        // Past the longest wait before a retry, and short of what counts as a connection that worked.
++        await getClock().tickAsync(9_000)
++      }
++      expect(useChatStore.getState().sessions.get(sessionId)!.retriesExhausted).toBe(true)
++    } finally {
++      errorLog.mockRestore()
++      random.mockRestore()
++    }
++  })
++
+   it.each([
+     ['saves the flag when the chat has a thread', createMockChatThread({ id: sessionId }), true],
+     ['saves nothing when the chat has no thread yet', null, false],
+diff --git a/src/chats/chat-instance.ts b/src/chats/chat-instance.ts
+index e1b72fe..a58f517 100644
+--- a/src/chats/chat-instance.ts
++++ b/src/chats/chat-instance.ts
+@@ -50,6 +50,7 @@ import type {
+ } from '@/debug-transcript/types'
+ import {
+   createAgentUnavailableError,
++  canFollowTurn,
+   getChatErrorKind,
+   getErrorName,
+   getErrorRetryable,
+@@ -89,6 +90,8 @@ import { applyAcpSessionEvent, getAcpCompactions, unseenAnswers } from './acp-se
+ export const maxRetries = 3
+ const baseRetryDelayMs = 2000
+ const emptyTurnRetryDelayMs = 250
++/** A followed turn that lasted this long had a working connection, so its next loss starts the count afresh. */
++const workingConnectionMs = 10_000
+ 
+ /** Access changes require an explicit user choice, never automatic retries or provider fallback. */
+ class ModelAccessError extends Error {
+@@ -120,11 +123,11 @@ const getRetryDelay = (attempt: number) => baseRetryDelayMs * 2 ** (attempt - 1)
+ const agentRunInProgressRetryDelayMs = 10_000
+ 
+ /** How long to wait before auto-retry `attempt` of a failed turn. */
+-const getTurnRetryDelay = (attempt: number, turn: { isEmptyTurn: boolean; isRunInProgress: boolean }): number => {
++const getTurnRetryDelay = (attempt: number, turn: { isQuick: boolean; isRunInProgress: boolean }): number => {
+   if (turn.isRunInProgress) {
+     return (agentRunInProgressRetryDelayMs / baseRetryDelayMs) * getRetryDelay(attempt)
+   }
+-  return turn.isEmptyTurn && attempt === 1 ? emptyTurnRetryDelayMs : getRetryDelay(attempt)
++  return turn.isQuick && attempt === 1 ? emptyTurnRetryDelayMs : getRetryDelay(attempt)
+ }
+ 
+ /** The engine a debug transcript records for a turn: the built-in agent reports
+@@ -323,6 +326,9 @@ export const createAgentRoutingFetch = (
+     })()
+ 
+   let routedAgentId: string | null = null
++  /** The session the agent gave this chat since it was opened. The chat's own row, read at opening, doesn't show it yet,
++   *  and a new session after a reconnect would do the last question's work again. */
++  let given: { url: Agent['url']; sessionId: string } | undefined
+ 
+   /** The session holds the agent object it picked, which disabling or deleting
+    *  the agent never updates, so every send rereads the agent's row. */
+@@ -469,6 +475,7 @@ export const createAgentRoutingFetch = (
+     // break resume/load on the next reconnect. `id` is that same row's id.
+     const persistAcpSessionId = async (newSessionId: string): Promise<void> => {
+       await updateChatThread(getDb(), id, { acpSessionId: newSessionId })
++      given = { url: selectedAgent.url, sessionId: newSessionId }
+     }
+ 
+     // Surface `connecting` only when routing to a different agent than this
+@@ -476,6 +483,7 @@ export const createAgentRoutingFetch = (
+     // UI still needs the transition for the cold-connect spinner.
+     const isNewAgent = selectedAgent.id !== routedAgentId
+     if (isNewAgent) {
++      given = undefined
+       useChatStore.getState().updateSession(id, { connectionStatus: 'connecting', connectionError: null })
+     }
+ 
+@@ -547,7 +555,8 @@ export const createAgentRoutingFetch = (
+     const context: AgentAdapterContext = {
+       threadId: id,
+       chatThread: currentThread,
+-      acpSessionId: currentThread?.acpSessionId ?? null,
++      acpSessionId:
++        (given?.url === selectedAgent.url ? given?.sessionId : undefined) ?? currentThread?.acpSessionId ?? null,
+       saveMessages,
+       selectedModel: runnableModel,
+       reasoningEffort,
+@@ -849,6 +858,7 @@ export const createChatInstance = (
+     return currentTurn.traceId
+   }
+   let retryCount = 0
++  let attemptStartedAt = Date.now()
+   let retryTimeout: ReturnType<typeof setTimeout> | null = null
+   let lastError: Error | null = null
+   /** Whether saved rows arrived while work was in flight, to re-read once it settles. */
+@@ -974,6 +984,7 @@ export const createChatInstance = (
+     // the flags there would re-open the auto-sends they exist to block (the
+     // SDK's `sendAutomaticallyWhen` and `useChatAutomation`'s auto-run).
+     stopRequested = false
++    attemptStartedAt = Date.now()
+     useChatStore.getState().updateSession(id, { stopping: false, compactionStatus: 'idle' })
+     initializeTurnForCurrentSession(currentTurn)
+   }
+@@ -1240,11 +1251,16 @@ export const createChatInstance = (
+       }
+ 
+       // A transport loss may have interrupted the turn after the agent performed
+-      // side effects. Only the user may choose to submit it again.
+-      if (getChatErrorKind(lastError) === 'connection-lost') {
++      // side effects. Only the user may choose to submit it again, unless the
++      // agent can say what it did with it: then the retry takes the turn up again.
++      const isFollowing = canFollowTurn(lastError)
++      if (getChatErrorKind(lastError) === 'connection-lost' && !isFollowing) {
+         markRetriesExhausted(finishedTurn)
+         return
+       }
++      if (isFollowing && Date.now() - attemptStartedAt > workingConnectionMs) {
++        retryCount = 0
++      }
+ 
+       // A model that rejects tools rejects the identical retry too, and so does a
+       // window too small for the instructions and tools.
+@@ -1297,7 +1313,8 @@ export const createChatInstance = (
+ 
+       if (retryCount < maxRetries) {
+         const attemptsMade = getAttemptsMade()
+-        if (turnBudget.probe.isExhausted) {
++        // Following asks no model for anything, so a long job does not run out of it.
++        if (turnBudget.probe.isExhausted && !isFollowing) {
+           finishedTurn.telemetry?.recordRetry({
+             layer: 'turn_budget',
+             reason: 'request_budget_exhausted',
+@@ -1314,7 +1331,7 @@ export const createChatInstance = (
+         useChatStore.getState().updateSession(id, { retryCount })
+         console.info(`Auto-retrying (${retryCount}/${maxRetries})...`)
+ 
+-        const retryDelayMs = getTurnRetryDelay(retryCount, { isEmptyTurn, isRunInProgress })
++        const retryDelayMs = getTurnRetryDelay(retryCount, { isQuick: isEmptyTurn || isFollowing, isRunInProgress })
+ 
+         trackEvent('chat_auto_retry', {
+           attempt: retryCount,
+@@ -1336,12 +1353,18 @@ export const createChatInstance = (
+           const { sessions, currentSessionId } = useChatStore.getState()
+           // Only retry if the session still exists AND is still the current active session.
+           // This prevents retries from executing when the user has switched to a different thread.
+-          if (!sessions.has(id) || currentSessionId !== id) {
++          // Following a turn the agent holds starts nothing, so it goes on behind another chat.
++          if (!sessions.has(id) || (currentSessionId !== id && !isFollowing)) {
+             finishRecordedTurn(finishedTurn, 'abort')
+             resetRetryStateForNewTurn()
+             useChatStore.getState().updateSession(id, { retriesExhausted: true })
+             return
+           }
++          const agentId = sessions.get(id)?.selectedAgent.id
++          if (isFollowing && agentId) {
++            wakeAdapterReconnect(agentId)
++          }
++          attemptStartedAt = Date.now()
+           regenerateResponse().catch((err) => {
+             console.error('Auto-retry failed:', err)
+             // Don't set retriesExhausted here - let onFinish handle retry logic.
+diff --git a/src/components/chat/error-message.tsx b/src/components/chat/error-message.tsx
+index e27bf9d..3b421b3 100644
+--- a/src/components/chat/error-message.tsx
++++ b/src/components/chat/error-message.tsx
+@@ -4,6 +4,7 @@
+ 
+ import { maxRetries } from '@/chats/chat-instance'
+ import {
++  canFollowTurn,
+   type ChatErrorKind,
+   getChatErrorKind,
+   getInferenceQuotaWindow,
+@@ -129,6 +130,11 @@ export const ErrorMessage = memo(
+       )
+     }
+ 
++    // The chat is already taking the turn up again where the agent is. Only a second failure is worth a word.
++    if (canFollowTurn(error) && retryCount <= 1 && !retriesExhausted) {
++      return null
++    }
++
+     // Show spinner only when a retry is actively in progress (retryCount > 0).
+     // retryCount === 0 means either stale error (page refresh) or fresh error
+     // before onFinish has scheduled a retry — in both cases show the Retry button.
+diff --git a/src/lib/error-utils.ts b/src/lib/error-utils.ts
+index 9af6a7f..40ea569 100644
+--- a/src/lib/error-utils.ts
++++ b/src/lib/error-utils.ts
+@@ -256,6 +256,10 @@ const orgModelErrorKind = (error: Error): ChatErrorKind | undefined => {
+   return code && orgModelSetupErrorCodes.includes(code) ? 'model-setup' : undefined
+ }
+ 
++/** Whether the connection to an agent ended while the agent can still say what became of the turn. */
++export const canFollowTurn = (error?: Error | null): boolean =>
++  error?.message ? parseJson(error.message)?.canFollow === true : false
++
+ /**
+  * Read a serialized chat error kind, falling back to legacy status/message
+  * classification when older payloads do not carry one.

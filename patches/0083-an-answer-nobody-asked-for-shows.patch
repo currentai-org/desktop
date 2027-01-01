@@ -7,7 +7,8 @@ outside a request of its own it dropped what the agent said.
 
 The app now keeps what an agent says while no request is reading it. Once the agent has answered, no tool is
 at work and it has been quiet for 3 seconds, the answer is added to the chat and saved. On reopening, the turns
-after the chat's last question are added too, except those already shown. What a stopped turn still says is left out.
+after the chat's last question are added too, except those already shown. If a message is being sent just then,
+they go in front of it. What a stopped turn still says is left out.
 A permission such a turn waits for is still asked of the person.
 
 This also closes a gap in "a chat finds what its agent did meanwhile": that looked only at the last turn the
@@ -20,7 +21,7 @@ steps while it is still at work.
 Drop this when upstream shows turns the app did not start.
 
 diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
-index b001ea2..2f627c0 100644
+index b001ea2..98e0df3 100644
 --- a/src/acp/acp-adapter.test.ts
 +++ b/src/acp/acp-adapter.test.ts
 @@ -44,12 +44,15 @@ import type { Agent, AgentAdapterContext } from '@/types/acp'
@@ -40,16 +41,18 @@ index b001ea2..2f627c0 100644
  const remoteAgent: Agent = {
    id: 'remote-foo',
    name: 'Foo',
-@@ -520,13 +523,20 @@ describe('a turn the agent still had when the app closed', () => {
+@@ -520,13 +523,22 @@ describe('a turn the agent still had when the app closed', () => {
        ClientSideConnection: fake.FakeConnection as never,
        textDeltaThrottleMs: 0,
      })
 +    const told: string[][] = []
++    const toldBefore: Array<string | undefined> = []
      const context = threadCtx('t-closed', {
        acpSessionId: 'stored-1',
 +      onAcpSessionEvent: (event) => {
 +        if (event.type === 'turns') {
 +          told.push(event.turns.map(({ message }) => plainText(message)))
++          toldBefore.push(event.before)
 +        }
 +        return true
 +      },
@@ -58,14 +61,26 @@ index b001ea2..2f627c0 100644
      await adapter.ensureSession(context)
      replay.forEach((update) => void fake.pushUpdate(update))
 -    return { ...fake, ask: (init: RequestInit) => adapter.fetch(init, context) }
-+    return { ...fake, told, ask: (init: RequestInit) => adapter.fetch(init, context) }
++    return { ...fake, told, toldBefore, ask: (init: RequestInit) => adapter.fetch(init, context) }
    }
    const pass = (ms: number) => act(async () => void (await getClock().tickAsync(ms)))
  
-@@ -588,6 +598,69 @@ describe('a turn the agent still had when the app closed', () => {
+@@ -588,6 +600,82 @@ describe('a turn the agent still had when the app closed', () => {
      expect(calls.prompt).toHaveLength(0)
    })
  
++  it('tells what came meanwhile when the person writes at once after opening the chat', async () => {
++    const { calls, ask, told, toldBefore } = await reopen([asked, answer, askedElsewhere, answerElsewhere])
++    const next = [{ id: 'q2', role: 'user', parts: [{ type: 'text', text: 'and the pillows?' }] }]
++
++    void ask({ method: 'POST', body: JSON.stringify({ trigger: 'submit-message', messages: next }) })
++    await pass(0)
++
++    expect(told).toEqual([['There are 57.', 'Ben is.']])
++    expect(toldBefore).toEqual(['q2'])
++    expect(calls.prompt).toHaveLength(1)
++  })
++
 +  const askedElsewhere = say({
 +    sessionUpdate: 'user_message_chunk',
 +    content: { type: 'text', text: 'From another chat: who is on duty?' },
@@ -106,7 +121,8 @@ index b001ea2..2f627c0 100644
 +    void pushUpdate(counting)
 +    void pushUpdate(answerElsewhere)
 +    await pass(3_000)
-+    expect(told).toEqual([])
++    // Only what the agent had told on reopening, which goes to the chat with the new message.
++    expect(told.splice(0)).toEqual([['There are 57.']])
 +
 +    void pushUpdate(counted)
 +    void pushUpdate(answerElsewhere)
@@ -132,7 +148,7 @@ index b001ea2..2f627c0 100644
    it('sends a question the agent never got, and every new message', async () => {
      const earlier = say({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'hello' } })
      for (const [replay, trigger] of [
-@@ -1846,7 +1919,7 @@ describe('ACP session compaction and usage', () => {
+@@ -1846,7 +1934,7 @@ describe('ACP session compaction and usage', () => {
    }
  
    it('advertises native compaction and retains early new-session entities, commands and usage', async () => {
@@ -141,7 +157,7 @@ index b001ea2..2f627c0 100644
      const fake = buildFakeConnection({
        beforeSessionResponse: async (client, sessionId) => {
          await client.sessionUpdate({ sessionId, update: commandUpdate })
-@@ -1892,8 +1965,8 @@ describe('ACP session compaction and usage', () => {
+@@ -1892,8 +1980,8 @@ describe('ACP session compaction and usage', () => {
    })
  
    it('seeds stored entities before load replay, preserves omitted fields, and refreshes idle callbacks', async () => {
@@ -152,7 +168,7 @@ index b001ea2..2f627c0 100644
      const fake = buildFakeConnection({
        loadSession: true,
        beforeSessionResponse: async (client, sessionId) => {
-@@ -2026,7 +2099,7 @@ describe('ACP session compaction and usage', () => {
+@@ -2026,7 +2114,7 @@ describe('ACP session compaction and usage', () => {
    })
  
    it('streams new IDs, patches older transcript IDs outside the stream, and keeps sessions isolated', async () => {
@@ -161,7 +177,7 @@ index b001ea2..2f627c0 100644
      const fake = buildFakeConnection()
      const { transport } = buildFakeTransport()
      const adapter = await connectAcpAdapter(remoteAgent, baseCtx(), {
-@@ -2074,7 +2147,7 @@ describe('ACP session compaction and usage', () => {
+@@ -2074,7 +2162,7 @@ describe('ACP session compaction and usage', () => {
    })
  
    it('retains a terminal compaction patch after Stop without reopening the cancelled stream', async () => {
@@ -171,7 +187,7 @@ index b001ea2..2f627c0 100644
      const adapter = await connectAcpAdapter(remoteAgent, baseCtx(), {
        openTransport: async () => buildFakeTransport().transport,
 diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
-index f9080b7..b9eec12 100644
+index f9080b7..1e58f0a 100644
 --- a/src/acp/acp-adapter.ts
 +++ b/src/acp/acp-adapter.ts
 @@ -76,6 +76,7 @@ import type { WebSocketFactory } from './transports/websocket'
@@ -224,10 +240,10 @@ index f9080b7..b9eec12 100644
 +  const turnLog = (sessionId: string): TurnLog => {
 +    const log =
 +      turnLogs.get(sessionId) ??
-+      createTurnLog((turns, later) => {
++      createTurnLog((turns, later, before) => {
 +        const threadId = sessionThreads.get(sessionId)
 +        if (threadId) {
-+          threadContexts.get(threadId)?.onAcpSessionEvent?.({ type: 'turns', turns, later }, false)
++          threadContexts.get(threadId)?.onAcpSessionEvent?.({ type: 'turns', turns, later, before }, false)
 +        }
 +      })
 +    turnLogs.set(sessionId, log)
@@ -302,7 +318,7 @@ index f9080b7..b9eec12 100644
 +    // A turn that another one came after has ended. What still arrives belongs to the later one.
 +    const isOver = held !== undefined && held !== log.turns().at(-1)
 +    if (!held) {
-+      log.clear()
++      log.clear(lastUser?.id)
 +    }
      activePrompts.add(sessionId)
      const preparePrompt = async () => {
@@ -358,10 +374,10 @@ index f9080b7..b9eec12 100644
  
 diff --git a/src/acp/agent-turns.ts b/src/acp/agent-turns.ts
 new file mode 100644
-index 0000000..b86ffd4
+index 0000000..7381a23
 --- /dev/null
 +++ b/src/acp/agent-turns.ts
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,152 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -381,8 +397,11 @@ index 0000000..b86ffd4
 +/** A turn that has answered, as the chat would show it. */
 +export type AnsweredTurn = { question: string; message: ThunderboltUIMessage }
 +
-+/** `later` says that all of them came after the chat's last question, which the agent was asked over this connection. */
-+export type AgentTurnsEvent = { type: 'turns'; turns: AnsweredTurn[]; later: boolean }
++/**
++ * `later` says that all of them came after the chat's last question, which the agent was asked over this connection.
++ * `before` is the message the chat was already sending when they were told: they belong in front of it.
++ */
++export type AgentTurnsEvent = { type: 'turns'; turns: AnsweredTurn[]; later: boolean; before?: string }
 +
 +/** Nothing in the protocol marks the end of such a turn. An answer, no tool at work and this much silence does. */
 +const settleMs = 3_000
@@ -433,14 +452,15 @@ index 0000000..b86ffd4
 +}
 +
 +/** Keeps a session's turns that no request is reading, and tells the chat all that have answered once it is quiet. */
-+export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean) => void) => {
++export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, before?: string) => void) => {
 +  let later = false
 +  let turns: AgentTurn[] = []
 +  let settled = false
 +  let timer: ReturnType<typeof setTimeout> | undefined
 +  const messages = new WeakMap<AgentTurn, Promise<ThunderboltUIMessage | undefined>>()
 +
-+  const tellAnswered = async (): Promise<void> => {
++  const tellAnswered = async (before?: string): Promise<void> => {
++    const cameLater = later
 +    const answered = turns.filter(hasAnswered)
 +    settled = answered.length > 0 && answered.at(-1) === turns.at(-1)
 +    const told = await Promise.all(
@@ -452,15 +472,19 @@ index 0000000..b86ffd4
 +    )
 +    const shown = told.flatMap(({ question, message }) => (message ? [{ question, message }] : []))
 +    if (shown.length > 0) {
-+      tell(shown, later)
++      tell(shown, cameLater, before)
 +    }
++  }
++
++  const tellNow = (before?: string): void => {
++    clearTimeout(timer)
++    timer = undefined
++    tellAnswered(before).catch((error: unknown) => console.error('Could not show what an agent said:', error))
 +  }
 +
 +  const tellSoon = (): void => {
 +    clearTimeout(timer)
-+    timer = setTimeout(() => {
-+      tellAnswered().catch((error: unknown) => console.error('Could not show what an agent said:', error))
-+    }, settleMs)
++    timer = setTimeout(tellNow, settleMs)
 +  }
 +
 +  const take = (notification: SessionNotification): void => {
@@ -493,8 +517,11 @@ index 0000000..b86ffd4
 +    turns: (): readonly AgentTurn[] => turns,
 +    take,
 +    tellSoon,
-+    clear: (): void => {
-+      clearTimeout(timer)
++    /** Starts afresh for the message the chat is sending now. What was not told yet is told first. */
++    clear: (before?: string): void => {
++      if (timer !== undefined) {
++        tellNow(before)
++      }
 +      turns = []
 +      settled = false
 +      later = true
@@ -559,7 +586,7 @@ index acf7cbf..cc17026 100644
 +  })
 +})
 diff --git a/src/chats/acp-session-events.ts b/src/chats/acp-session-events.ts
-index 39399a9..b1862b0 100644
+index 39399a9..24d1ebc 100644
 --- a/src/chats/acp-session-events.ts
 +++ b/src/chats/acp-session-events.ts
 @@ -3,8 +3,10 @@
@@ -568,17 +595,22 @@ index 39399a9..b1862b0 100644
  import { acpCompactionKey, type AcpCompaction, type AcpSessionEvent } from '@/acp/compaction'
 +import { plainText, turnAsking, type AnsweredTurn } from '@/acp/agent-turns'
  import type { ThunderboltUIMessage } from '@/types'
- import { v7 as uuidv7 } from 'uuid'
+-import { v7 as uuidv7 } from 'uuid'
++import { v7 as uuidv7, validate as isUuid } from 'uuid'
 +import { endsCutOff, endsWithEmptyReply } from './synced-messages'
  
  /** Restore presentation entities without exposing them as agent execution checkpoints. */
  export const getAcpCompactions = (messages: ThunderboltUIMessage[]): AcpCompaction[] =>
-@@ -52,3 +54,41 @@ export const applyAcpSessionEvent = (
+@@ -52,3 +54,46 @@ export const applyAcpSessionEvent = (
    }
    return { messages: messages.map((message, i) => (i === index ? changed : message)), changed }
  }
 +
 +const squeezed = (message: ThunderboltUIMessage): string => plainText(message).replace(/\s+/g, '')
++
++/** Messages are read back in the order of their ids, and those begin with the time. */
++const idInFrontOf = (id: string, seq: number): string =>
++  isUuid(id) ? uuidv7({ msecs: parseInt(id.replaceAll('-', '').slice(0, 12), 16) - 1, seq }) : uuidv7()
 +
 +/**
 + * What the agent said after it answered the last question of this chat. It tells all it holds, so answers the
@@ -588,6 +620,7 @@ index 39399a9..b1862b0 100644
 +  messages: ThunderboltUIMessage[],
 +  turns: AnsweredTurn[],
 +  later: boolean,
++  before?: string,
 +): ThunderboltUIMessage[] => {
 +  const asked = messages.findLastIndex((message) => message.role === 'user')
 +  const awaitsReply = asked === messages.length - 1 || endsWithEmptyReply(messages) || endsCutOff(messages)
@@ -605,21 +638,29 @@ index 39399a9..b1862b0 100644
 +    .filter((words) => words)
 +    .slice(1)
 +  let shown = repeated.join('')
-+  return turns.slice(own ? turns.indexOf(own) + 1 : 0).flatMap(({ message }) => {
++  return turns.slice(own ? turns.indexOf(own) + 1 : 0).flatMap(({ message }, i) => {
 +    const words = squeezed(message)
 +    const at = shown.indexOf(words)
 +    if (at < 0) {
-+      return [{ ...message, id: uuidv7() }]
++      return [{ ...message, id: before ? idInFrontOf(before, i) : uuidv7() }]
 +    }
 +    shown = shown.slice(at + words.length)
 +    return []
 +  })
 +}
 diff --git a/src/chats/chat-acp-compaction.test.ts b/src/chats/chat-acp-compaction.test.ts
-index 3ba8030..a6a1e90 100644
+index 3ba8030..926e20f 100644
 --- a/src/chats/chat-acp-compaction.test.ts
 +++ b/src/chats/chat-acp-compaction.test.ts
-@@ -540,3 +540,19 @@ describe('ACP compaction chat lifecycle', () => {
+@@ -6,6 +6,7 @@ import '@/testing-library'
+ import { afterEach, describe, expect, it, mock } from 'bun:test'
+ import { DefaultChatTransport, type ChatInit } from 'ai'
+ import { Chat } from '@ai-sdk/react'
++import { v7 as uuidv7 } from 'uuid'
+ import { builtInAgent } from '@/defaults/agents'
+ import { useAcpSessionStore } from '@/acp/session-state-store'
+ import { sessionConfigKey } from '@/acp/session-config-store'
+@@ -540,3 +541,37 @@ describe('ACP compaction chat lifecycle', () => {
      expect(f.send).toHaveBeenCalledTimes(1)
    })
  })
@@ -638,9 +679,27 @@ index 3ba8030..a6a1e90 100644
 +    expect(f.instance.messages.slice(2).map(({ parts }) => parts)).toEqual([ended.parts])
 +    expect(f.saved).toHaveBeenCalledTimes(1)
 +  })
++
++  it('stands in front of a message that was being sent when the agent told it, also when read back', async () => {
++    const f = fixture()
++    const earlier = { ...reply, id: uuidv7({ msecs: 1_000 }) }
++    const next = { ...question, id: uuidv7({ msecs: 9_000 }) }
++    f.instance.messages = [question, earlier, next, { ...reply, id: uuidv7({ msecs: 9_500 }) }]
++    const turns = [
++      { question: 'Start the job', message: reply },
++      { question: '', message: ended },
++    ]
++    f.instance.onAcpSessionEvent({ type: 'turns', turns, later: false, before: next.id }, false)
++    await getClock().runAllAsync()
++
++    expect(f.instance.messages[2]!.parts).toEqual(ended.parts)
++    expect(f.instance.messages[3]).toEqual(next)
++    const ids = f.instance.messages.slice(1).map(({ id }) => id)
++    expect(ids.toSorted()).toEqual(ids)
++  })
 +})
 diff --git a/src/chats/chat-instance.ts b/src/chats/chat-instance.ts
-index 9a54774..1b65838 100644
+index 9a54774..e1b72fe 100644
 --- a/src/chats/chat-instance.ts
 +++ b/src/chats/chat-instance.ts
 @@ -13,6 +13,7 @@ import type { AcpCommand, SessionSideEffect } from '@/acp/translators/acp-to-ai-
@@ -675,7 +734,7 @@ index 9a54774..1b65838 100644
      if (event.type !== 'usage') {
        return true
      }
-@@ -1002,23 +1003,38 @@ export const createChatInstance = (
+@@ -1002,23 +1003,40 @@ export const createChatInstance = (
      return agentId === event.usage.agentId && (!activeSession || activeSession.sessionId === event.usage.sessionId)
    }
    /** Serialize idle/replayed patches so an older snapshot cannot win the final write. */
@@ -692,9 +751,11 @@ index 9a54774..1b65838 100644
        return true
      }
 +    if (event.type === 'turns') {
-+      const unseen = unseenAnswers(instance.messages, event.turns, event.later)
++      const sending = instance.messages.findLastIndex((message) => message.id === event.before)
++      const end = sending < 0 ? instance.messages.length : sending
++      const unseen = unseenAnswers(instance.messages.slice(0, end), event.turns, event.later, event.before)
 +      if (unseen.length > 0) {
-+        instance.messages = [...instance.messages, ...unseen]
++        instance.messages = instance.messages.toSpliced(end, 0, ...unseen)
 +        saveAcpMessages(unseen, false)
 +      }
 +      return true
@@ -721,7 +782,7 @@ index 9a54774..1b65838 100644
      if (!acceptsAcpEvent(event)) {
        return true
      }
-@@ -1029,7 +1045,7 @@ export const createChatInstance = (
+@@ -1029,7 +1047,7 @@ export const createChatInstance = (
      if (!deferred) {
        return saveAcpEvent(event, inPrompt)
      }

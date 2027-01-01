@@ -1,0 +1,61 @@
+Retry and reconnect work in WebKit
+
+When the connection to an agent had ended, Retry did nothing on Linux and macOS, and the app did not reconnect by
+itself. The reconnect scheduler keeps `setTimeout` in a field and calls it from there, and WebKit refuses that:
+"Can only call Window.setTimeout on instances of Window". The timers are now bound to the window.
+
+Drop this when upstream binds them.
+
+diff --git a/src/acp/reconnect-scheduler.test.ts b/src/acp/reconnect-scheduler.test.ts
+index 591e30b..8227164 100644
+--- a/src/acp/reconnect-scheduler.test.ts
++++ b/src/acp/reconnect-scheduler.test.ts
+@@ -42,6 +42,32 @@ describe('ReconnectScheduler', () => {
+     scheduler.dispose()
+   })
+ 
++  it('calls the browser timers on the window, as WebKit requires', async () => {
++    const realSetTimeout = globalThis.setTimeout
++    const realClearTimeout = globalThis.clearTimeout
++    const strict = (real: (...args: never[]) => unknown) =>
++      function (this: unknown, ...args: never[]) {
++        if (this !== undefined && this !== globalThis) {
++          throw new TypeError('Can only call Window.setTimeout on instances of Window')
++        }
++        return real(...args)
++      }
++    globalThis.setTimeout = strict(realSetTimeout as never) as never
++    globalThis.clearTimeout = strict(realClearTimeout as never) as never
++    try {
++      const reconnect = mock(async () => {})
++      const scheduler = new ReconnectScheduler({ isVisible: () => true, isOnline: () => true })
++      scheduler.register('agent', reconnect)
++      scheduler.wake('agent')
++      await getClock().tickAsync(0)
++      expect(reconnect).toHaveBeenCalledTimes(1)
++      scheduler.dispose()
++    } finally {
++      globalThis.setTimeout = realSetTimeout
++      globalThis.clearTimeout = realClearTimeout
++    }
++  })
++
+   it('pauses while hidden or offline and wakes on browser events', async () => {
+     const visibilityTarget = new EventTarget()
+     const onlineTarget = new EventTarget()
+diff --git a/src/acp/reconnect-scheduler.ts b/src/acp/reconnect-scheduler.ts
+index ec9b2ce..3322822 100644
+--- a/src/acp/reconnect-scheduler.ts
++++ b/src/acp/reconnect-scheduler.ts
+@@ -75,8 +75,9 @@ export class ReconnectScheduler {
+     this.isVisible =
+       options.isVisible ?? (() => typeof document === 'undefined' || document.visibilityState === 'visible')
+     this.isOnline = options.isOnline ?? (() => typeof navigator === 'undefined' || navigator.onLine)
+-    this.setTimer = options.setTimer ?? setTimeout
+-    this.clearTimer = options.clearTimer ?? clearTimeout
++    // Browsers refuse these two when they are called as methods of another object.
++    this.setTimer = options.setTimer ?? (setTimeout.bind(globalThis) as typeof setTimeout)
++    this.clearTimer = options.clearTimer ?? clearTimeout.bind(globalThis)
+     this.visibilityTarget = options.visibilityTarget ?? (typeof document === 'undefined' ? undefined : document)
+     this.onlineTarget = options.onlineTarget ?? (typeof window === 'undefined' ? undefined : window)
+     this.visibilityTarget?.addEventListener('visibilitychange', this.handleWakeEvent)
