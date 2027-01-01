@@ -446,5 +446,12 @@
     "es": "Conectado, pero no se pudieron cargar las herramientas.",
     "pt-BR": "Conectado, mas não foi possível carregar as ferramentas.",
     "ja": "接続済みですが、ツールを読み込めませんでした。"
+  },
+  "My agent": {
+    "de": "Mein Agent",
+    "fr": "Mon agent",
+    "es": "Mi agente",
+    "pt-BR": "Meu agente",
+    "ja": "マイエージェント"
   }
 }

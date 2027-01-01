@@ -1,0 +1,232 @@
+A person's own agent stands in their list by itself
+
+An organisation may run an agent for each of its people. Someone who had been given one still had to find its address
+and type it in.
+
+The organisation's file for its members can now name that address (`agentAt`). The app asks there, with the person's
+sign-in to the organisation's tools, whether this person has an agent: at the start, and every five minutes while it is
+open. On "yes" the agent is in the list, on "no" it goes, and any other answer changes nothing. An agent that is given
+back has its name and its chats again. The sign-in is sent only to the host the tools are on.
+
+An agent the person deletes in Settings comes back with the next "yes". Switching it off there lasts.
+
+Drop it when the app can take a person's agents from a server without Thunderbolt's own accounts.
+
+diff --git a/src/org-setup/org-setup-dialog.tsx b/src/org-setup/org-setup-dialog.tsx
+index 7945713..952996a 100644
+--- a/src/org-setup/org-setup-dialog.tsx
++++ b/src/org-setup/org-setup-dialog.tsx
+@@ -33,6 +33,7 @@ import {
+   signInToTools,
+   useOrgLookup,
+ } from './org-setup'
++import { refreshOwnAgent } from './own-agent'
+ 
+ /** Only an administrator can write here: the address, so that people on a computer the organisation manages type nothing. */
+ const managedAddress = '/etc/currentai-desktop/organisation'
+@@ -47,6 +48,7 @@ export const OrgSetupDialog = () => {
+     queryKey: ['org-setup'],
+     queryFn: async ({ signal }) => {
+       await refreshOrg(db, fetch, signal)
++      await refreshOwnAgent(db, fetch, signal)
+       return null
+     },
+     enabled: done.value,
+diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
+index a17be10..f7cd30c 100644
+--- a/src/org-setup/org-setup.test.ts
++++ b/src/org-setup/org-setup.test.ts
+@@ -183,6 +183,14 @@ describe('organisation setup', () => {
+     expect(getJoined()?.registration).toBeUndefined()
+   })
+ 
++  it("keeps where a person's own agent answers, and drops it when the organisation names no place", async () => {
++    await join()
++    await refresh({ ...members, agentAt: 'wss://tools.example.org/agents/mine' })
++    expect(getJoined()?.agentAt).toBe('wss://tools.example.org/agents/mine')
++    await refresh()
++    expect(getJoined()?.agentAt).toBeUndefined()
++  })
++
+   it("keeps a person's own choice until the organisation changes that setting", async () => {
+     await join()
+     await updateSettings(getDb(), { memory_enabled: true })
+diff --git a/src/org-setup/org-setup.ts b/src/org-setup/org-setup.ts
+index ed7f5d9..ad541ee 100644
+--- a/src/org-setup/org-setup.ts
++++ b/src/org-setup/org-setup.ts
+@@ -81,6 +81,8 @@ const membersSchema = z.object({
+     .default([]),
+   /** The one tool server a person signs in to during setup. A server with another sign-in waits until it is wanted. */
+   signInTo: z.string().optional(),
++  /** Where a person's own agent answers, for whoever has one. The app asks there whether this person does. */
++  agentAt: z.string().optional(),
+   /** What the app shows the organisation's sign-in when it registers, so that the person isn't asked about it again. */
+   registration: z
+     .object({
+@@ -124,7 +126,7 @@ type Joined = Org & {
+   checkedKey?: string
+   /** Somebody else used this app before, and the chat hasn't said yet that their chats are still here. */
+   hasEarlierChats?: boolean
+-} & Pick<Members, 'registration' | 'signInTo'>
++} & Pick<Members, 'agentAt' | 'registration' | 'signInTo'>
+ 
+ /** The organisation this app was set up for, and the settings it last asked for. */
+ export const getJoined = (): Joined | null => JSON.parse(localStorage.getItem(storageKey) ?? 'null')
+@@ -444,6 +446,7 @@ export const refreshOrg = async (
+     readsPictures: members.readsPictures,
+     registration: members.registration,
+     signInTo: members.signInTo,
++    agentAt: members.agentAt,
+   })
+   await endOlderSignIns(db, members)
+   await rememberKey(db)
+diff --git a/src/org-setup/own-agent.test.ts b/src/org-setup/own-agent.test.ts
+new file mode 100644
+index 0000000..5d923bb
+--- /dev/null
++++ b/src/org-setup/own-agent.test.ts
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
++import { getAllAgents, updateAgent } from '@/dal/agents'
++import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import { ownAgentId, refreshOwnAgent } from './own-agent'
++
++const agentAt = 'wss://tools.example.org/agents/mine'
++const joined = { servers: [{ name: 'tools', url: 'https://tools.example.org/mcp' }], signInTo: 'tools', agentAt }
++const asked: [string, string | null][] = []
++const ask = (answer: string, { status = 200, token = 'token' as string | null } = {}) =>
++  refreshOwnAgent(
++    getDb(),
++    Object.assign(
++      async (url: string, init?: RequestInit) => {
++        asked.push([url, new Headers(init?.headers).get('Authorization')])
++        return new Response(answer, { status })
++      },
++      { preconnect: () => {} },
++    ) as unknown as FetchFn,
++    new AbortController().signal,
++    async () => token,
++  )
++const listed = async () => (await getAllAgents(getDb())).map(({ id, name, url }) => [id, name, url])
++
++describe("a person's own agent in the list", () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  beforeEach(async () => {
++    await resetTestDatabase()
++    localStorage.setItem('org-setup', JSON.stringify(joined))
++    asked.length = 0
++  })
++
++  it('appears once it runs, once only, and asks with the sign-in to the tools', async () => {
++    await ask('yes')
++    await ask('yes')
++    expect(await listed()).toEqual([[ownAgentId, 'My agent', agentAt]])
++    expect(asked[0]).toEqual(['https://tools.example.org/agents/mine/here', 'Bearer token'])
++  })
++
++  it('goes when it is taken away, and comes back as the same agent under the name the person gave it', async () => {
++    await ask('yes')
++    await updateAgent(getDb(), ownAgentId, { name: 'Ada' })
++    await ask('no')
++    expect(await listed()).toEqual([])
++    await ask('yes')
++    expect(await listed()).toEqual([[ownAgentId, 'Ada', agentAt]])
++  })
++
++  it('moves with the address the organisation gives', async () => {
++    await ask('yes')
++    const moved = 'wss://tools.example.org/agents/elsewhere'
++    localStorage.setItem('org-setup', JSON.stringify({ ...joined, agentAt: moved }))
++    await ask('yes')
++    expect(await listed()).toEqual([[ownAgentId, 'My agent', moved]])
++  })
++
++  it('stays as it is without a clear answer', async () => {
++    await ask('wait')
++    expect(await listed()).toEqual([])
++    await ask('yes')
++    await ask('wait')
++    await ask('no', { status: 502 })
++    await ask('no', { token: null })
++    await ask('<html>no</html>')
++    expect(await listed()).toHaveLength(1)
++  })
++
++  it.each([
++    ['another host', 'wss://elsewhere.example/agents/mine'],
++    ['a connection without encryption', 'ws://tools.example.org/agents/mine'],
++    ['no agents at all', undefined],
++  ])('sends the sign-in nowhere when the organisation names %s', async (_case, at) => {
++    localStorage.setItem('org-setup', JSON.stringify({ ...joined, agentAt: at }))
++    await ask('yes')
++    expect(asked).toEqual([])
++    expect(await listed()).toEqual([])
++  })
++})
+diff --git a/src/org-setup/own-agent.ts b/src/org-setup/own-agent.ts
+new file mode 100644
+index 0000000..61736de
+--- /dev/null
++++ b/src/org-setup/own-agent.ts
+@@ -0,0 +1,53 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { i18n } from '@lingui/core'
++import { msg } from '@lingui/core/macro'
++import { eq } from 'drizzle-orm'
++import { disposeAdapter } from '@/acp/adapter-cache'
++import { createAgent, deleteAgent } from '@/dal/agents'
++import type { AnyDrizzleDatabase } from '@/db/database-interface'
++import { agentsTable } from '@/db/tables'
++import type { FetchFn } from '@/lib/proxy-fetch'
++import { isOrgAgent, orgAgentToken } from './agent-sign-in'
++import { getJoined, serverIdPrefix } from './org-setup'
++
++/** Always the same, so that an agent given back finds its chats again. */
++export const ownAgentId = `${serverIdPrefix}own-agent`
++
++/** Show the agent the organisation runs for this person in their list, or take it out. Without a clear answer all stays. */
++export const refreshOwnAgent = async (
++  db: AnyDrizzleDatabase,
++  fetchFn: FetchFn,
++  signal: AbortSignal,
++  getToken = orgAgentToken,
++): Promise<void> => {
++  const url = getJoined()?.agentAt
++  // The sign-in to the tools goes to the tools' own host and nowhere else.
++  const token = url && isOrgAgent(url) && (await getToken())
++  if (!token) {
++    return
++  }
++  const response = await fetchFn(`${url.replace(/^wss:/, 'https:')}/here`, {
++    headers: { Authorization: `Bearer ${token}` },
++    credentials: 'omit',
++    redirect: 'error',
++    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
++  })
++  const answer = response.ok ? (await response.text()).trim() : ''
++  signal.throwIfAborted()
++  const row = await db.select().from(agentsTable).where(eq(agentsTable.id, ownAgentId)).get()
++  if (answer === 'no' && row && !row.deletedAt) {
++    await deleteAgent(db, ownAgentId)
++  }
++  if (answer === 'yes' && !row) {
++    const name = i18n._(msg`My agent`)
++    await createAgent(db, { id: ownAgentId, name, type: 'remote-acp', transport: 'websocket', url, userId: null })
++  }
++  if (answer === 'yes' && row && (row.deletedAt || row.url !== url)) {
++    // The name and whether it is switched on stay the person's.
++    await db.update(agentsTable).set({ url, deletedAt: null }).where(eq(agentsTable.id, ownAgentId))
++    await disposeAdapter(ownAgentId)
++  }
++}

@@ -143,7 +143,8 @@ whether there is a new version. If you type a work email, it asks the website of
 server is, and sends it only that domain. It asks that server what is in its two files.
 
 If you connect the app to a Thunderbolt server that your organisation runs, that server can receive chats you choose to
-sync, and usage data if you allow it.
+sync. It gets no usage data from this app. A service your organisation lists, such as Notion, hears from the app only once
+you have signed in to it.
 
 ## Help
 
