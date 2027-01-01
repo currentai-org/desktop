@@ -3,16 +3,16 @@ A local agent gets its real folder
 For every chat the app tells an added agent to work in ".". The Agent Client Protocol asks for an absolute path, and an
 agent that checks, such as Hermes Agent, refuses the chat: every message ends in "Something went wrong". The app can't know
 the folders of a computer it isn't on, so the person who adds the agent can now name one at the end of its address:
-`ws://127.0.0.1:8839/?token=…&folder=/home/me/work`. An address without one works as before. A `+` or a lone `%` in the
-folder's name counts as written.
+`ws://127.0.0.1:8839/?token=…&folder=/home/me/work`. An address without one works as before. A `+`, a `?` or a lone `%`
+in the folder's name counts as written.
 
 Drop this when upstream sends an absolute path or has a place to type the folder.
 
 diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
-index 22a37f8..64af239 100644
+index 22a37f8..0d75dba 100644
 --- a/src/acp/acp-adapter.test.ts
 +++ b/src/acp/acp-adapter.test.ts
-@@ -312,6 +312,26 @@ describe('connectAcpAdapter — handshake failure modes', () => {
+@@ -312,6 +312,28 @@ describe('connectAcpAdapter — handshake failure modes', () => {
      expect(result.message).toMatch(/code 4003/)
    })
  
@@ -20,6 +20,8 @@ index 22a37f8..64af239 100644
 +    ['my%20work', 'my work'],
 +    ['100%', '100%'],
 +    ['c++', 'c++'],
++    ['what?', 'what?'],
++    ['what? now', 'what? now'],
 +  ])("starts the session in the folder the agent's address names: %p", async (typed, folder) => {
 +    const { transport } = buildFakeTransport()
 +    const { FakeConnection, calls, releasePrompts } = buildFakeConnection()
@@ -40,10 +42,10 @@ index 22a37f8..64af239 100644
      const { transport } = buildFakeTransport()
      const { FakeConnection, calls, releasePrompts } = buildFakeConnection()
 diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
-index 4db2c68..cc887a6 100644
+index 4db2c68..a883232 100644
 --- a/src/acp/acp-adapter.ts
 +++ b/src/acp/acp-adapter.ts
-@@ -79,8 +79,11 @@ import { useAcpSessionStore, type AcpSessionState } from './session-state-store'
+@@ -79,8 +79,13 @@ import { useAcpSessionStore, type AcpSessionState } from './session-state-store'
  import { acpCompactionKey, applyAcpCompactionUpdate, type AcpCompaction, type AcpSessionEvent } from './compaction'
  
  /** ACP requires `cwd` on session/new + session/load. Browser clients cannot
@@ -51,13 +53,15 @@ index 4db2c68..cc887a6 100644
 -const sessionCwd = '.'
 + *  know a remote agent's absolute path, so use its launch-relative directory,
 + *  unless the agent's address names one: `wss://host/ws?folder=/home/me/work`.
-+ *  People type it by hand, so a `+` or a lone `%` in it is meant as written. */
-+const sessionFolder = (url?: string | null) =>
-+  new URLSearchParams((url ?? '').split('?')[1]?.replaceAll('+', '%2B')).get('folder') || '.'
++ *  People type it by hand, so a `+`, a `?` or a lone `%` in it is meant as written. */
++const sessionFolder = (url?: string | null) => {
++  const address = url ?? ''
++  return new URLSearchParams(address.slice(address.indexOf('?') + 1).replaceAll('+', '%2B')).get('folder') || '.'
++}
  
  /** Callback type the adapter invokes when the agent requests permission. The
   *  chat layer resolves it from a UI dialog; in tests it can be stubbed to
-@@ -640,6 +643,7 @@ export const connectAcpAdapter = async (
+@@ -640,6 +645,7 @@ export const connectAcpAdapter = async (
      readonly persistence?: Promise<void>
    }
    const freshPending = new Map<string, FreshSessionState>()
