@@ -1,0 +1,430 @@
+What an agent does by itself reaches the person
+
+Four gaps around turns an agent begins by itself, or finished while the app was closed.
+
+A permission. An agent may go on after it has answered, for instance when a background job ends, and then need a
+permission. The app forgot how to ask once a turn had ended, and refused in the person's name without a word. It now
+asks after an ordinary turn and in a chat that was only opened. After Stop it still refuses.
+
+The wait after opening. A chat that opens on an answer given meanwhile kept Stop in place of Send for ten seconds, in
+case the agent went on. One second is enough now that whatever comes later is shown too.
+
+A step shown twice. The reply the app was closed on stays saved beside the one that took its place, and both were
+shown when the chat was opened again. Only the second is now. A reply the person stopped stays.
+
+"Failed to connect" stayed under the message box after the agent could be reached again, until another agent was
+chosen.
+
+Needs "A lost connection does not end the turn". Drop this when upstream shows the turns an agent begins by itself.
+
+diff --git a/src/acp/acp-adapter.test.ts b/src/acp/acp-adapter.test.ts
+index 664cdac..7765e04 100644
+--- a/src/acp/acp-adapter.test.ts
++++ b/src/acp/acp-adapter.test.ts
+@@ -526,6 +526,7 @@ describe('a turn the agent still had when the app closed', () => {
+   const reopen = async (
+     replay: SessionNotification[],
+     able: { loadSession?: boolean; resume?: boolean } = { loadSession: true },
++    asksAgain = true,
+   ) => {
+     const { transport } = buildFakeTransport()
+     const fake = buildFakeConnection(able)
+@@ -547,7 +548,7 @@ describe('a turn the agent still had when the app closed', () => {
+       },
+       requestPermission: async () => ({ outcome: { outcome: 'selected', optionId: 'yes' } }),
+     })
+-    await adapter.ensureSession(context)
++    await adapter.ensureSession(asksAgain ? { ...context, requestPermission: undefined } : context)
+     replay.forEach((update) => void fake.pushUpdate(update))
+     return { ...fake, told, toldBefore, ask: (init: RequestInit) => adapter.fetch(init, context) }
+   }
+@@ -557,7 +558,7 @@ describe('a turn the agent still had when the app closed', () => {
+     const { calls, ask } = await reopen([asked, counting, counted, answer])
+ 
+     const reply = readSse(await ask(again()))
+-    await pass(10_000)
++    await pass(1_000)
+ 
+     expect((await reply).join('')).toContain('There are 57.')
+     expect(calls.prompt).toHaveLength(0)
+@@ -659,6 +660,50 @@ describe('a turn the agent still had when the app closed', () => {
+     expect(await pushPermission(request)).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } })
+   })
+ 
++  const permission = {
++    sessionId: 'stored-1',
++    toolCall: { toolCallId: 'c2' },
++    options: [{ kind: 'allow_once' as const, name: 'Yes', optionId: 'yes' }],
++  }
++  const allowed = { outcome: { outcome: 'selected' as const, optionId: 'yes' } }
++
++  it('tells the chat what the agent adds to an answer that seemed complete when the chat opened', async () => {
++    const { ask, told, pushUpdate } = await reopen([asked, answer])
++    const reply = readSse(await ask(again()))
++    await pass(1_000)
++    expect((await reply).join('')).toContain('There are 57.')
++
++    void pushUpdate(counting)
++    void pushUpdate(counted)
++    void pushUpdate(say({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'And 3 more.' } }))
++    await pass(3_000)
++    expect(told.at(-1)?.at(-1)).toBe('And 3 more.')
++  })
++
++  it('asks the person for a permission of a turn the agent begins after an ordinary one', async () => {
++    const { ask, pushPermission, releasePrompts } = await reopen([asked, answer])
++    releasePrompts()
++    await readSse(await ask(again('submit-message')))
++
++    expect(await pushPermission(permission)).toEqual(allowed)
++  })
++
++  it('asks the person for a permission in a chat that was only opened', async () => {
++    const { pushPermission } = await reopen([asked, answer], { loadSession: true }, false)
++
++    expect(await pushPermission(permission)).toEqual(allowed)
++  })
++
++  it('asks nobody for a permission after the person stopped the turn', async () => {
++    const { ask, pushPermission } = await reopen([asked, answer])
++    const stop = new AbortController()
++    const reply = readSse(await ask({ ...again('submit-message'), signal: stop.signal }))
++    stop.abort()
++    await reply
++
++    expect(await pushPermission(permission)).toEqual({ outcome: { outcome: 'cancelled' } })
++  })
++
+   it('tells the chat what the agent says with no question open, once its tools are done', async () => {
+     const { ask, told, pushUpdate, releasePrompts } = await reopen([asked, answer])
+     releasePrompts()
+diff --git a/src/acp/acp-adapter.ts b/src/acp/acp-adapter.ts
+index 94444a0..bf0d51c 100644
+--- a/src/acp/acp-adapter.ts
++++ b/src/acp/acp-adapter.ts
+@@ -147,6 +147,8 @@ const asksAgain = (init: RequestInit): boolean =>
+ 
+ /** Nothing in the protocol says that a turn this app did not start has ended, so silence has to. */
+ const quietAfterAnswerMs = 10_000
++/** An answer the agent already held when the chat opened: the person can write again almost at once. */
++const quietAfterHeldAnswerMs = 1_000
+ const quietDuringWorkMs = 180_000
+ 
+ /** Follow a turn the agent already has: its updates go to `handle` until it has answered and fallen silent. */
+@@ -155,18 +157,19 @@ const followTurn = (handle: (notification: SessionNotification) => void, signal?
+   const { promise, resolve, reject } = Promise.withResolvers<void>()
+   let answered = false
+   let timer: ReturnType<typeof setTimeout> | undefined
+-  const wait = (): void => {
++  const wait = (afterAnswerMs = quietAfterAnswerMs): void => {
+     clearTimeout(timer)
+     const done = answered && openTools.size === 0
+     timer = setTimeout(
+       () => (done ? resolve() : reject(unknownOutcome('The agent has the question and has gone silent'))),
+-      done ? quietAfterAnswerMs : quietDuringWorkMs,
++      done ? afterAnswerMs : quietDuringWorkMs,
+     )
+   }
+   signal?.addEventListener('abort', () => resolve(), { once: true })
+   wait()
+   return {
+     ended: promise.finally(() => clearTimeout(timer)),
++    heldTold: (): void => wait(quietAfterHeldAnswerMs),
+     take: (notification: SessionNotification): void => {
+       const { update } = notification
+       if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+@@ -646,6 +649,14 @@ export const connectAcpAdapter = async (
+     }
+   }
+ 
++  /** From now on this asks the person, after the dialog that is open. Requests queued for the one before are cancelled. */
++  const askThrough = (sessionId: string, request: RequestPermissionFn): void => {
++    permissionHandlers.set(sessionId, {
++      request,
++      pending: permissionHandlers.get(sessionId)?.pending ?? Promise.resolve(),
++    })
++  }
++
+   const routePermission: RequestPermissionFn = (request) => {
+     const owner = permissionHandlers.get(request.sessionId)
+     // A reopened agent asks again what it still waits for, before the chat has taken up the turn.
+@@ -995,11 +1006,12 @@ export const connectAcpAdapter = async (
+     const turn = held && !isOver ? followTurn(translator.handle, init.signal) : undefined
+     sessionUpdateSinks.set(sessionId, turn ? { ...translator, handle: turn.take } : translator)
+     if (context.requestPermission) {
+-      permissionHandlers.set(sessionId, { request: context.requestPermission, pending: Promise.resolve() })
++      askThrough(sessionId, context.requestPermission)
+     }
+ 
+     translator.start()
+     held?.updates.forEach((update) => (turn?.take ?? translator.handle)(update))
++    turn?.heldTold()
+     heldPermissions?.forEach((ask) => ask())
+ 
+     // One idempotent teardown shared by every exit path — the prompt
+@@ -1008,16 +1020,19 @@ export const connectAcpAdapter = async (
+     // detaches the abort listener so nothing leaks.
+     const { signal } = init
+     let tornDown = false
+-    const teardown = (): void => {
++    const teardown = (stopped = false): void => {
+       if (tornDown) {
+         return
+       }
+       tornDown = true
+       signal?.removeEventListener('abort', onAbort)
+       sessionUpdateSinks.delete(sessionId)
+-      // A later turn of the agent may still wait for a permission, and the person is asked for that one too.
+-      if (!isOver) {
++      // The agent may begin a later turn by itself, and the person is asked for its permissions too. What this
++      // turn still had in the queue ends with it.
++      if (stopped) {
+         permissionHandlers.delete(sessionId)
++      } else if (context.requestPermission) {
++        askThrough(sessionId, context.requestPermission)
+       }
+       translator.finish()
+       close()
+@@ -1036,7 +1051,7 @@ export const connectAcpAdapter = async (
+       // swallow it to avoid an unhandled rejection — matching the sibling
+       // `sessionUpdate` write above.
+       void connection.cancel({ sessionId }).catch(() => {})
+-      teardown()
++      teardown(true)
+     }
+ 
+     // Attach before dispatch so even a synchronous SDK failure removes the listener.
+@@ -1059,6 +1074,7 @@ export const connectAcpAdapter = async (
+         }
+         if (turn) {
+           await (closed ? Promise.race([turn.ended, closed]) : turn.ended)
++          log.settle()
+           return
+         }
+         const response = await connection.prompt({
+@@ -1093,7 +1109,15 @@ export const connectAcpAdapter = async (
+   // old/`null` id so it re-resolves correctly instead of resuming an empty one.
+   const ensureSession = async (context: EnsureSessionContext): Promise<void> => {
+     throwIfConnectionLost()
+-    await resolveThreadSession(context)
++    const sessionId = await resolveThreadSession(context)
++    // The chat opens on an answer and sends nothing, so nobody else would ask for a later turn.
++    if (context.requestPermission && !activePrompts.has(sessionId) && !permissionHandlers.has(sessionId)) {
++      askThrough(sessionId, context.requestPermission)
++      reopened
++        .get(sessionId)
++        ?.splice(0)
++        .forEach((ask) => ask())
++    }
+   }
+ 
+   const disconnect = (): void => {
+diff --git a/src/acp/agent-turns.ts b/src/acp/agent-turns.ts
+index 7381a23..a304e81 100644
+--- a/src/acp/agent-turns.ts
++++ b/src/acp/agent-turns.ts
+@@ -137,6 +137,10 @@ export const createTurnLog = (tell: (turns: AnsweredTurn[], later: boolean, befo
+     turns: (): readonly AgentTurn[] => turns,
+     take,
+     tellSoon,
++    /** The chat has shown the last turn. What still comes is a new one. */
++    settle: (): void => {
++      settled = true
++    },
+     /** Starts afresh for the message the chat is sending now. What was not told yet is told first. */
+     clear: (before?: string): void => {
+       if (timer !== undefined) {
+diff --git a/src/chats/chat-instance.test.ts b/src/chats/chat-instance.test.ts
+index 6d15263..ac215b8 100644
+--- a/src/chats/chat-instance.test.ts
++++ b/src/chats/chat-instance.test.ts
+@@ -728,6 +728,34 @@ describe('createAgentRoutingFetch — connection status', () => {
+     expect(session.connectionError?.message).toBe('boom')
+   })
+ 
++  it('clears the error once the same agent can be reached again', async () => {
++    const lost = Promise.withResolvers<void>()
++    const attempts = [
++      async (agent: Agent) => ({ ...makeAdapter(agent), closed: lost.promise }),
++      () => Promise.reject(new Error('boom')),
++      async (agent: Agent) => makeAdapter(agent),
++    ]
++    const connectToAgent = mock((agent: Agent) => attempts.shift()!(agent))
++    const fetch = createAgentRoutingFetch(sessionId, async () => {}, httpClient, getProxyFetch, {
++      getAvailableModels: async () => useChatStore.getState().models,
++      isAgentActive,
++      getChatReasoningEffort: async () => undefined,
++      connectToAgent: connectToAgent as never,
++      updateChatThread: (async () => {}) as never,
++      getDb: (() => ({})) as never,
++    })
++    await fetch('https://x', { body: '{}' } as RequestInit)
++    lost.resolve()
++    await lost.promise
++    await Promise.resolve()
++    await expect(fetch('https://x', { body: '{}' } as RequestInit)).rejects.toThrow('boom')
++    await fetch('https://x', { body: '{}' } as RequestInit)
++
++    const session = useChatStore.getState().sessions.get(sessionId)!
++    expect(session.connectionStatus).toBe('ready')
++    expect(session.connectionError).toBeNull()
++  })
++
+   it('only re-connects when the agent identity changes (cache hit stays ready)', async () => {
+     const connectToAgent = mock(async (agent: Agent) => makeAdapter(agent))
+ 
+diff --git a/src/chats/chat-instance.ts b/src/chats/chat-instance.ts
+index a58f517..4ac0f34 100644
+--- a/src/chats/chat-instance.ts
++++ b/src/chats/chat-instance.ts
+@@ -83,6 +83,7 @@ import {
+   mergeSyncedMessages,
+   replacesTrailingTurn,
+   toSavedSnapshot,
++  withoutReplacedReplies,
+   withSavedMessages,
+ } from './synced-messages'
+ import { applyAcpSessionEvent, getAcpCompactions, unseenAnswers } from './acp-session-events'
+@@ -212,7 +213,7 @@ const wrapResponseForFirstContent = (response: Response, telemetry?: TurnTelemet
+ /** Bridge an ACP `requestPermission` call to the chat-store dialog flow.
+  *  Auto-approves remembered allowances; otherwise stashes the request until
+  *  the dialog resolves it. */
+-const requestPermissionViaStore = (
++export const requestPermissionViaStore = (
+   sessionId: string,
+   agentId: string,
+   request: RequestPermissionRequest,
+@@ -500,7 +501,8 @@ export const createAgentRoutingFetch = (
+     telemetry?.endPhase('adapter_connect')
+ 
+     routedAgentId = selectedAgent.id
+-    if (isNewAgent) {
++    // Also after a failed attempt at the same agent, or its error would stay under the message box.
++    if (useChatStore.getState().sessions.get(id)?.connectionStatus !== 'ready') {
+       useChatStore.getState().updateSession(id, { connectionStatus: 'ready', connectionError: null })
+     }
+ 
+@@ -1712,7 +1714,7 @@ export const createChatInstance = (
+       return
+     }
+     hasSkippedRows = false
+-    const saved = savedRows.map(convertDbChatMessageToUIMessage) as ThunderboltUIMessage[]
++    const saved = withoutReplacedReplies(savedRows.map(convertDbChatMessageToUIMessage) as ThunderboltUIMessage[])
+     const next = mergeSyncedMessages({ current: instance.messages, base: savedBase, saved })
+     savedBase = toSavedSnapshot(saved)
+     if (!next) {
+diff --git a/src/chats/synced-messages.test.ts b/src/chats/synced-messages.test.ts
+index fde3a34..cba58e3 100644
+--- a/src/chats/synced-messages.test.ts
++++ b/src/chats/synced-messages.test.ts
+@@ -4,7 +4,7 @@
+ 
+ import type { ThunderboltUIMessage } from '@/types'
+ import { describe, expect, it } from 'bun:test'
+-import { mergeSyncedMessages, toSavedSnapshot } from './synced-messages'
++import { mergeSyncedMessages, toSavedSnapshot, withoutReplacedReplies } from './synced-messages'
+ 
+ const userMessage = (id: string, text = 'Hi'): ThunderboltUIMessage => ({
+   id,
+@@ -22,6 +22,25 @@ const assistantMessage = (id: string, text: string): ThunderboltUIMessage => ({
+ 
+ const ids = (messages: ThunderboltUIMessage[] | null | undefined) => messages?.map((message) => message.id)
+ 
++describe('withoutReplacedReplies', () => {
++  const cutOff: ThunderboltUIMessage = {
++    ...assistantMessage('b', 'Hel'),
++    parts: [{ type: 'text', text: 'Hel', state: 'streaming' }],
++  }
++
++  it('leaves out a reply the app was closed on once another took its place', () => {
++    expect(ids(withoutReplacedReplies([userMessage('a'), cutOff, assistantMessage('c', 'Hello')]))).toEqual(['a', 'c'])
++  })
++
++  it('keeps it while nothing took its place, and when the person stopped it', () => {
++    const stopped = { ...userMessage('a'), metadata: { stoppedByUser: true } }
++
++    expect(ids(withoutReplacedReplies([userMessage('a'), cutOff]))).toEqual(['a', 'b'])
++    expect(ids(withoutReplacedReplies([userMessage('a'), cutOff, userMessage('c')]))).toEqual(['a', 'b', 'c'])
++    expect(ids(withoutReplacedReplies([stopped, cutOff, assistantMessage('c', 'Later')]))).toEqual(['a', 'b', 'c'])
++  })
++})
++
+ describe('mergeSyncedMessages', () => {
+   it('appends messages saved after the ones held', () => {
+     const current = [userMessage('a')]
+diff --git a/src/chats/synced-messages.ts b/src/chats/synced-messages.ts
+index 094a9bf..5a122d2 100644
+--- a/src/chats/synced-messages.ts
++++ b/src/chats/synced-messages.ts
+@@ -104,6 +104,10 @@ export const isCutOff = (message: ThunderboltUIMessage | undefined): boolean =>
+   )
+ }
+ 
++/** A reply the app was closed on stays saved beside the one that took its place, and only that one is shown. */
++export const withoutReplacedReplies = (messages: ThunderboltUIMessage[]): ThunderboltUIMessage[] =>
++  messages.filter((_, i) => messages[i + 1]?.role !== 'assistant' || !endsCutOff(messages.slice(0, i + 1)))
++
+ /** Whether a chat opens on a reply the app was closed on. Stop leaves the same marks, and the person chose that. */
+ export const endsCutOff = (messages: ThunderboltUIMessage[]): boolean =>
+   isCutOff(messages.at(-1)) && !messages.findLast((message) => message.role === 'user')?.metadata?.stoppedByUser
+diff --git a/src/chats/use-hydrate-chat-store.ts b/src/chats/use-hydrate-chat-store.ts
+index 6f49939..9df82be 100644
+--- a/src/chats/use-hydrate-chat-store.ts
++++ b/src/chats/use-hydrate-chat-store.ts
+@@ -38,7 +38,7 @@ import type { Agent } from '@/types/acp'
+ import { useCallback, useState } from 'react'
+ import { useNavigate } from 'react-router'
+ import { useChatStore } from './chat-store'
+-import { endsCutOff, endsWithEmptyReply } from './synced-messages'
++import { endsCutOff, endsWithEmptyReply, withoutReplacedReplies } from './synced-messages'
+ import { getOpeningPromptId } from './use-chat-automation'
+ import { withChatThreadWrite } from './chat-thread-write'
+ import { createChatInstance } from './chat-instance'
+@@ -334,7 +334,9 @@ export const useHydrateChatStore = ({
+       return
+     }
+ 
+-    const initialUiMessages = initialMessages.map(convertDbChatMessageToUIMessage) as ThunderboltUIMessage[]
++    const initialUiMessages = withoutReplacedReplies(
++      initialMessages.map(convertDbChatMessageToUIMessage) as ThunderboltUIMessage[],
++    )
+     const chatInstance = createChatInstance(id, initialUiMessages, saveMessages, httpClient, getProxyFetch)
+ 
+     // A chat already open in this app returned above, so nothing here is still being written.
+diff --git a/src/chats/use-warm-acp-commands.ts b/src/chats/use-warm-acp-commands.ts
+index 95c97a7..79720eb 100644
+--- a/src/chats/use-warm-acp-commands.ts
++++ b/src/chats/use-warm-acp-commands.ts
+@@ -12,7 +12,7 @@ import { getDb as defaultGetDb } from '@/db/database'
+ import { useProxyFetchGetter } from '@/lib/proxy-fetch-context'
+ import type { ChatThread } from '@/types'
+ import type { Agent } from '@/types/acp'
+-import { makeCommandSink as defaultMakeCommandSink } from './chat-instance'
++import { makeCommandSink as defaultMakeCommandSink, requestPermissionViaStore } from './chat-instance'
+ import { useChatStore } from './chat-store'
+ 
+ /** DI seam so tests can inject fakes for the external dependencies without
+@@ -97,6 +97,10 @@ export const useWarmAcpCommands = (
+           acpSessionId: chatThread?.acpSessionId ?? null,
+           getAcpCompactions: useChatStore.getState().sessions.get(id)?.chatInstance.getAcpCompactions,
+           onAcpSessionEvent: useChatStore.getState().sessions.get(id)?.chatInstance.onAcpSessionEvent,
++          // A chat that opens by asking again brings its own.
++          requestPermission: useChatStore.getState().sessions.get(id)?.openingPromptId
++            ? undefined
++            : (request) => requestPermissionViaStore(id, selectedAgent.id, request),
+           onAcpSessionId: async (sessionId) => {
+             if (chatThread) {
+               await updateChatThread(getDb(), chatThread.id, { acpSessionId: sessionId })
+diff --git a/src/types/acp.ts b/src/types/acp.ts
+index bf51e43..03dbdcd 100644
+--- a/src/types/acp.ts
++++ b/src/types/acp.ts
+@@ -140,7 +140,7 @@ export type AgentAdapterContext = {
+  *  `available_commands_update` before the user's first message. */
+ export type EnsureSessionContext = Pick<
+   AgentAdapterContext,
+-  'threadId' | 'acpSessionId' | 'onAcpSessionId' | 'getAcpCompactions' | 'onAcpSessionEvent'
++  'threadId' | 'acpSessionId' | 'onAcpSessionId' | 'getAcpCompactions' | 'onAcpSessionEvent' | 'requestPermission'
+ >
+ 
+ /** Runtime adapter wrapping either the built-in pipeline or an ACP transport.
