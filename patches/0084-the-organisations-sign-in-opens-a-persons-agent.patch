@@ -1,0 +1,265 @@
+The organisation's sign-in opens a person's agent
+
+An organisation can run an agent for each of its people behind its own gateway, next to its tools. Until now the
+only way to keep others out was a secret in the agent's address, which lasts as long as the address and opens the
+agent for whoever reads it.
+
+The app already holds a short-lived sign-in for the organisation's tools. It now also sends it when it connects to
+an agent on that same host, over TLS, under `/agents/`. A browser window can't set a header on a WebSocket, so it
+goes as a WebSocket subprotocol, the way the app already does for its own hosted agents. Any other address gets
+nothing, and neither does a sign-in that belongs to somebody else than the person using the app. "Test connection"
+does the same.
+
+The gateway has to check the token, take the header away before the agent, and answer with `thunderbolt.v1`.
+
+Drop this when upstream can sign in to an organisation's agent with the organisation's own sign-in.
+
+diff --git a/src/acp/connection-test.test.ts b/src/acp/connection-test.test.ts
+index 7af71af..3a17759 100644
+--- a/src/acp/connection-test.test.ts
++++ b/src/acp/connection-test.test.ts
+@@ -16,6 +16,7 @@ import { getClock } from '@/testing-library'
+ import type { Agent as AcpSdkAgent, Client, InitializeRequest, InitializeResponse } from '@agentclientprotocol/sdk'
+ import { testAcpConnection, type TestAcpConnectionResult } from './connection-test'
+ import type { AcpTransport } from './types'
++import { encodeWsBearer } from '@shared/ws-bearer'
+ 
+ type FakeAgentCapabilities = NonNullable<InitializeResponse['agentCapabilities']>
+ 
+@@ -123,6 +124,36 @@ describe('testAcpConnection', () => {
+     expect(result).toMatchObject({ success: true, capabilities: { skills: true } })
+   })
+ 
++  it("signs in as the chat does, to the person's agent on the organisation's gateway", async () => {
++    const original = globalThis.WebSocket
++    const offered: unknown[] = []
++    globalThis.WebSocket = class {
++      constructor(_: string, protocols?: string[]) {
++        offered.push(protocols)
++      }
++    } as unknown as typeof WebSocket
++    localStorage.setItem(
++      'org-setup',
++      JSON.stringify({ signInTo: 'org-tools', servers: [{ name: 'org-tools', url: 'https://tools.example.org/mcp' }] }),
++    )
++    const { openTransport, FakeConnection } = buildFakeDeps({})
++    for (const url of ['wss://tools.example.org/agents/ana', 'wss://agents.example.net/agents/ana']) {
++      await testAcpConnection({
++        url,
++        getOrgToken: async () => 'the.persons.token',
++        openTransport: async (options) => {
++          options.webSocketFactory?.(options.url)
++          return openTransport()
++        },
++        ClientSideConnection: FakeConnection as never,
++      })
++    }
++    globalThis.WebSocket = original
++    localStorage.removeItem('org-setup')
++
++    expect(offered).toEqual([['thunderbolt.v1', `thunderbolt.bearer.${encodeWsBearer('the.persons.token')}`]])
++  })
++
+   it('reports a refused handshake as failed, keeping its message for logs', async () => {
+     const { close, openTransport, FakeConnection } = buildFakeDeps({
+       initialize: async () => {
+diff --git a/src/acp/connection-test.ts b/src/acp/connection-test.ts
+index 5a80171..f8f3546 100644
+--- a/src/acp/connection-test.ts
++++ b/src/acp/connection-test.ts
+@@ -21,6 +21,7 @@ import { getClientInfo } from '@/lib/client-identity'
+ import { acpProtocolVersion } from '@shared/acp-types'
+ import type { AgentCapabilities } from '@/types/acp'
+ import { adaptCapabilities } from './acp-adapter'
++import { orgAgentWebSocket } from './transports'
+ import { openWebSocketTransport, type WebSocketFactory } from './transports/websocket'
+ import type { AcpTransport } from './types'
+ 
+@@ -47,6 +48,8 @@ export type TestAcpConnectionOptions = {
+   signal?: AbortSignal
+   /** Test seam — production omits and the factory builds a native WebSocket. */
+   webSocketFactory?: WebSocketFactory
++  /** Test seam — production omits and the organisation's sign-in is read. */
++  getOrgToken?: () => Promise<string | null>
+   /** Override the handshake timeout. Defaults to 10s, matching the model flow. */
+   timeoutMs?: number
+   /** Test seam — DI the transport opener. */
+@@ -95,7 +98,7 @@ export const testAcpConnection = async (opts: TestAcpConnectionOptions): Promise
+     transport = await openTransport({
+       url: opts.url,
+       signal,
+-      webSocketFactory: opts.webSocketFactory,
++      webSocketFactory: opts.webSocketFactory ?? (await orgAgentWebSocket(opts.url, opts.getOrgToken)),
+     })
+ 
+     const connection = new ConnectionCtor(() => probeClient, transport.stream)
+diff --git a/src/acp/transports/index.test.ts b/src/acp/transports/index.test.ts
+index b39dfd5..326ee9a 100644
+--- a/src/acp/transports/index.test.ts
++++ b/src/acp/transports/index.test.ts
+@@ -253,4 +253,46 @@ describe('openTransport — agent-type routing', () => {
+ 
+     transport.close()
+   })
++
++  describe('with an organisation whose tools are at tools.example.org', () => {
++    const open = async (url: string) => {
++      const transport = await openTransport({
++        url,
++        transport: 'websocket',
++        agentType: 'remote-acp',
++        signal: new AbortController().signal,
++        isStandalone: () => true,
++        getOrgToken: async () => 'the.persons.token',
++      })
++      transport.close()
++      return FakeBrowserSocket.instances[0]
++    }
++    beforeEach(() =>
++      localStorage.setItem(
++        'org-setup',
++        JSON.stringify({
++          signInTo: 'org-tools',
++          servers: [{ name: 'org-tools', url: 'https://tools.example.org/mcp' }],
++        }),
++      ),
++    )
++    afterEach(() => localStorage.removeItem('org-setup'))
++
++    it("sends the person's sign-in to their agent on the organisation's gateway", async () => {
++      const socket = await open('wss://tools.example.org/agents/ana')
++      expect(socket.url).toBe('wss://tools.example.org/agents/ana')
++      expect(socket.protocols).toEqual(['thunderbolt.v1', `thunderbolt.bearer.${encodeWsBearer('the.persons.token')}`])
++    })
++
++    it.each([
++      ['another host', 'wss://agents.example.net/agents/ana'],
++      ['a host that only starts the same', 'wss://tools.example.org.example.net/agents/ana'],
++      ['another port', 'wss://tools.example.org:8443/agents/ana'],
++      ['another path', 'wss://tools.example.org/drive/agents/ana'],
++      ['a path that only looks like it', 'wss://tools.example.org/agents/../other'],
++      ['no encryption', 'ws://tools.example.org/agents/ana'],
++    ])('sends it nowhere else: %s', async (_, url) => {
++      expect((await open(url)).protocols).toEqual([])
++    })
++  })
+ })
+diff --git a/src/acp/transports/index.ts b/src/acp/transports/index.ts
+index fb83c22..38990e9 100644
+--- a/src/acp/transports/index.ts
++++ b/src/acp/transports/index.ts
+@@ -18,13 +18,16 @@
+  *     direct, unauthenticated connect only when no `httpClient` is wired
+  *     (true Standalone — no backend reachable).
+  *   - `remote-acp` (user-configured external agents): follows Use Cloud Proxy
+- *     on Tauri, except loopback stays direct; always tunneled on web.
++ *     on Tauri, except loopback stays direct; always tunneled on web. One that
++ *     the organisation's own gateway answers for is always reached directly,
++ *     with the person's sign-in to the organisation as the bearer.
+  */
+ 
+ import type { AnyMessage } from '@agentclientprotocol/sdk'
+ import { getAuthToken } from '@/lib/auth-token'
+ import type { HttpClient } from '@/lib/http'
+ import { createProxyWebSocket } from '@/lib/proxy-fetch'
++import { isOrgAgent, orgAgentToken } from '@/org-setup/agent-sign-in'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+ import type { AgentType } from '@shared/acp-types'
+ import { encodeWsBearer, wsBearerSubprotocolPrefix, wsCarrierSubprotocol } from '@shared/ws-bearer'
+@@ -48,6 +51,8 @@ export type OpenTransportInputs = {
+   httpClient?: HttpClient
+   /** Test seam — production omits and the factory reads `getAuthToken()`. */
+   getAuthToken?: () => string | null
++  /** Test seam — production omits and the factory reads the organisation's sign-in. */
++  getOrgToken?: () => Promise<string | null>
+ }
+ 
+ const cloudWsUrl = (): string => useLocalSettingsStore.getState().cloudUrl
+@@ -69,7 +74,10 @@ export const openTransport = async (inputs: OpenTransportInputs): Promise<AcpTra
+   if (inputs.transport === 'iroh') {
+     return openIrohTransport({ target: inputs.url, signal: inputs.signal, httpClient: inputs.httpClient })
+   }
+-  const webSocketFactory = inputs.webSocketFactory ?? resolveWebSocketFactory(inputs)
++  const webSocketFactory =
++    inputs.webSocketFactory ??
++    (inputs.agentType === 'remote-acp' ? await orgAgentWebSocket(inputs.url, inputs.getOrgToken) : undefined) ??
++    resolveWebSocketFactory(inputs)
+   return openWebSocketTransport({
+     url: inputs.url,
+     signal: inputs.signal,
+@@ -99,6 +107,19 @@ const resolveWebSocketFactory = (inputs: OpenTransportInputs): WebSocketFactory
+ 
+ const nativeWebSocketFactory: WebSocketFactory = (url) => new WebSocket(url) as unknown as WebSocketLike
+ 
++const bearerWebSocketFactory = (token: string | null): WebSocketFactory => {
++  const protocols = token
++    ? [wsCarrierSubprotocol, `${wsBearerSubprotocolPrefix}${encodeWsBearer(token)}`]
++    : [wsCarrierSubprotocol]
++  return (url) => new WebSocket(url, protocols) as unknown as WebSocketLike
++}
++
++/** How to reach the person's agent on the organisation's gateway: with their sign-in. Undefined for any other address. */
++export const orgAgentWebSocket = async (
++  url: string,
++  getToken = orgAgentToken,
++): Promise<WebSocketFactory | undefined> => (isOrgAgent(url) ? bearerWebSocketFactory(await getToken()) : undefined)
++
+ /** Build a WebSocket factory for managed-ACP. Whenever an authenticated
+  *  `httpClient` is wired we offer the bearer token as a subprotocol entry —
+  *  managed-ACP is hosted on the same cloud backend, so the proxy toggle (which
+@@ -109,11 +130,7 @@ const resolveManagedAcpFactory = (inputs: OpenTransportInputs): WebSocketFactory
+   if (!inputs.httpClient) {
+     return nativeWebSocketFactory
+   }
+-  const token = (inputs.getAuthToken ?? getAuthToken)()
+-  const protocols = token
+-    ? [wsCarrierSubprotocol, `${wsBearerSubprotocolPrefix}${encodeWsBearer(token)}`]
+-    : [wsCarrierSubprotocol]
+-  return (url) => new WebSocket(url, protocols) as unknown as WebSocketLike
++  return bearerWebSocketFactory((inputs.getAuthToken ?? getAuthToken)())
+ }
+ 
+ // Re-export for callers that build their own transport (e.g. integration tests).
+diff --git a/src/org-setup/agent-sign-in.ts b/src/org-setup/agent-sign-in.ts
+new file mode 100644
+index 0000000..7f21923
+--- /dev/null
++++ b/src/org-setup/agent-sign-in.ts
+@@ -0,0 +1,37 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { getMcpServerCredentialsFor } from '@/dal/mcp-secrets'
++import { getDb } from '@/db/database'
++import { resolveMcpAccessToken } from '@/lib/mcp-client'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++import { getJoined, isSamePerson, serverIdPrefix } from './org-setup'
++
++/** Whether the organisation's tool gateway is what answers at this address: encrypted, the same host, under /agents/. */
++export const isOrgAgent = (url: string): boolean => {
++  const joined = getJoined()
++  const tools = joined?.servers?.find(({ name }) => name === joined.signInTo)
++  const at = URL.parse(url)
++  return (
++    at?.protocol === 'wss:' &&
++    at.pathname.startsWith('/agents/') &&
++    tools !== undefined &&
++    at.host === new URL(tools.url).host
++  )
++}
++
++/** A fresh token of the person's sign-in to the organisation's tools, which also opens their own agent there. */
++export const orgAgentToken = async (): Promise<string | null> => {
++  const db = getDb()
++  const joined = getJoined()
++  const tools = joined?.servers?.find(({ name }) => name === joined.signInTo)
++  // Until it is known who is there, a stored sign-in may be somebody else's.
++  if (!tools || !(await isSamePerson(db))) {
++    return null
++  }
++  const id = serverIdPrefix + tools.name
++  const credentials = await getMcpServerCredentialsFor(db, id, tools.url)
++  const { cloudUrl } = useLocalSettingsStore.getState()
++  return (await resolveMcpAccessToken(db, id, tools.url, credentials, cloudUrl)) ?? null
++}
