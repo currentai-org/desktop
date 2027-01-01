@@ -1,6 +1,35 @@
-Sends no usage data to upstream: without a server of its own, the app asks for no analytics address.
+Sends no usage data to upstream: the app asks nobody for an analytics address, also when it is connected to a server.
 Drop this when upstream has a build setting that does the same.
 
+diff --git a/src/lib/no-usage-data.test.ts b/src/lib/no-usage-data.test.ts
+new file mode 100644
+index 0000000..50007dd
+--- /dev/null
++++ b/src/lib/no-usage-data.test.ts
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterEach, expect, it } from 'bun:test'
++import { createClient } from '@/lib/http'
++import { initPosthog } from '@/lib/posthog'
++import { useLocalSettingsStore } from '@/stores/local-settings-store'
++
++const settings = useLocalSettingsStore.getState()
++afterEach(() => useLocalSettingsStore.setState(settings))
++
++it.each(['', 'https://cloud.example.com/v1'])('asks nobody for usage-data settings, connected to "%s"', async (cloudUrl) => {
++  useLocalSettingsStore.setState({ cloudUrl })
++  const asked: string[] = []
++  const answer = async (input: RequestInfo | URL) => {
++    asked.push(new Request(input).url)
++    return Response.json({ public_posthog_api_key: 'a-key' })
++  }
++  const client = createClient({ prefixUrl: 'https://cloud.example.com/v1', fetch: answer as typeof fetch })
++  expect(await initPosthog(client)).toEqual({ success: true, data: null })
++  expect(asked).toEqual([])
++})
 diff --git a/src/lib/posthog.tsx b/src/lib/posthog.tsx
 index 09cfa34..2927566 100644
 --- a/src/lib/posthog.tsx
@@ -9,9 +38,9 @@ index 09cfa34..2927566 100644
    try {
      // Discard the account ID retained by older promotion-analytics builds.
      sessionStorage.removeItem('thunderbolt_pending_anon_id')
-+    if (!getLocalSetting('cloudUrl')) {
-+      return { success: true, data: null }
-+    }
++    // Always off. A plain return here would leave the rest unreachable, which the type check refuses.
++    const sendsUsageData: boolean = false
++    if (!sendsUsageData) return { success: true, data: null }
      const analyticsUrl = getAnalyticsUrl(getLocalSetting('cloudUrl'))
      const debugPosthog = getLocalSetting('debugPosthog')
      const db = getDb()
