@@ -453,5 +453,19 @@
     "es": "Mi agente",
     "pt-BR": "Meu agente",
     "ja": "マイエージェント"
+  },
+  "Your agent can't be reached, because your sign-in has ended or your account was suspended. Sign in again. If that doesn't work, ask your administrator.": {
+    "de": "Ihr Agent ist nicht erreichbar, weil Ihre Anmeldung abgelaufen ist oder Ihr Konto gesperrt wurde. Melden Sie sich erneut an. Wenn das nicht klappt, wenden Sie sich an Ihren Administrator.",
+    "fr": "Votre agent est injoignable, car votre connexion a expiré ou votre compte a été suspendu. Reconnectez-vous. Si cela ne fonctionne pas, adressez-vous à votre administrateur.",
+    "es": "No se puede acceder a tu agente porque tu sesión ha caducado o tu cuenta se ha suspendido. Vuelve a iniciar sesión. Si no funciona, consulta a tu administrador.",
+    "pt-BR": "Não é possível acessar seu agente porque seu login expirou ou sua conta foi suspensa. Entre novamente. Se não funcionar, fale com seu administrador.",
+    "ja": "サインインの有効期限が切れたか、アカウントが停止されたため、エージェントに接続できません。もう一度サインインしてください。それでも接続できない場合は、管理者にお問い合わせください。"
+  },
+  "Your organisation no longer runs this agent for you. Ask your administrator if you still need it.": {
+    "de": "Ihre Organisation stellt Ihnen diesen Agenten nicht mehr bereit. Wenn Sie ihn noch brauchen, wenden Sie sich an Ihren Administrator.",
+    "fr": "Votre organisation ne met plus cet agent à votre disposition. Si vous en avez encore besoin, adressez-vous à votre administrateur.",
+    "es": "Tu organización ya no pone este agente a tu disposición. Si aún lo necesitas, consulta a tu administrador.",
+    "pt-BR": "Sua organização não disponibiliza mais este agente para você. Se ainda precisar dele, fale com seu administrador.",
+    "ja": "組織はこのエージェントの提供を終了しました。引き続き必要な場合は、管理者にお問い合わせください。"
   }
 }

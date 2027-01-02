@@ -1,0 +1,226 @@
+The chat says why a person's own agent can't be reached
+
+When an administrator suspends somebody, or takes their agent away, the chat said only "Failed to connect to My agent". The
+connection gives no reason, so the app asks the organisation at that moment. It now says that the sign-in has ended or the
+account was suspended, or that the organisation no longer runs the agent, and whom to ask. For anything else it says what
+it said before. When the sign-in has ended, the button to sign in again shows at once too.
+
+Needs "A person's own agent stands in their list by itself". Drop it when that one goes.
+
+diff --git a/src/components/chat/chat-ui.tsx b/src/components/chat/chat-ui.tsx
+index e45f0f5..19c4877 100644
+--- a/src/components/chat/chat-ui.tsx
++++ b/src/components/chat/chat-ui.tsx
+@@ -24,6 +24,7 @@ import { getGreeting } from './chat-ui-greeting'
+ import { useLingui } from '@lingui/react/macro'
+ import { ChatContentReady } from './chat-content-ready'
+ import { BriefLine } from '@/org-setup/brief-line'
++import { OwnAgentNote } from '@/org-setup/own-agent-note'
+ import { ModelsSignInAgain, ServerSignIn } from '@/org-setup/sign-in-again'
+ import { WaitingQuestionPrompt } from '@/org-setup/waiting-question'
+ import { useOpenRequestedSkillView } from '@/skills/use-open-requested-skill-view'
+@@ -229,6 +230,7 @@ export default function ChatUI() {
+             <div className="w-full max-w-[696px] min-w-[268px]">
+               <PermissionDialogHost />
+               <ServerSignIn />
++              <OwnAgentNote />
+               <ModelsSignInAgain />
+               {showsEmptyState && <BriefLine />}
+               {/* The head of the queue is on screen; the rest wait their turn. */}
+diff --git a/src/org-setup/agent-sign-in.test.ts b/src/org-setup/agent-sign-in.test.ts
+index 937af77..761da18 100644
+--- a/src/org-setup/agent-sign-in.test.ts
++++ b/src/org-setup/agent-sign-in.test.ts
+@@ -8,6 +8,7 @@ import { setMcpServerCredentials } from '@/dal/mcp-secrets'
+ import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
+ import { getDb } from '@/db/database'
+ import { orgAgentToken } from './agent-sign-in'
++import { signInsChanged } from './org-setup'
+ 
+ describe("the sign-in that opens a person's agent", () => {
+   beforeAll(setupTestDatabase)
+@@ -26,4 +27,23 @@ describe("the sign-in that opens a person's agent", () => {
+     await updateMcpServer(getDb(), id, { enabled: 0 })
+     expect(await orgAgentToken()).toBeNull()
+   })
++
++  it('is told once when it has ended, so that the chat offers a new one', async () => {
++    await updateMcpServer(getDb(), 'org-setup-tools', { enabled: 1 })
++    const approvedUrl = 'https://tools.example.org/mcp'
++    const ended = { type: 'oauth' as const, access_token: 'old', expires_at: 0, approvedUrl }
++    await setMcpServerCredentials(getDb(), 'org-setup-tools', ended)
++    const before = navigator.locks
++    const locks = { request: (_: string, __: LockOptions, work: () => Promise<string>) => work() }
++    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
++    let told = 0
++    const count = () => void told++
++    window.addEventListener(signInsChanged, count)
++    for (const _ of [1, 2]) {
++      expect(await orgAgentToken().catch(({ name }: Error) => name)).toBe('McpOAuthNeedsReauthError')
++    }
++    window.removeEventListener(signInsChanged, count)
++    Object.defineProperty(navigator, 'locks', { configurable: true, value: before })
++    expect(told).toBe(1)
++  })
+ })
+diff --git a/src/org-setup/agent-sign-in.ts b/src/org-setup/agent-sign-in.ts
+index ad425ef..6247ecb 100644
+--- a/src/org-setup/agent-sign-in.ts
++++ b/src/org-setup/agent-sign-in.ts
+@@ -5,8 +5,9 @@
+ import { getMcpServerCredentialsFor } from '@/dal/mcp-secrets'
+ import { getDb } from '@/db/database'
+ import { resolveMcpAccessToken } from '@/lib/mcp-client'
++import { needsSignIn } from '@/lib/mcp-unauthorized-error'
+ import { useLocalSettingsStore } from '@/stores/local-settings-store'
+-import { getJoined, isSamePerson, serverIdPrefix } from './org-setup'
++import { getJoined, isSamePerson, serverIdPrefix, signInsChanged } from './org-setup'
+ import { isSwitchedOn } from './shared-sign-in'
+ 
+ /** Whether the organisation's tool gateway is what answers at this address: encrypted, the same host, under /agents/. */
+@@ -22,6 +23,9 @@ export const isOrgAgent = (url: string): boolean => {
+   )
+ }
+ 
++/** The sign-in last seen to have ended, so that each is told once. */
++let ended: string | undefined
++
+ /** A fresh token of the person's sign-in to the organisation's tools, which also opens their own agent there. */
+ export const orgAgentToken = async (): Promise<string | null> => {
+   const db = getDb()
+@@ -37,5 +41,15 @@ export const orgAgentToken = async (): Promise<string | null> => {
+   }
+   const credentials = await getMcpServerCredentialsFor(db, id, tools.url)
+   const { cloudUrl } = useLocalSettingsStore.getState()
+-  return (await resolveMcpAccessToken(db, id, tools.url, credentials, cloudUrl)) ?? null
++  try {
++    return (await resolveMcpAccessToken(db, id, tools.url, credentials, cloudUrl)) ?? null
++  } catch (error) {
++    const signIn = JSON.stringify(credentials)
++    if (needsSignIn(error) && signIn !== ended) {
++      // The connection to the tools notices at its next call only. Made anew it notices now, and the chat offers the sign-in.
++      ended = signIn
++      window.dispatchEvent(new Event(signInsChanged))
++    }
++    throw error
++  }
+ }
+diff --git a/src/org-setup/own-agent-note.test.tsx b/src/org-setup/own-agent-note.test.tsx
+new file mode 100644
+index 0000000..ea2ebfb
+--- /dev/null
++++ b/src/org-setup/own-agent-note.test.tsx
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { act, cleanup, render, screen } from '@testing-library/react'
++import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { McpOAuthNeedsReauthError } from '@/lib/mcp-auth/ensure-valid-token'
++import { createTestProvider } from '@/test-utils/test-provider'
++import { getClock } from '@/testing-library'
++import { ownAgentId } from './own-agent'
++import { OwnAgentNote } from './own-agent-note'
++
++/** What a chat says after these answers in turn, half a minute apart, and how often the organisation was asked. */
++const said = async (answers: (string | Error)[], { id = ownAgentId, connectionStatus = 'error' } = {}) => {
++  let asked = 0
++  const ask = async () => {
++    const answer = answers[Math.min(asked++, answers.length - 1)]!
++    if (answer instanceof Error) {
++      throw answer
++    }
++    return answer
++  }
++  const session = { selectedAgent: { id }, connectionStatus }
++  render(<OwnAgentNote useSession={(() => session) as never} ask={ask} />, { wrapper: createTestProvider() })
++  await act(async () => void (await getClock().tickAsync(100)))
++  for (const _ of answers.slice(1)) {
++    await act(async () => void (await getClock().tickAsync(30_000)))
++  }
++  return { note: screen.queryByRole('note')?.textContent ?? null, asked }
++}
++
++describe("a person's own agent that can't be reached", () => {
++  beforeAll(setupTestDatabase)
++  afterAll(teardownTestDatabase)
++  afterEach(cleanup)
++  const ended = new McpOAuthNeedsReauthError('org-setup-tools')
++
++  it('says that the sign-in ended or the account was suspended, and whom to ask', async () => {
++    const { note } = await said([ended])
++    expect(note).toContain('your sign-in has ended or your account was suspended')
++    expect(note).toContain('ask your administrator')
++  })
++
++  it('says that the organisation took it away', async () => {
++    expect((await said(['no'])).note).toContain('no longer runs this agent for you')
++  })
++
++  it.each([
++    ['it starts again', ['wait']],
++    ['it runs', ['yes']],
++    ['the organisation gives no clear answer', ['']],
++    ['the organisation is out of reach too', [new TypeError('Failed to fetch')]],
++    ['the organisation is out of reach after it was taken away', ['no', new TypeError('Failed to fetch')]],
++  ])('gives no reason while %s', async (_, answers) => {
++    expect((await said(answers)).note).toBeNull()
++  })
++
++  it('is asked about again every half minute, and the reason follows', async () => {
++    expect(await said(['yes', 'yes', 'no'])).toEqual({ note: expect.stringContaining('no longer runs'), asked: 3 })
++  })
++
++  it('is asked about for no other agent, and not while the connection is there', async () => {
++    expect(await said(['no'], { id: 'another' })).toEqual({ note: null, asked: 0 })
++    cleanup()
++    expect(await said(['no'], { connectionStatus: 'ready' })).toEqual({ note: null, asked: 0 })
++  })
++})
+diff --git a/src/org-setup/own-agent-note.tsx b/src/org-setup/own-agent-note.tsx
+new file mode 100644
+index 0000000..9a5c0b1
+--- /dev/null
++++ b/src/org-setup/own-agent-note.tsx
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { Trans } from '@lingui/react/macro'
++import { useQuery } from '@tanstack/react-query'
++import { useCurrentChatSession } from '@/chats/chat-store'
++import { useDatabase } from '@/contexts'
++import { needsSignIn } from '@/lib/mcp-unauthorized-error'
++import { ownAgentId, ownAgentQuery, type refreshOwnAgent } from './own-agent'
++
++type OwnAgentNoteProps = { useSession?: typeof useCurrentChatSession; ask?: typeof refreshOwnAgent }
++
++/** Why the person's own agent can't be reached, where the organisation says so. The connection itself gives no reason. */
++export const OwnAgentNote = ({ useSession = useCurrentChatSession, ask }: OwnAgentNoteProps) => {
++  const { selectedAgent, connectionStatus } = useSession()
++  return selectedAgent.id === ownAgentId && connectionStatus === 'error' ? <Reason ask={ask} /> : null
++}
++
++/** Asks as soon as it is shown. Says nothing when the organisation can't be reached either. */
++const Reason = ({ ask }: Pick<OwnAgentNoteProps, 'ask'>) => {
++  const { data, error } = useQuery(ownAgentQuery(useDatabase(), ask))
++  const hasEnded = needsSignIn(error)
++  if (!hasEnded && (error || data !== 'no')) {
++    return null
++  }
++  return (
++    <p role="note" className="my-2 px-4 text-[length:var(--font-size-sm)] text-muted-foreground">
++      {hasEnded ? (
++        <Trans>
++          Your agent can't be reached, because your sign-in has ended or your account was suspended. Sign in again. If
++          that doesn't work, ask your administrator.
++        </Trans>
++      ) : (
++        <Trans>Your organisation no longer runs this agent for you. Ask your administrator if you still need it.</Trans>
++      )}
++    </p>
++  )
++}

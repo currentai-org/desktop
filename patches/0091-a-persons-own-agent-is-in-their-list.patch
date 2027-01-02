@@ -4,8 +4,8 @@ An organisation may run an agent for each of its people. Someone who had been gi
 and type it in.
 
 The organisation's file for its members can now name that address (`agentAt`). The app asks there, with the person's
-sign-in to the organisation's tools, whether this person has an agent: at the start, and every five minutes while it is
-open. On "yes" the agent is in the list, on "no" it goes, and any other answer changes nothing. An agent that is given
+sign-in to the organisation's tools, whether this person has an agent: at the start, and every half minute while it is
+on screen. On "yes" the agent is in the list, on "no" it goes, and any other answer changes nothing. An agent that is given
 back has its name and its chats again. The sign-in is sent only to the host the tools are on.
 
 An agent the person deletes in Settings comes back with the next "yes". Switching it off there lasts.
@@ -20,18 +20,19 @@ index 7945713..952996a 100644
    signInToTools,
    useOrgLookup,
  } from './org-setup'
-+import { refreshOwnAgent } from './own-agent'
++import { ownAgentQuery } from './own-agent'
  
  /** Only an administrator can write here: the address, so that people on a computer the organisation manages type nothing. */
  const managedAddress = '/etc/currentai-desktop/organisation'
-@@ -47,6 +48,7 @@ export const OrgSetupDialog = () => {
+@@ -43,6 +44,8 @@ export const OrgSetupDialog = () => {
+   const { userHasCompletedOnboarding: done } = useSettings({ user_has_completed_onboarding: false })
+   const [byHand, setByHand] = useState(false)
+
++  useQuery({ ...ownAgentQuery(db), enabled: done.value })
++
+   useQuery({
      queryKey: ['org-setup'],
      queryFn: async ({ signal }) => {
-       await refreshOrg(db, fetch, signal)
-+      await refreshOwnAgent(db, fetch, signal)
-       return null
-     },
-     enabled: done.value,
 diff --git a/src/org-setup/org-setup.test.ts b/src/org-setup/org-setup.test.ts
 index a17be10..f7cd30c 100644
 --- a/src/org-setup/org-setup.test.ts
@@ -176,7 +177,7 @@ new file mode 100644
 index 0000000..61736de
 --- /dev/null
 +++ b/src/org-setup/own-agent.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,66 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -188,6 +189,7 @@ index 0000000..61736de
 +import { createAgent, deleteAgent } from '@/dal/agents'
 +import type { AnyDrizzleDatabase } from '@/db/database-interface'
 +import { agentsTable } from '@/db/tables'
++import { fetch } from '@/lib/fetch'
 +import type { FetchFn } from '@/lib/proxy-fetch'
 +import { isOrgAgent, orgAgentToken } from './agent-sign-in'
 +import { getJoined, serverIdPrefix } from './org-setup'
@@ -195,18 +197,21 @@ index 0000000..61736de
 +/** Always the same, so that an agent given back finds its chats again. */
 +export const ownAgentId = `${serverIdPrefix}own-agent`
 +
-+/** Show the agent the organisation runs for this person in their list, or take it out. Without a clear answer all stays. */
++/**
++ * Show the agent the organisation runs for this person in their list, or take it out. Without a clear answer all stays.
++ * Returns the answer, or null when nobody was asked.
++ */
 +export const refreshOwnAgent = async (
 +  db: AnyDrizzleDatabase,
 +  fetchFn: FetchFn,
 +  signal: AbortSignal,
 +  getToken = orgAgentToken,
-+): Promise<void> => {
++): Promise<string | null> => {
 +  const url = getJoined()?.agentAt
 +  // The sign-in to the tools goes to the tools' own host and nowhere else.
 +  const token = url && isOrgAgent(url) && (await getToken())
 +  if (!token) {
-+    return
++    return null
 +  }
 +  const response = await fetchFn(`${url.replace(/^wss:/, 'https:')}/here`, {
 +    headers: { Authorization: `Bearer ${token}` },
@@ -229,4 +234,13 @@ index 0000000..61736de
 +    await db.update(agentsTable).set({ url, deletedAt: null }).where(eq(agentsTable.id, ownAgentId))
 +    await disposeAdapter(ownAgentId)
 +  }
++  return answer
 +}
++
++/** Often, so that an agent somebody is given is in their list within a minute of its start. */
++export const ownAgentQuery = (db: AnyDrizzleDatabase, ask = refreshOwnAgent) => ({
++  queryKey: ['own-agent'],
++  queryFn: ({ signal }: { signal: AbortSignal }) => ask(db, fetch, signal),
++  refetchInterval: 30_000,
++  retry: false,
++})
