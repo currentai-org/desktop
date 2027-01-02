@@ -401,8 +401,8 @@ index 6372d8a..aa69a36 100644
  const wordsOf = (text: string) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u)
  
  const textOf = (message: ThunderboltUIMessage | undefined) =>
-@@ -78,7 +83,11 @@ const readNotNow = (): string[] => JSON.parse(localStorage.getItem(notNowKey) ??
-  * organisation that the person has never signed in to, as soon as a question names it. "Not now" is for good; Settings
+@@ -78,7 +83,11 @@ const readNotNow = (): string[] => JSON.parse(sessionStorage.getItem(notNowKey) ??
+  * organisation that the person has never signed in to, as soon as a question names it. "Not now" lasts until a restart; Settings
   * keeps offering it.
   */
 -export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSession }: ServerSignInProps) => {
@@ -515,7 +515,7 @@ index 6372d8a..aa69a36 100644
 +  }, [cannotSee, hasOpenedLink, opened.hasAsked, mayRepeat, chatInstance])
    const putAway = (url: string) => {
      const urls = [...readNotNow(), url]
-     localStorage.setItem(notNowKey, JSON.stringify(urls))
+     sessionStorage.setItem(notNowKey, JSON.stringify(urls))
 @@ -190,8 +269,10 @@ export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSes
                Once you've signed in, ask again. This answer used a tool that can change things, so the same change could
                be made twice.

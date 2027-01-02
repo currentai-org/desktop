@@ -220,12 +220,47 @@ index fb83c22..38990e9 100644
  }
  
  // Re-export for callers that build their own transport (e.g. integration tests).
+diff --git a/src/org-setup/agent-sign-in.test.ts b/src/org-setup/agent-sign-in.test.ts
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/src/org-setup/agent-sign-in.test.ts
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
++import { createMcpServer, updateMcpServer } from '@/dal'
++import { setMcpServerCredentials } from '@/dal/mcp-secrets'
++import { setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
++import { getDb } from '@/db/database'
++import { orgAgentToken } from './agent-sign-in'
++
++describe("the sign-in that opens a person's agent", () => {
++  beforeAll(setupTestDatabase)
++  afterAll(async () => {
++    localStorage.clear()
++    await teardownTestDatabase()
++  })
++
++  it("is left alone while the organisation's tools are switched off, since a renewal would not be kept", async () => {
++    const [id, url] = ['org-setup-tools', 'https://tools.example.org/mcp']
++    const joined = { origin: 'https://ai.example.org', signInTo: 'tools', servers: [{ name: 'tools', url }] }
++    localStorage.setItem('org-setup', JSON.stringify(joined))
++    await createMcpServer(getDb(), { id, name: 'tools', url, type: 'http', enabled: 1 })
++    await setMcpServerCredentials(getDb(), id, { type: 'bearer', token: 'of-the-person', approvedUrl: url })
++    expect(await orgAgentToken()).toBe('of-the-person')
++    await updateMcpServer(getDb(), id, { enabled: 0 })
++    expect(await orgAgentToken()).toBeNull()
++  })
++})
 diff --git a/src/org-setup/agent-sign-in.ts b/src/org-setup/agent-sign-in.ts
 new file mode 100644
 index 0000000..7f21923
 --- /dev/null
 +++ b/src/org-setup/agent-sign-in.ts
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,41 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -235,6 +270,7 @@ index 0000000..7f21923
 +import { resolveMcpAccessToken } from '@/lib/mcp-client'
 +import { useLocalSettingsStore } from '@/stores/local-settings-store'
 +import { getJoined, isSamePerson, serverIdPrefix } from './org-setup'
++import { isSwitchedOn } from './shared-sign-in'
 +
 +/** Whether the organisation's tool gateway is what answers at this address: encrypted, the same host, under /agents/. */
 +export const isOrgAgent = (url: string): boolean => {
@@ -259,6 +295,9 @@ index 0000000..7f21923
 +    return null
 +  }
 +  const id = serverIdPrefix + tools.name
++  if (!(await isSwitchedOn(db, { id, url: tools.url }))) {
++    return null
++  }
 +  const credentials = await getMcpServerCredentialsFor(db, id, tools.url)
 +  const { cloudUrl } = useLocalSettingsStore.getState()
 +  return (await resolveMcpAccessToken(db, id, tools.url, credentials, cloudUrl)) ?? null

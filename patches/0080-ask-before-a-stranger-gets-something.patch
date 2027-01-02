@@ -6,7 +6,7 @@ and the app asks in the chat: who gets it, the whole text, Send and Don't send. 
 makes the call counts as a yes, and the app gives it by itself. What waited while the app was closed is asked when it opens.
 
 An assistant must not be able to give that yes. So the desktop app signs in as the one client the organisation made for it,
-`registration.client`, instead of registering as a new one. A sign-in from before that ends once, and the app asks for another.
+`registration.client`, instead of registering as a new one. A sign-in from before that ends once, and the app says so and asks for another.
 
 Without an organisation that gives these two, nothing changes. It can go when MCP has a way for a server to ask the person
 that the assistant's own connection can't answer.
@@ -392,9 +392,9 @@ index 997458a..ed7f5d9 100644
  import { createMcpServer, softDeleteMcpServers, updateMcpServer } from '@/dal/mcp-servers'
 -import { getMcpServerCredentialsFor, saveMcpAuthorizationCredentials } from '@/dal/mcp-secrets'
 +import {
-+  deleteMcpServerCredentials,
 +  getMcpServerCredentialsFor,
 +  saveMcpAuthorizationCredentials,
++  setMcpServerCredentials,
 +} from '@/dal/mcp-secrets'
  import { getProviderConnections, getProviderCredentials, saveProviderConnection } from '@/dal/provider-connections'
  import { getSettings, updateSettings } from '@/dal/settings'
@@ -440,13 +440,14 @@ index 997458a..ed7f5d9 100644
    await rememberKey(db)
    const now = getJoined()
    const there = now?.person && (await signedIn(db, now))
-@@ -442,6 +457,27 @@ export const refreshOrg = async (
+@@ -442,6 +457,29 @@ export const refreshOrg = async (
    return members
  }
  
 +/**
 + * End the sign-ins the app made before the organisation had a client for it. They can't answer for the person, so the app
-+ * asks for a new one, as for any that has ended. Only the desktop app can sign in as that client.
++ * asks for a new one, as for any that has ended: one that is gone would look like a person who never signed in. Only the
++ * desktop app can sign in as that client.
 + */
 +export const endOlderSignIns = async (
 +  db: AnyDrizzleDatabase,
@@ -458,8 +459,9 @@ index 997458a..ed7f5d9 100644
 +  }
 +  for (const { name, url } of mcpServers) {
 +    const signIn = await getMcpServerCredentialsFor(db, serverIdPrefix + name, url)
-+    if (signIn?.type === 'oauth' && signIn.issuer === registration.issuer && signIn.clientId !== registration.client) {
-+      await deleteMcpServerCredentials(db, serverIdPrefix + name)
++    const isOlder = signIn?.type === 'oauth' && signIn.issuer === registration.issuer
++    if (isOlder && signIn.clientId !== registration.client && signIn.expires_at !== 0) {
++      await setMcpServerCredentials(db, serverIdPrefix + name, { ...signIn, refresh_token: undefined, expires_at: 0 })
 +      tellSignInsChanged()
 +    }
 +  }
@@ -743,18 +745,19 @@ new file mode 100644
 index 0000000..377e78b
 --- /dev/null
 +++ b/src/org-setup/waiting-answers.test.ts
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,202 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 +import { createMcpServer } from '@/dal'
-+import { getMcpServerCredentials, setMcpServerCredentials } from '@/dal/mcp-secrets'
++import { setMcpServerCredentials } from '@/dal/mcp-secrets'
 +import { resetTestDatabase, setupTestDatabase, teardownTestDatabase } from '@/dal/test-utils'
 +import { getDb } from '@/db/database'
++import { ensureValidMcpOAuthToken } from '@/lib/mcp-auth/ensure-valid-token'
 +import { useLocalSettingsStore } from '@/stores/local-settings-store'
-+import { endOlderSignIns } from './org-setup'
++import { endOlderSignIns, signInsChanged } from './org-setup'
 +import { rememberTyped } from './typed-here'
 +import { type Ask, askAs, lookForQuestions, sendAnswer, whileCalling } from './waiting-answers'
 +
@@ -924,7 +927,25 @@ index 0000000..377e78b
 +  ])('ends when it was made %s: %o', async (_, given, isOnDesktop, ends) => {
 +    const registration = { issuer, token: 'made-up', ...given }
 +    await endOlderSignIns(getDb(), { registration, mcpServers: [files] }, () => isOnDesktop)
-+    expect((await getMcpServerCredentials(getDb(), 'org-setup-files')) === null).toBe(ends)
++    const before = navigator.locks
++    const locks = { request: (_: string, __: LockOptions, work: () => Promise<string>) => work() }
++    Object.defineProperty(navigator, 'locks', { configurable: true, value: locks })
++    const use = ensureValidMcpOAuthToken(getDb(), 'org-setup-files', files.url, fetch)
++    const answer = await use.catch(({ name }: Error) => name)
++    Object.defineProperty(navigator, 'locks', { configurable: true, value: before })
++    expect(answer).toBe(ends ? 'McpOAuthNeedsReauthError' : 'of-the-person')
++  })
++
++  it('ends once, and is not ended again at each look', async () => {
++    const registration = { issuer, token: 'made-up', client: 'the-app' }
++    let told = 0
++    const count = () => void told++
++    window.addEventListener(signInsChanged, count)
++    for (const _ of [1, 2]) {
++      await endOlderSignIns(getDb(), { registration, mcpServers: [files] }, () => true)
++    }
++    window.removeEventListener(signInsChanged, count)
++    expect(told).toBe(1)
 +  })
 +})
 diff --git a/src/org-setup/waiting-answers.ts b/src/org-setup/waiting-answers.ts
