@@ -177,7 +177,7 @@ index 4753dcd3..6737f7d8 100644
  type CredentialSummary = { type: StoredCredentialType; bearerToken?: string }
  
  /**
-@@ -40,7 +43,8 @@ const clientGenerationOf = (client: MCPClient): number => {
+@@ -40,6 +43,7 @@ const clientGenerationOf = (client: MCPClient): number => {
  /**
   * Loads persisted MCP rows, credential summaries, and live tool names. `servers` holds only the
   * user's own servers: the built-in Google rows are shown as the Google integration instead,
@@ -186,7 +186,6 @@ index 4753dcd3..6737f7d8 100644
 + * answered with a list; `toolListStateOf` tells a list still loading from one that failed.
   */
  export const useMcpServersData = (db: AnyDrizzleDatabase, connections: MCPServerConnection[]) => {
-   const { data: allServers = [], isSuccess: areServersReady } = useQuery({
 @@ -71,17 +75,17 @@ export const useMcpServersData = (db: AnyDrizzleDatabase, connections: MCPServer
    const connectedServers = connections
      .flatMap((server) => (server.isConnected && server.client ? [{ id: server.id, client: server.client }] : []))
