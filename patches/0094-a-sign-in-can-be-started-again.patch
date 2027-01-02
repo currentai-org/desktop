@@ -1,0 +1,287 @@
+A sign-in can be started again while the app waits for the browser
+
+Somebody who closed the sign-in page in the browser couldn't press Sign in again in the chat: the button stayed off until the
+wait ended, up to 15 minutes later. A second press now drops the old wait and starts a new sign-in. The app has one place
+for the browser to answer to, so the new sign-in starts when the old one has let go of it. A press in the first
+two seconds is taken for the second half of a double click and does nothing, so the page that just opened stays good.
+
+Settings and the first setup have their own ways to cancel and stay as they are.
+
+Drop the part in use-mcp-server-oauth.ts when Thunderbolt lets an authorization be started again.
+
+diff --git a/src/hooks/use-mcp-server-oauth.test.ts b/src/hooks/use-mcp-server-oauth.test.ts
+index a554049..c752f12 100644
+--- a/src/hooks/use-mcp-server-oauth.test.ts
++++ b/src/hooks/use-mcp-server-oauth.test.ts
+@@ -320,6 +320,36 @@ describe('useMcpServerOAuth ownership', () => {
+     expect(options.reconnectServer).toHaveBeenCalledWith('retry')
+   })
+ 
++  it('called again while it waits for the browser, drops that wait, and starts anew once it has ended', async () => {
++    const order: string[] = []
++    const start: NonNullable<UseMcpServerOAuthOptions['startMcpOAuthFlow']> = async ({ signal }) => {
++      order.push('opened')
++      if (order.length === 1) {
++        await new Promise((resolve) => signal!.addEventListener('abort', resolve, { once: true }))
++        await Promise.resolve()
++        order.push('ended')
++        throw signal!.reason
++      }
++      return { status: 'completed' }
++    }
++    const { options, result } = renderOAuth({ startMcpOAuthFlow: start })
++    const memory = { id: 'memory', url: 'https://mcp.mem0.ai/mcp/' }
++    // Called twice before the app has drawn anything: one sign-in.
++    await act(async () => {
++      void result.current.startAuthorize(memory)
++      void result.current.startAuthorize(memory)
++    })
++    await act(async () => void (await getClock().tickAsync(100)))
++    expect(order).toEqual(['opened'])
++    expect(result.current.cardStateFor('memory')).toEqual({ phase: 'authorizing' })
++    await act(async () => {
++      await result.current.startAuthorize(memory)
++    })
++    expect(order).toEqual(['opened', 'ended', 'opened'])
++    expect(result.current.cardStateFor('memory')).toBeNull()
++    expect(options.reconnectServer).toHaveBeenCalledTimes(1)
++  })
++
+   it.each([false, true])('cancels only its owned redirected handshake (superseded: %s)', async (superseded) => {
+     const { result } = renderOAuth({
+       startMcpOAuthFlow: async ({ serverId }) => {
+diff --git a/src/hooks/use-mcp-server-oauth.ts b/src/hooks/use-mcp-server-oauth.ts
+index db2e005..4d069ea 100644
+--- a/src/hooks/use-mcp-server-oauth.ts
++++ b/src/hooks/use-mcp-server-oauth.ts
+@@ -262,6 +262,8 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+   // share one reservation so no second flow can overwrite that handshake.
+   const operation = useAuthAttempt()
+   const redirectedNonce = useRef<string | null>(null)
++  /** Settles when the last authorization has let go of the one browser wait the app has. */
++  const lastEnd = useRef<Promise<void>>(Promise.resolve())
+   const rememberRedirect = (serverId: string) => {
+     const pending = getMcpOAuthState()
+     redirectedNonce.current = pending.serverId === serverId ? pending.stateNonce : null
+@@ -289,6 +291,15 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+     return { ...attempt, signal, identity, fetchFn, isCurrent: () => attempt.isCurrent() && !signal.aborted }
+   }
+ 
++  const cancelAuthorization = () => {
++    operation.cancel()
++    if (redirectedNonce.current && getMcpOAuthState().stateNonce === redirectedNonce.current) {
++      clearMcpOAuthState()
++    }
++    redirectedNonce.current = null
++    dispatch({ type: 'cancel' })
++  }
++
+   const setCard = (serverId: string, card: OAuthCardState | null) => {
+     if (!card) {
+       dispatch({ type: 'clear-card', serverId })
+@@ -308,15 +319,24 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+    * authorizing, records the return path, and runs the flow. Web/mobile navigate
+    * away (`redirected`); desktop completes inline (`completed`) → clear card +
+    * reconnect. On throw the card carries the thrown message so the concurrent-flow
+-   * guard surfaces, not a generic one.
++   * guard surfaces, not a generic one. Called again while it waits for the browser, it drops that wait and starts
++   * over: the person may have closed the page.
+    */
+   const startAuthorize = async (server: { id: string; url?: string | null }) => {
++    if (state.cards[server.id]?.phase === 'authorizing') {
++      cancelAuthorization()
++    }
+     const attempt = begin()
+     if (!attempt) {
+       return
+     }
++    const earlier = lastEnd.current
++    const end = Promise.withResolvers<void>()
++    lastEnd.current = end.promise
+     setCard(server.id, { phase: 'authorizing' })
+     try {
++      await earlier
++      attempt.signal.throwIfAborted()
+       const { id, url } = await signInFor(db, { id: server.id, url: server.url ?? '' })
+       const result = await startFlow({
+         db,
+@@ -350,6 +370,7 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+       }
+     } finally {
+       attempt.finish()
++      end.resolve()
+     }
+   }
+ 
+@@ -476,14 +497,7 @@ export const useMcpServerOAuth = (options: UseMcpServerOAuthOptions): UseMcpServ
+     cardStateFor: (serverId) => state.cards[serverId] ?? null,
+     dialogError: state.dialogError,
+     clearDialogError: () => dispatch({ type: 'clear-dialog-error' }),
+-    cancelAuthorization: () => {
+-      operation.cancel()
+-      if (redirectedNonce.current && getMcpOAuthState().stateNonce === redirectedNonce.current) {
+-        clearMcpOAuthState()
+-      }
+-      redirectedNonce.current = null
+-      dispatch({ type: 'cancel' })
+-    },
++    cancelAuthorization,
+     isAddAuthorizePending: state.isAddAuthorizePending,
+     startAuthorize,
+     startAddAndAuthorize,
+diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
+index fdc72d4..caa3a49 100644
+--- a/src/org-setup/sign-in-again.test.tsx
++++ b/src/org-setup/sign-in-again.test.tsx
+@@ -119,6 +119,7 @@ const onDesktop = () => {
+   return () => invoke.mock.calls.map(([command]) => command).filter((command) => command === 'show_main_window')
+ }
+ const press = (name: string) => act(async () => void fireEvent.click(screen.getByRole('button', { name })))
++const pass = (ms: number) => act(async () => void (await getClock().tickAsync(ms)))
+ 
+ describe('a server whose sign-in has ended', () => {
+   beforeAll(setupTestDatabase)
+@@ -142,6 +143,23 @@ describe('a server whose sign-in has ended', () => {
+     expect(screen.queryByRole('status')).toBeNull()
+   })
+ 
++  it('can be signed in to again after the page in the browser was closed', async () => {
++    const { start } = await show('Hello', { 'org-tools': [ended(), client] })
++    start.mockImplementationOnce(
++      (({ signal }: { signal: AbortSignal }) =>
++        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))) as never,
++    )
++    await press('Sign in')
++    expect(screen.getByRole('status').textContent).toContain('in your browser, then come back here.')
++    await pass(150) // the second half of a double click
++    await press('Sign in')
++    expect(start).toHaveBeenCalledTimes(1)
++    await pass(2000)
++    await press('Sign in')
++    expect(start).toHaveBeenCalledTimes(2)
++    expect(screen.queryByRole('status')).toBeNull()
++  })
++
+   it('lies in front of the shortcuts the message box draws over the same place, so its buttons can be pressed', async () => {
+     await show('Hello', { 'org-tools': [ended()] })
+     expect([...screen.getByRole('status').classList]).toEqual(expect.arrayContaining(['relative', 'z-10']))
+@@ -664,6 +682,25 @@ describe("the organisation's models, whose key has ended", () => {
+     expect(regenerate).not.toHaveBeenCalled()
+   })
+ 
++  it('can be signed in to again after the page in the browser was closed', async () => {
++    join()
++    const { regenerate, renew } = await show(ended)
++    renew.mockImplementationOnce(
++      ((_db: unknown, _org: unknown, signal: AbortSignal) =>
++        new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))) as never,
++    )
++    await press('Sign in')
++    expect(screen.getByRole('status').textContent).toContain('Sign in in your browser, then come back here.')
++    await pass(150) // the second half of a double click
++    await press('Sign in')
++    expect(renew).toHaveBeenCalledTimes(1)
++    await pass(2000)
++    await press('Sign in')
++    expect(renew).toHaveBeenCalledTimes(2)
++    expect(screen.getByRole('status').textContent).not.toContain('The sign-in did not finish.')
++    expect(regenerate).toHaveBeenCalledTimes(1)
++  })
++
+   it('are not blamed for another failure, another provider or an app without an organisation', async () => {
+     await show(ended)
+     join()
+diff --git a/src/org-setup/sign-in-again.tsx b/src/org-setup/sign-in-again.tsx
+index 8036432..05b8aae 100644
+--- a/src/org-setup/sign-in-again.tsx
++++ b/src/org-setup/sign-in-again.tsx
+@@ -327,6 +327,7 @@ export const ModelsSignInAgain = ({
+   const { error, regenerate } = useChat({ chat: chatInstance, experimental_throttle: 1000 })
+   const [status, setStatus] = useState<'waiting' | 'failed' | null>(null)
+   const attempt = useRef<ReturnType<typeof createIdentityController> | null>(null)
++  const lastEnd = useRef<Promise<void>>(Promise.resolve())
+   useEffect(() => () => attempt.current?.abort(), [])
+   const org = getJoined()
+   const missing = useMissingSignIn()
+@@ -352,11 +353,18 @@ export const ModelsSignInAgain = ({
+   }
+   const { name } = org
+ 
++  // Pressed again while it waits for the browser, it drops that wait and starts over: the person may have closed the page.
+   const signIn = async () => {
++    attempt.current?.abort()
+     const controller = createIdentityController()
+     attempt.current = controller
++    const earlier = lastEnd.current
++    const end = Promise.withResolvers<void>()
++    lastEnd.current = end.promise
+     setStatus('waiting')
+     try {
++      await earlier
++      controller.signal.throwIfAborted()
+       const hasNewKey = missing !== 'tools'
+       if (hasNewKey) {
+         await renew(db, org, controller.signal)
+@@ -370,8 +378,13 @@ export const ModelsSignInAgain = ({
+         void regenerate()
+       }
+     } catch (reason) {
++      if (attempt.current !== controller) {
++        return
++      }
+       console.error('The sign-in to the models did not finish', reason)
+       setStatus('failed')
++    } finally {
++      end.resolve()
+     }
+   }
+ 
+@@ -401,7 +414,11 @@ export const ModelsSignInAgain = ({
+   )
+ }
+ 
++/** How long a press is taken for the second half of a double click, which must not drop the page the first one opened. */
++const doubleClickMs = 2000
++
+ type NoticeProps = {
++  /** It waits for the browser: pressing again starts over, except right after the press before. */
+   isWaiting?: boolean
+   action?: ReactNode
+   onPress: () => void
+@@ -409,13 +426,26 @@ type NoticeProps = {
+   children: ReactNode
+ }
+ 
+-const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => (
+-  <div className="relative z-10 flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2" role="status">
+-    <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
+-    <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
+-    {other}
+-    <Button size="sm" disabled={isWaiting} onClick={onPress}>
+-      {action ?? <Trans>Sign in</Trans>}
+-    </Button>
+-  </div>
+-)
++const Notice = ({ isWaiting, action, onPress, other, children }: NoticeProps) => {
++  const pressedAt = useRef(0)
++  const press = () => {
++    if (isWaiting && Date.now() - pressedAt.current < doubleClickMs) {
++      return
++    }
++    pressedAt.current = Date.now()
++    onPress()
++  }
++  return (
++    <div
++      className="relative z-10 flex items-center gap-3 rounded-xl border border-border bg-card p-4 my-2"
++      role="status"
++    >
++      <KeyRound className="size-[var(--icon-size-sm)] shrink-0" />
++      <p className="flex-1 min-w-0 text-[length:var(--font-size-sm)]">{children}</p>
++      {other}
++      <Button size="sm" onClick={press}>
++        {action ?? <Trans>Sign in</Trans>}
++      </Button>
++    </div>
++  )
++}

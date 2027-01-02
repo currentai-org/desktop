@@ -2,8 +2,9 @@ The chat says why a person's own agent can't be reached
 
 When an administrator suspends somebody, or takes their agent away, the chat said only "Failed to connect to My agent". The
 connection gives no reason, so the app asks the organisation at that moment. It now says that the sign-in has ended or the
-account was suspended, or that the organisation no longer runs the agent, and whom to ask. For anything else it says what
-it said before. When the sign-in has ended, the button to sign in again shows at once too.
+account was suspended, or that the organisation has turned off the agent, and whom to ask. For anything else it says what
+it said before. When the sign-in has ended, the button to sign in again shows at once too. That the agent was turned off
+shows as soon as one of its chats is opened, before anything is sent.
 
 Needs "A person's own agent stands in their list by itself". Drop it when that one goes.
 
@@ -107,10 +108,10 @@ index ad425ef..6247ecb 100644
  }
 diff --git a/src/org-setup/own-agent-note.test.tsx b/src/org-setup/own-agent-note.test.tsx
 new file mode 100644
-index 0000000..ea2ebfb
+index 0000000..6569838
 --- /dev/null
 +++ b/src/org-setup/own-agent-note.test.tsx
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,81 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -125,7 +126,10 @@ index 0000000..ea2ebfb
 +import { OwnAgentNote } from './own-agent-note'
 +
 +/** What a chat says after these answers in turn, half a minute apart, and how often the organisation was asked. */
-+const said = async (answers: (string | Error)[], { id = ownAgentId, connectionStatus = 'error' } = {}) => {
++const said = async (
++  answers: (string | Error)[],
++  { id = ownAgentId, connectionStatus = 'error', wasWith = ownAgentId } = {},
++) => {
 +  let asked = 0
 +  const ask = async () => {
 +    const answer = answers[Math.min(asked++, answers.length - 1)]!
@@ -134,7 +138,7 @@ index 0000000..ea2ebfb
 +    }
 +    return answer
 +  }
-+  const session = { selectedAgent: { id }, connectionStatus }
++  const session = { chatThread: { agentId: wasWith }, selectedAgent: { id }, connectionStatus }
 +  render(<OwnAgentNote useSession={(() => session) as never} ask={ask} />, { wrapper: createTestProvider() })
 +  await act(async () => void (await getClock().tickAsync(100)))
 +  for (const _ of answers.slice(1)) {
@@ -156,7 +160,7 @@ index 0000000..ea2ebfb
 +  })
 +
 +  it('says that the organisation took it away', async () => {
-+    expect((await said(['no'])).note).toContain('no longer runs this agent for you')
++    expect((await said(['no'])).note).toContain('has turned off your own agent')
 +  })
 +
 +  it.each([
@@ -170,21 +174,31 @@ index 0000000..ea2ebfb
 +  })
 +
 +  it('is asked about again every half minute, and the reason follows', async () => {
-+    expect(await said(['yes', 'yes', 'no'])).toEqual({ note: expect.stringContaining('no longer runs'), asked: 3 })
++    expect(await said(['yes', 'yes', 'no'])).toEqual({ note: expect.stringContaining('has turned off'), asked: 3 })
 +  })
 +
-+  it('is asked about for no other agent, and not while the connection is there', async () => {
-+    expect(await said(['no'], { id: 'another' })).toEqual({ note: null, asked: 0 })
-+    cleanup()
-+    expect(await said(['no'], { connectionStatus: 'ready' })).toEqual({ note: null, asked: 0 })
++  it.each([
++    ['still has it', {}],
++    ['was given another agent when it opened', { id: 'another' }],
++  ])('says that it was turned off before anything is sent, in a chat that %s', async (_, chat) => {
++    const { note } = await said(['no'], { connectionStatus: 'idle', ...chat })
++    expect(note).toContain('has turned off your own agent. You can still read this chat. Start a new chat')
++  })
++
++  it('leaves an ended sign-in to the offer to sign in until the connection fails', async () => {
++    expect((await said([ended], { connectionStatus: 'idle' })).note).toBeNull()
++  })
++
++  it('is asked about in no chat with another agent', async () => {
++    expect(await said(['no'], { id: 'another', wasWith: 'another' })).toEqual({ note: null, asked: 0 })
 +  })
 +})
 diff --git a/src/org-setup/own-agent-note.tsx b/src/org-setup/own-agent-note.tsx
 new file mode 100644
-index 0000000..9a5c0b1
+index 0000000..f82338a
 --- /dev/null
 +++ b/src/org-setup/own-agent-note.tsx
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,50 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -198,16 +212,24 @@ index 0000000..9a5c0b1
 +
 +type OwnAgentNoteProps = { useSession?: typeof useCurrentChatSession; ask?: typeof refreshOwnAgent }
 +
-+/** Why the person's own agent can't be reached, where the organisation says so. The connection itself gives no reason. */
++/**
++ * Why the person's own agent can't be reached, where the organisation says so. The connection itself gives no reason. That it
++ * was turned off shows as soon as one of its chats opens: by then the app has given the chat another agent.
++ */
 +export const OwnAgentNote = ({ useSession = useCurrentChatSession, ask }: OwnAgentNoteProps) => {
-+  const { selectedAgent, connectionStatus } = useSession()
-+  return selectedAgent.id === ownAgentId && connectionStatus === 'error' ? <Reason ask={ask} /> : null
++  const { chatThread, selectedAgent, connectionStatus } = useSession()
++  const isSelected = selectedAgent.id === ownAgentId
++  const hasFailed = isSelected && connectionStatus === 'error'
++  // The key makes it ask again at the moment the connection fails.
++  return isSelected || chatThread?.agentId === ownAgentId ? (
++    <Reason key={String(hasFailed)} hasFailed={hasFailed} ask={ask} />
++  ) : null
 +}
 +
 +/** Asks as soon as it is shown. Says nothing when the organisation can't be reached either. */
-+const Reason = ({ ask }: Pick<OwnAgentNoteProps, 'ask'>) => {
++const Reason = ({ hasFailed, ask }: Pick<OwnAgentNoteProps, 'ask'> & { hasFailed: boolean }) => {
 +  const { data, error } = useQuery(ownAgentQuery(useDatabase(), ask))
-+  const hasEnded = needsSignIn(error)
++  const hasEnded = hasFailed && needsSignIn(error)
 +  if (!hasEnded && (error || data !== 'no')) {
 +    return null
 +  }
@@ -219,7 +241,10 @@ index 0000000..9a5c0b1
 +          that doesn't work, ask your administrator.
 +        </Trans>
 +      ) : (
-+        <Trans>Your organisation no longer runs this agent for you. Ask your administrator if you still need it.</Trans>
++        <Trans>
++          Your organisation has turned off your own agent. You can still read this chat. Start a new chat to go on
++          without it, or ask your administrator if you still need it.
++        </Trans>
 +      )}
 +    </p>
 +  )

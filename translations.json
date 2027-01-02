@@ -461,11 +461,11 @@
     "pt-BR": "Não é possível acessar seu agente porque seu login expirou ou sua conta foi suspensa. Entre novamente. Se não funcionar, fale com seu administrador.",
     "ja": "サインインの有効期限が切れたか、アカウントが停止されたため、エージェントに接続できません。もう一度サインインしてください。それでも接続できない場合は、管理者にお問い合わせください。"
   },
-  "Your organisation no longer runs this agent for you. Ask your administrator if you still need it.": {
-    "de": "Ihre Organisation stellt Ihnen diesen Agenten nicht mehr bereit. Wenn Sie ihn noch brauchen, wenden Sie sich an Ihren Administrator.",
-    "fr": "Votre organisation ne met plus cet agent à votre disposition. Si vous en avez encore besoin, adressez-vous à votre administrateur.",
-    "es": "Tu organización ya no pone este agente a tu disposición. Si aún lo necesitas, consulta a tu administrador.",
-    "pt-BR": "Sua organização não disponibiliza mais este agente para você. Se ainda precisar dele, fale com seu administrador.",
-    "ja": "組織はこのエージェントの提供を終了しました。引き続き必要な場合は、管理者にお問い合わせください。"
+  "Your organisation has turned off your own agent. You can still read this chat. Start a new chat to go on without it, or ask your administrator if you still need it.": {
+    "de": "Ihre Organisation hat Ihren eigenen Agenten abgeschaltet. Diesen Chat können Sie weiterhin lesen. Starten Sie einen neuen Chat, um ohne ihn weiterzumachen, oder wenden Sie sich an Ihren Administrator, wenn Sie ihn noch brauchen.",
+    "fr": "Votre organisation a désactivé votre propre agent. Vous pouvez toujours lire cette conversation. Démarrez une nouvelle conversation pour continuer sans lui, ou adressez-vous à votre administrateur si vous en avez encore besoin.",
+    "es": "Tu organización ha desactivado tu propio agente. Todavía puedes leer este chat. Inicia un chat nuevo para seguir sin él, o consulta a tu administrador si aún lo necesitas.",
+    "pt-BR": "Sua organização desativou seu próprio agente. Você ainda pode ler esta conversa. Inicie uma nova conversa para continuar sem ele ou fale com seu administrador se ainda precisar dele.",
+    "ja": "組織があなた専用のエージェントをオフにしました。このチャットは引き続き閲覧できます。エージェントなしで続けるには新しいチャットを開始してください。引き続き必要な場合は、管理者にお問い合わせください。"
   }
 }
