@@ -227,7 +227,7 @@ new file mode 100644
 index 0000000..29f4388
 --- /dev/null
 +++ b/src/org-setup/shared-sign-in.ts
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,40 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -248,27 +248,25 @@ index 0000000..29f4388
 +    : undefined
 +}
 +
-+/**
-+ * The server whose sign-in to use for this one: the shared one, or its own. A server that is switched off can't renew its
-+ * sign-in, and a renewal that isn't kept ends it, so nothing shares it meanwhile.
-+ */
++/** Whether this server is on. One that is off can't renew its sign-in, and a renewal that isn't kept ends it. */
++export const isSwitchedOn = async (db: AnyDrizzleDatabase, { id, url }: Server): Promise<boolean> =>
++  !!(await db
++    .select({ id: mcpServersTable.id })
++    .from(mcpServersTable)
++    .where(
++      and(
++        eq(mcpServersTable.id, id),
++        eq(mcpServersTable.url, url),
++        eq(mcpServersTable.enabled, 1),
++        isNull(mcpServersTable.deletedAt),
++      ),
++    )
++    .get())
++
++/** The server whose sign-in to use for this one: the shared one while that is on, or its own. */
 +export const signInFor = async (db: AnyDrizzleDatabase, server: Server): Promise<Server> => {
 +  const shared = sharedSignIn(server.url)
-+  const isOn =
-+    shared &&
-+    (await db
-+      .select({ id: mcpServersTable.id })
-+      .from(mcpServersTable)
-+      .where(
-+        and(
-+          eq(mcpServersTable.id, shared.id),
-+          eq(mcpServersTable.url, shared.url),
-+          eq(mcpServersTable.enabled, 1),
-+          isNull(mcpServersTable.deletedAt),
-+        ),
-+      )
-+      .get())
-+  return isOn ? shared : server
++  return shared && (await isSwitchedOn(db, shared)) ? shared : server
 +}
 diff --git a/src/org-setup/sign-in-again.test.tsx b/src/org-setup/sign-in-again.test.tsx
 index 2cc77fe..86e27e0 100644
