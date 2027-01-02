@@ -96,9 +96,9 @@ index 7d12899..6ef4caa 100644
      await show('And in Linear?', { linear: [unasked()] })
 -    expect(screen.getByRole('status').textContent).toContain('linear')
 +    expect(screen.getByRole('status').textContent).toContain('Linear')
+     sessionStorage.clear()
    })
  
-   it.each([
 @@ -253,7 +253,7 @@ describe('a first sign-in to a service of the organisation', () => {
        {},
        files.url,

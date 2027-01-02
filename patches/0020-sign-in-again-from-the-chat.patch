@@ -1,6 +1,6 @@
 The chat offers a sign-in to a tool server, above the message box, in two cases that upstream shows only on the server's card
 under Settings. One is a sign-in that has ended, as every organisation's does some day. The other is a service the organisation
-lists and the person has never signed in to, as soon as a question names it; "Not now" puts that offer away for good. After
+lists and the person has never signed in to, as soon as a question names it; "Not now" puts that offer away until a restart. After
 either sign-in, and after the answer that was running by then, the app asks the question again if its answer used none of that
 server's tools, because a model that has just said it can't reach a service tends to repeat that. A sign-in link from the
 organisation's own server (Otari) opens with one press and is shown without its ticket. The app can't see that sign-in finish,
@@ -204,7 +204,7 @@ new file mode 100644
 index 0000000..d4dd4a6
 --- /dev/null
 +++ b/src/org-setup/sign-in-again.test.tsx
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,334 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -371,7 +371,17 @@ index 0000000..d4dd4a6
 +    expect(screen.queryByRole('status')).toBeNull()
 +  })
 +
-+  it('can be put away for good', async () => {
++  it('comes back after it was put away, once the app is opened again', async () => {
++    join('notion')
++    await show('Is it in Notion?', { notion: [unasked()] })
++    await press('Not now')
++    cleanup()
++    sessionStorage.clear()
++    await show('Look in Notion again.', { notion: [unasked()] })
++    expect(screen.getByRole('button', { name: 'Not now' })).toBeInTheDocument()
++  })
++
++  it('can be put away until then', async () => {
 +    join('notion', 'linear')
 +    await show('Is it in Notion?', { notion: [unasked()] })
 +    await press('Not now')
@@ -381,6 +391,7 @@ index 0000000..d4dd4a6
 +    expect(screen.queryByRole('status')).toBeNull()
 +    await show('And in Linear?', { linear: [unasked()] })
 +    expect(screen.getByRole('status').textContent).toContain('linear')
++    sessionStorage.clear()
 +  })
 +
 +  it.each([
@@ -575,11 +586,11 @@ index 0000000..d08c3a0
 +const isTyping = () => [...document.querySelectorAll('textarea')].some(({ value }) => value.trim())
 +
 +const notNowKey = 'org-setup-not-now'
-+const readNotNow = (): string[] => JSON.parse(localStorage.getItem(notNowKey) ?? '[]')
++const readNotNow = (): string[] => JSON.parse(sessionStorage.getItem(notNowKey) ?? '[]')
 +
 +/**
 + * Signs in to a tool server from the chat, as Settings does: to one whose sign-in has ended, and to a service of the
-+ * organisation that the person has never signed in to, as soon as a question names it. "Not now" is for good; Settings
++ * organisation that the person has never signed in to, as soon as a question names it. "Not now" lasts until a restart; Settings
 + * keeps offering it.
 + */
 +export const ServerSignIn = ({ startMcpOAuthFlow, useSession = useCurrentChatSession }: ServerSignInProps) => {
@@ -671,7 +682,7 @@ index 0000000..d08c3a0
 +  }, [hasOpenedLink, opened.hasAsked, mayRepeat, chatInstance])
 +  const putAway = (url: string) => {
 +    const urls = [...readNotNow(), url]
-+    localStorage.setItem(notNowKey, JSON.stringify(urls))
++    sessionStorage.setItem(notNowKey, JSON.stringify(urls))
 +    setNotNow(urls)
 +  }
 +

@@ -46,7 +46,7 @@ This repository holds only the differences. `prepare.sh` takes one Thunderbolt r
   has a button to sign in again. The same goes for the sign-in to your organisation's models. A question that had to do without is
   then asked again.
 - When a question names one of your organisation's services that you have never signed in to, the chat offers the sign-in and
-  then asks the question again. **Not now** puts that offer away for good; Settings keeps it.
+  then asks the question again. **Not now** puts that offer away until the app is opened again; Settings keeps it.
 - After an answer that may have changed something, such as a new file, the app doesn't ask again by itself: a button does.
 - A question keeps three web calls for opening pages, so that searching can't use them all up.
 - A check for a new version that can't get through shows only under Settings.
